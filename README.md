@@ -16,8 +16,8 @@ Now every course, assignment and expense is a plain Markdown note on my own devi
 
 Every morning it answers three questions for me:
 
-- What's due this week?\
-- Where do my grades stand, and what do I need on the final?\
+- What's due this week?
+- Where do my grades stand, and what do I need on the final?
 - How much can I actually spend this month?
 
 I took my own data out so any student can use it. It's free and open source. 

@@ -1,0 +1,80 @@
+filters:
+  and:
+    - 'file.inFolder("Finance/Data/Categories")'
+    - 'file.ext == "md"'
+formulas:
+  limit_fmt: 'if(note.monthly_limit || note.monthly_limit == 0, note.monthly_limit.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ","), "")'
+properties:
+  note.category:
+    displayName: 'Category'
+  file.name:
+    displayName: 'Category'
+  note.kind:
+    displayName: 'Kind'
+  formula.limit_fmt:
+    displayName: 'Monthly Limit'
+  note.monthly_limit:
+    displayName: 'Monthly Limit (editable)'
+  note.spent:
+    displayName: 'Spent'
+  note.left:
+    displayName: 'Left'
+  note.pct_used:
+    displayName: '% Used'
+  note.status:
+    displayName: 'Status'
+views:
+  - type: table
+    name: 'Budget this month'
+    filters:
+      and:
+        - 'note.kind == "Expense"'
+    order:
+      - file.name
+      - formula.limit_fmt
+      - note.spent
+      - note.left
+      - note.pct_used
+      - note.status
+    columnSize:
+      file.name: 190
+      note.status: 130
+    sort:
+      - property: note.monthly_limit
+        direction: DESC
+  - type: table
+    name: 'Monthly budgets'
+    order:
+      - file.name
+      - note.kind
+      - note.monthly_limit
+      - note.spent
+      - note.left
+      - note.pct_used
+      - note.status
+    columnSize:
+      file.name: 190
+      note.status: 130
+    sort:
+      - property: note.kind
+        direction: ASC
+      - property: note.monthly_limit
+        direction: DESC
+    summaries:
+      note.monthly_limit: Sum
+  - type: table
+    name: 'Over budget or near limit'
+    filters:
+      or:
+        - 'note.status == "OVER BUDGET"'
+        - 'note.status == "Near limit"'
+    order:
+      - file.name
+      - formula.limit_fmt
+      - note.spent
+      - note.left
+      - note.pct_used
+      - note.status
+    columnSize:
+      file.name: 190
+      note.status: 130

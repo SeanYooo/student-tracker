@@ -1,0 +1,200 @@
+filters:
+  and:
+    - 'file.inFolder("Finance/Data/Transactions")'
+    - 'file.ext == "md"'
+formulas:
+  txn: 'file.asLink(if(note.description, note.description, file.name))'
+  amount_fmt: 'if(note.amount || note.amount == 0, note.amount.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ","), "")'
+properties:
+  formula.txn:
+    displayName: 'Description'
+  note.date:
+    displayName: 'Date'
+  note.type:
+    displayName: 'Type'
+  formula.amount_fmt:
+    displayName: 'Amount'
+  note.amount:
+    displayName: 'Amount (editable)'
+  note.category:
+    displayName: 'Category'
+  note.account:
+    displayName: 'Account (From)'
+  note.to_account:
+    displayName: 'To Account'
+  note.savings_goal:
+    displayName: 'Savings Goal'
+  note.fix_needed:
+    displayName: 'Fix Needed'
+  note.notes:
+    displayName: 'Notes'
+  note.month:
+    displayName: 'Month'
+views:
+  - type: table
+    name: 'All transactions'
+    order:
+      - note.date
+      - formula.txn
+      - note.type
+      - note.amount
+      - note.category
+      - note.account
+      - note.to_account
+      - note.savings_goal
+      - note.fix_needed
+      - note.notes
+    columnSize:
+      note.date: 130
+      formula.txn: 250
+      note.type: 130
+      note.amount: 160
+      note.category: 170
+      note.account: 140
+      note.to_account: 140
+      note.fix_needed: 230
+    sort:
+      - property: note.date
+        direction: DESC
+  - type: table
+    name: 'Last 7 days'
+    filters:
+      and:
+        - 'note.date >= today() - "7d"'
+    order:
+      - note.date
+      - formula.txn
+      - note.type
+      - formula.amount_fmt
+      - note.category
+      - note.account
+      - note.to_account
+    columnSize:
+      note.date: 130
+      formula.txn: 250
+      note.type: 130
+      formula.amount_fmt: 120
+      note.category: 170
+      note.account: 140
+      note.to_account: 140
+    sort:
+      - property: note.date
+        direction: DESC
+  - type: table
+    name: 'Transactions needing fixes'
+    filters:
+      and:
+        - 'note.fix_needed != "OK"'
+    order:
+      - formula.txn
+      - note.date
+      - note.type
+      - formula.amount_fmt
+      - note.fix_needed
+    columnSize:
+      formula.txn: 250
+      note.date: 130
+      note.type: 130
+      formula.amount_fmt: 120
+      note.fix_needed: 230
+  - type: table
+    name: 'By month'
+    groupBy:
+      property: note.month
+      direction: ASC
+    order:
+      - note.date
+      - formula.txn
+      - note.type
+      - formula.amount_fmt
+      - note.category
+      - note.account
+      - note.to_account
+    columnSize:
+      note.date: 130
+      formula.txn: 250
+      note.type: 130
+      formula.amount_fmt: 120
+      note.category: 170
+      note.account: 140
+      note.to_account: 140
+    sort:
+      - property: note.date
+        direction: DESC
+  - type: table
+    name: 'This account'
+    filters:
+      or:
+        - 'note.account == this'
+        - 'note.to_account == this'
+    order:
+      - note.date
+      - formula.txn
+      - note.type
+      - formula.amount_fmt
+      - note.category
+      - note.account
+      - note.to_account
+      - note.savings_goal
+    columnSize:
+      note.date: 130
+      formula.txn: 250
+      note.type: 130
+      formula.amount_fmt: 120
+      note.category: 170
+      note.account: 140
+      note.to_account: 140
+    sort:
+      - property: note.date
+        direction: DESC
+  - type: table
+    name: 'This category'
+    filters:
+      and:
+        - 'note.category == this'
+    groupBy:
+      property: note.month
+      direction: ASC
+    order:
+      - note.date
+      - formula.txn
+      - note.type
+      - formula.amount_fmt
+      - note.category
+      - note.account
+      - note.to_account
+    columnSize:
+      note.date: 130
+      formula.txn: 250
+      note.type: 130
+      formula.amount_fmt: 120
+      note.category: 170
+      note.account: 140
+      note.to_account: 140
+    sort:
+      - property: note.date
+        direction: DESC
+  - type: table
+    name: 'This goal'
+    filters:
+      and:
+        - 'note.savings_goal == this'
+    order:
+      - note.date
+      - formula.txn
+      - note.type
+      - formula.amount_fmt
+      - note.category
+      - note.account
+      - note.to_account
+    columnSize:
+      note.date: 130
+      formula.txn: 250
+      note.type: 130
+      formula.amount_fmt: 120
+      note.category: 170
+      note.account: 140
+      note.to_account: 140
+    sort:
+      - property: note.date
+        direction: DESC

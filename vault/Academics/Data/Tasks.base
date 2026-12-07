@@ -1,0 +1,193 @@
+filters:
+  and:
+    - 'file.inFolder("Academics/Data/Tasks")'
+    - 'file.ext == "md"'
+formulas:
+  days_left: 'if(note.done == true, "Done", if(!note.date, "No date", if(((number(note.date) - number(today())) / 86400000).round() < 0, "Overdue", if(((number(note.date) - number(today())) / 86400000).round() == 0, "Due today", if(((number(note.date) - number(today())) / 86400000).round() == 1, "Due tomorrow", ((number(note.date) - number(today())) / 86400000).round() + " days")))))'
+  task: 'file.asLink(note.title)'
+properties:
+  formula.task:
+    displayName: 'Task'
+  note.title:
+    displayName: 'Task (title)'
+  note.date:
+    displayName: 'Date'
+  note.course:
+    displayName: 'Course'
+  note.component:
+    displayName: 'Component'
+  note.submission:
+    displayName: 'Submission'
+  note.done:
+    displayName: 'Done'
+  note.raw_score:
+    displayName: 'Raw Score'
+  note.total_score:
+    displayName: 'Total Score'
+  note.percentage:
+    displayName: 'Percentage'
+  note.task_grade:
+    displayName: 'Task Grade'
+  note.weighting:
+    displayName: 'Weighting'
+  note.actual:
+    displayName: 'Actual'
+  formula.days_left:
+    displayName: 'Days Left'
+views:
+  - type: table
+    name: 'Do next: overdue and next 7 days'
+    filters:
+      and:
+        - 'note.done != true'
+        - 'note.date'
+        - 'note.date <= today() + "7d"'
+    order:
+      - note.done
+      - formula.task
+      - note.date
+      - note.course
+      - formula.days_left
+    columnSize:
+      formula.task: 300
+      note.date: 130
+      note.course: 130
+      formula.days_left: 110
+    sort:
+      - property: note.date
+        direction: ASC
+  - type: table
+    name: 'All Tasks'
+    order:
+      - formula.task
+      - note.course
+      - note.component
+      - note.date
+      - note.done
+      - note.raw_score
+      - note.total_score
+      - note.percentage
+      - note.task_grade
+      - note.weighting
+      - note.actual
+      - formula.days_left
+    columnSize:
+      formula.task: 300
+      note.course: 130
+      note.component: 220
+      note.date: 130
+      formula.days_left: 110
+    sort:
+      - property: note.date
+        direction: ASC
+  - type: table
+    name: 'All tasks, newest first'
+    order:
+      - formula.task
+      - note.date
+      - note.course
+      - note.component
+      - note.submission
+      - note.done
+      - note.raw_score
+      - note.total_score
+      - note.task_grade
+    columnSize:
+      formula.task: 300
+      note.date: 130
+      note.course: 130
+      note.component: 220
+      note.submission: 140
+    sort:
+      - property: note.date
+        direction: DESC
+  - type: table
+    name: 'Open tasks by course'
+    filters:
+      and:
+        - 'note.done != true'
+    groupBy:
+      property: note.course
+      direction: ASC
+    order:
+      - note.done
+      - formula.task
+      - note.date
+      - note.component
+      - formula.days_left
+    columnSize:
+      formula.task: 300
+      note.date: 130
+      note.component: 220
+      formula.days_left: 110
+    sort:
+      - property: note.date
+        direction: ASC
+  - type: table
+    name: 'Completed tasks'
+    filters:
+      and:
+        - 'note.done == true'
+    order:
+      - formula.task
+      - note.course
+      - note.component
+      - note.date
+      - note.raw_score
+      - note.total_score
+      - note.percentage
+      - note.task_grade
+      - note.actual
+    columnSize:
+      formula.task: 300
+      note.course: 130
+      note.component: 220
+      note.date: 130
+    sort:
+      - property: note.date
+        direction: DESC
+  - type: table
+    name: 'This course'
+    filters:
+      and:
+        - 'note.course == this'
+    order:
+      - note.done
+      - formula.task
+      - note.date
+      - note.component
+      - note.raw_score
+      - note.total_score
+      - note.percentage
+      - note.task_grade
+      - note.weighting
+      - note.actual
+      - formula.days_left
+    columnSize:
+      formula.task: 300
+      note.date: 130
+      note.component: 220
+      formula.days_left: 110
+    sort:
+      - property: note.date
+        direction: ASC
+  - type: table
+    name: 'This component'
+    filters:
+      and:
+        - 'note.component == this'
+    order:
+      - note.done
+      - formula.task
+      - note.date
+      - note.raw_score
+      - note.total_score
+      - note.percentage
+      - note.task_grade
+      - note.actual
+    columnSize:
+      formula.task: 300
+      note.date: 130
+    sort:
+      - property: note.date
+        direction: ASC

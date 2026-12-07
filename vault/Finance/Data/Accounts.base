@@ -1,0 +1,66 @@
+filters:
+  and:
+    - 'file.inFolder("Finance/Data/Accounts")'
+    - 'file.ext == "md"'
+formulas:
+  start_fmt: 'if(note.starting_balance || note.starting_balance == 0, note.starting_balance.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ","), "")'
+  actual_fmt: 'if(note.actual_balance || note.actual_balance == 0, note.actual_balance.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ","), "")'
+properties:
+  file.name:
+    displayName: 'Account'
+  note.kind:
+    displayName: 'Kind'
+  formula.start_fmt:
+    displayName: 'Starting Balance'
+  note.balance:
+    displayName: 'Balance'
+  note.in_goals:
+    displayName: 'In Goals'
+  note.free:
+    displayName: 'Free'
+  formula.actual_fmt:
+    displayName: 'Actual Balance'
+  note.actual_balance:
+    displayName: 'Actual Balance (type what your app shows)'
+  note.gap_vs_actual:
+    displayName: 'Gap vs Actual'
+views:
+  - type: table
+    name: 'Account balances'
+    order:
+      - file.name
+      - note.balance
+      - note.free
+    columnSize:
+      file.name: 190
+    sort:
+      - property: note.kind
+        direction: ASC
+  - type: table
+    name: 'Accounts'
+    order:
+      - file.name
+      - note.kind
+      - note.balance
+      - note.in_goals
+      - note.free
+      - note.actual_balance
+      - note.gap_vs_actual
+    columnSize:
+      file.name: 190
+    sort:
+      - property: note.kind
+        direction: ASC
+  - type: table
+    name: 'Accounts with starting balances'
+    order:
+      - file.name
+      - note.kind
+      - formula.start_fmt
+      - note.balance
+      - note.in_goals
+      - note.free
+      - formula.actual_fmt
+      - note.gap_vs_actual
+    columnSize:
+      file.name: 190

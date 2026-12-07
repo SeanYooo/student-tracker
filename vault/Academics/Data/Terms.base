@@ -1,0 +1,36 @@
+filters:
+  and:
+    - 'file.inFolder("Academics/Data/Terms")'
+    - 'file.ext == "md"'
+properties:
+  file.name:
+    displayName: 'Term'
+  note.average:
+    displayName: 'Average'
+  note.total_points:
+    displayName: 'Total Points'
+  note.graded_units:
+    displayName: 'Graded Units'
+  note.total_units:
+    displayName: 'Total Units'
+  note.units_without_grade:
+    displayName: 'Units Without Grade'
+  note.honors:
+    displayName: 'Honors'
+views:
+  - type: table
+    name: 'All Terms'
+    order:
+      - file.name
+      - note.average
+      - note.total_points
+      - note.graded_units
+      - note.total_units
+      - note.units_without_grade
+      - note.honors
+    columnSize:
+      file.name: 190
+      note.honors: 150
+    sort:
+      - property: file.name
+        direction: DESC

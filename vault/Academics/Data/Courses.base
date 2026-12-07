@@ -1,0 +1,116 @@
+filters:
+  and:
+    - file.inFolder("Academics/Data/Courses")
+    - file.ext == "md"
+properties:
+  file.name:
+    displayName: Course Code
+  note.term:
+    displayName: Term
+  note.units:
+    displayName: Units
+  note.final_grade:
+    displayName: Final Grade
+  note.official_grade:
+    displayName: Official Grade
+  note.calc_grade:
+    displayName: Calculated Grade
+  note.live_grade:
+    displayName: Projected Grade (live)
+  note.course_grade:
+    displayName: Earned So Far
+  note.weighted_so_far:
+    displayName: Weighted So Far
+  note.weighted_points:
+    displayName: Weighted Points
+  note.completed:
+    displayName: Completed
+  note.pending:
+    displayName: Pending
+  note.instructor:
+    displayName: Instructor
+  note.section:
+    displayName: Section
+  note.room:
+    displayName: Room
+  note.grade_points:
+    displayName: Grade Points
+  note.live_pct:
+    displayName: Live %
+views:
+  - type: table
+    name: Courses
+    order:
+      - file.name
+      - final_grade
+      - live_grade
+      - weighted_so_far
+      - units
+      - completed
+      - pending
+      - official_grade
+      - instructor
+    columnSize:
+      file.name: 190
+      note.weighted_so_far: 160
+      note.instructor: 220
+  - type: table
+    name: All Courses
+    order:
+      - file.name
+      - term
+      - units
+      - live_grade
+      - course_grade
+      - final_grade
+      - official_grade
+      - weighted_points
+      - completed
+      - pending
+    sort:
+      - property: file.name
+        direction: ASC
+    summaries:
+      units: Sum
+      weighted_points: Sum
+    columnSize:
+      file.name: 190
+  - type: table
+    name: By grade points
+    filters:
+      and:
+        - note.units
+    order:
+      - file.name
+      - final_grade
+      - live_grade
+      - weighted_so_far
+      - pending
+      - completed
+    sort:
+      - property: grade_points
+        direction: ASC
+      - property: live_pct
+        direction: ASC
+    columnSize:
+      file.name: 190
+  - type: table
+    name: This term
+    filters:
+      and:
+        - note.term == this
+    order:
+      - file.name
+      - units
+      - final_grade
+      - official_grade
+      - live_grade
+      - weighted_points
+    sort:
+      - property: file.name
+        direction: ASC
+    summaries:
+      units: Sum
+      weighted_points: Sum
+    columnSize:
+      file.name: 190

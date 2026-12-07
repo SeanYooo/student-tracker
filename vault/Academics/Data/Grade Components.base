@@ -1,0 +1,63 @@
+filters:
+  and:
+    - 'file.inFolder("Academics/Data/Grade Components")'
+    - 'file.ext == "md"'
+formulas:
+  weight_pct: 'if(note.weight, (note.weight * 100).round(2) + "%", "")'
+properties:
+  file.name:
+    displayName: 'Component'
+  note.course:
+    displayName: 'Course'
+  note.weight:
+    displayName: 'Weight'
+  note.task_count:
+    displayName: 'Task Count'
+  note.graded_count:
+    displayName: 'Graded Count'
+  note.avg_score:
+    displayName: 'Avg Score'
+  note.weighted_pts:
+    displayName: 'Weighted Pts'
+  note.actual_pts:
+    displayName: 'Actual Pts'
+  formula.weight_pct:
+    displayName: 'Weight'
+views:
+  - type: table
+    name: 'All Components'
+    groupBy:
+      property: note.course
+      direction: ASC
+    order:
+      - file.name
+      - note.course
+      - formula.weight_pct
+      - note.task_count
+      - note.graded_count
+      - note.avg_score
+      - note.weighted_pts
+      - note.actual_pts
+    columnSize:
+      file.name: 190
+      note.course: 130
+    summaries:
+      note.weight: Sum
+  - type: table
+    name: 'This course'
+    filters:
+      and:
+        - 'note.course == this'
+    order:
+      - file.name
+      - formula.weight_pct
+      - note.weight
+      - note.task_count
+      - note.graded_count
+      - note.avg_score
+      - note.weighted_pts
+      - note.actual_pts
+    columnSize:
+      file.name: 190
+    summaries:
+      note.weight: Sum

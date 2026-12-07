@@ -1,0 +1,69 @@
+filters:
+  and:
+    - 'file.inFolder("Finance/Data/Savings Goals")'
+    - 'file.ext == "md"'
+formulas:
+  target_fmt: 'if(note.target || note.target == 0, note.target.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ","), "")'
+  bar: 'if(note.target, "▓".repeat(min(max((note.progress_pct / 10).floor(), 0), 10)) + "░".repeat(10 - min(max((note.progress_pct / 10).floor(), 0), 10)), "")'
+properties:
+  file.name:
+    displayName: 'Goal'
+  note.goal:
+    displayName: 'Goal'
+  formula.target_fmt:
+    displayName: 'Target'
+  note.target:
+    displayName: 'Target (editable)'
+  note.deadline:
+    displayName: 'Deadline'
+  note.saved:
+    displayName: 'Saved'
+  note.left_to_save:
+    displayName: 'Left to Save'
+  note.progress:
+    displayName: 'Progress'
+  note.months_left:
+    displayName: 'Months Left'
+  note.monthly_saving_needed:
+    displayName: 'Monthly Saving Needed'
+  note.goal_status:
+    displayName: 'Goal Status'
+  note.this_month:
+    displayName: 'This Month'
+  formula.bar:
+    displayName: 'Progress bar'
+views:
+  - type: table
+    name: 'Savings goals'
+    filters:
+      and:
+        - 'note.goal'
+    order:
+      - file.name
+      - note.saved
+      - formula.target_fmt
+      - note.progress
+      - note.goal_status
+    columnSize:
+      file.name: 190
+      note.goal_status: 130
+  - type: table
+    name: 'All goal details'
+    filters:
+      and:
+        - 'note.goal'
+    order:
+      - file.name
+      - note.target
+      - note.deadline
+      - note.saved
+      - note.left_to_save
+      - note.progress
+      - formula.bar
+      - note.months_left
+      - note.monthly_saving_needed
+      - note.goal_status
+      - note.this_month
+    columnSize:
+      file.name: 190
+      note.goal_status: 130

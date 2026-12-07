@@ -1,0 +1,30 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+
+# Obsidian per-device state
+vault/.obsidian/workspace.json
+vault/.obsidian/workspace-mobile.json
+vault/.obsidian/graph.json
+vault/.obsidian/app.json
+vault/.obsidian/appearance.json
+vault/.obsidian/core-plugins*.json
+vault/.trash/
+
+# Plugins and themes users install themselves; ours is built from plugin/
+vault/.obsidian/plugins/*
+!vault/.obsidian/plugins/student-tracker/
+vault/.obsidian/plugins/student-tracker/data.json
+vault/.obsidian/themes/
+vault/.obsidian/snippets/
+
+# Personal records: the starter ships empty folders with .gitkeep
+vault/Academics/Data/**/*.md
+vault/Finance/Data/**/*.md
+!vault/Finance/Data/Dashboard.md
+!**/.gitkeep
+vault/Academics/Grade estimates.json
+vault/System/Exports/
+
+# Tool state
+node_modules/

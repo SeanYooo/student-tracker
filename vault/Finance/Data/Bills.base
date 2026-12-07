@@ -1,0 +1,77 @@
+filters:
+  and:
+    - 'file.inFolder("Finance/Data/Bills")'
+    - 'file.ext == "md"'
+formulas:
+  days_until_due: 'if(!note.next_due, "", ((number(note.next_due) - number(today())) / 86400000).round())'
+  due_status: 'if(note.active != true, "Paused", if(!note.next_due, "Upcoming", if(((number(note.next_due) - number(today())) / 86400000).round() < 0, "Overdue", if(((number(note.next_due) - number(today())) / 86400000).round() <= 7, "Due soon", "Upcoming"))))'
+  amount_fmt: 'if(note.amount || note.amount == 0, note.amount.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ","), "")'
+  monthly_fmt: 'if(note.monthly_equivalent || note.monthly_equivalent == 0, note.monthly_equivalent.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ","), "")'
+properties:
+  file.name:
+    displayName: 'Bill / Subscription'
+  formula.amount_fmt:
+    displayName: 'Amount'
+  note.amount:
+    displayName: 'Amount (editable)'
+  note.frequency:
+    displayName: 'Frequency'
+  note.first_due:
+    displayName: 'First / Next Due Date'
+  note.next_due:
+    displayName: 'Next Due'
+  formula.days_until_due:
+    displayName: 'Days Until Due'
+  formula.due_status:
+    displayName: 'Due Status'
+  note.pay_from:
+    displayName: 'Pay From'
+  note.budget_category:
+    displayName: 'Category'
+  formula.monthly_fmt:
+    displayName: 'Monthly Equivalent'
+  note.active:
+    displayName: 'Active'
+views:
+  - type: table
+    name: 'Bills and subscriptions'
+    order:
+      - file.name
+      - note.amount
+      - note.frequency
+      - note.first_due
+      - note.next_due
+      - formula.days_until_due
+      - formula.due_status
+      - note.pay_from
+      - note.budget_category
+      - formula.monthly_fmt
+      - note.active
+    columnSize:
+      file.name: 190
+      note.amount: 160
+      note.frequency: 110
+      note.next_due: 130
+    sort:
+      - property: note.first_due
+        direction: ASC
+    summaries:
+      note.monthly_equivalent: Sum
+  - type: table
+    name: 'Bills due within 7 days'
+    filters:
+      and:
+        - 'note.active == true && note.next_due >= today() && note.next_due <= today() + "7d"'
+    order:
+      - file.name
+      - formula.amount_fmt
+      - note.next_due
+      - formula.days_until_due
+      - note.pay_from
+    columnSize:
+      file.name: 190
+      formula.amount_fmt: 120
+      note.next_due: 130
+    sort:
+      - property: note.next_due
+        direction: ASC

@@ -124,24 +124,26 @@ function shareBanner(el, P, after) {
 const ALT_ROOT = 'Student Tracker/';
 const pageOf = (path) => (path.startsWith(ALT_ROOT) && path.slice(ALT_ROOT.length) in PAGES ? path.slice(ALT_ROOT.length) : path);
 function pagePath(P, path) { return path in PAGES && P.app.vault.getAbstractFileByPath(ALT_ROOT + path) ? ALT_ROOT + path : path; }
-function openPath(P, path, newTab) {
-  const p = pagePath(P, path);
+// Is the note at a page's path our page, or a note of yours that happens to have the same name?
+async function isOurPage(P, page) {
+  const f = P.app.vault.getAbstractFileByPath(pagePath(P, page)); if (!f) return false;
+  if (f.path !== page || !page.endsWith('.md') || page === DASHBOARD) return true; // tables and the month setting are only ever ours
+  const css = [].concat(((P.app.metadataCache.getFileCache(f) || {}).frontmatter || {}).cssclasses || []);
+  return css.includes('hq-page') || /```tracker/.test(f instanceof TFile ? await P.app.vault.cachedRead(f) : '');
+}
+async function openPath(P, path, newTab) {
   // Obsidian would create a blank note for a missing page; offer the real one instead
-  if (path in PAGES && !P.app.vault.getAbstractFileByPath(p)) { offerPages(P, true, path); return; }
-  P.app.workspace.openLinkText(p, '', newTab);
+  if (path in PAGES && !(await isOurPage(P, path))) { await offerPages(P, true, path); return; }
+  await P.app.workspace.openLinkText(pagePath(P, path), '', !!newTab);
 }
 const missingPages = (P) => Object.keys(PAGES).filter((p) => !P.app.vault.getAbstractFileByPath(pagePath(P, p)));
 // What would be created, and where. A path already used by another note is never written to.
 async function planPages(P) {
   const out = [];
   for (const p of Object.keys(PAGES)) {
-    if (P.app.vault.getAbstractFileByPath(ALT_ROOT + p)) continue;
-    const f = P.app.vault.getAbstractFileByPath(p);
-    if (!f) { out.push({ page: p, path: p }); continue; }
-    if (!p.endsWith('.md') || p === DASHBOARD) continue; // tables and the month setting are only ever ours
-    const t = f instanceof TFile ? await P.app.vault.cachedRead(f) : '';
-    const css = [].concat(((P.app.metadataCache.getFileCache(f) || {}).frontmatter || {}).cssclasses || []);
-    if (!/```tracker/.test(t) && !css.includes('hq-page')) out.push({ page: p, path: ALT_ROOT + p, taken: true });
+    if (await isOurPage(P, p)) continue;
+    const taken = !!P.app.vault.getAbstractFileByPath(p);
+    out.push({ page: p, path: taken ? ALT_ROOT + p : p, taken });
   }
   return out;
 }
@@ -161,7 +163,7 @@ async function offerPages(P, asked, then) {
   const taken = plan.filter((x) => x.taken).length;
   new ConfirmModal(P, {
     title: `Create ${plan.length} tracker pages?`, confirm: 'Create pages',
-    body: ['These notes are the tracker’s screens. Nothing you already have is changed or replaced.', ...(taken ? [`${taken} of these names are already used by your own notes, so ours go in the "Student Tracker" folder.`] : [])],
+    body: ['These notes are the tracker’s screens. Nothing you already have is changed or replaced.', ...(taken ? [taken === 1 ? 'You already have a note with one of these names, so ours goes in the "Student Tracker" folder.' : `You already have notes with ${taken} of these names, so ours go in the "Student Tracker" folder.`] : [])],
     list: plan.map((x) => x.path), note: 'You can delete them any time',
     run: async () => { const n = await createPages(P, plan); new Notice(`Created ${n} pages`); P.open(then || 'Home.md'); },
   }).open();

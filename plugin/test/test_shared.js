@@ -147,11 +147,14 @@ async function oldVault(preset, extra) {
   // ---- pages: created on request, never over an existing note ----
   { const v = new stub.Vault(); v.add('Home.md', {}, 'My own home'); v.add('Notes/x.md', {}, 'x'); const a = await device(v, null);
     ok('nothing is created without asking', v.writes.length === 0);
+    let opened = null, asked = 0; a.app.workspace.openLinkText = async (p) => { opened = p; }; stub.Modal.prototype.open = function () { asked++; };
+    await a.open('Home.md'); ok('a note of yours called Home.md is not opened as our Home', opened === null && asked === 1, { opened, asked });
     const plan = await a.T.planPages(a), n = Object.keys(a.T.PAGES).length;
     ok('every page is offered', plan.length === n && n >= 24, n);
     await a.T.createPages(a, plan);
     ok('own Home.md is untouched', v.map.get('Home.md').body === 'My own home' && !v.writes.includes('Home.md'));
     ok('ours goes beside it and links find it', a.T.pagePath(a, 'Home.md') === 'Student Tracker/Home.md' && v.map.has('Student Tracker/Home.md') && a.T.pagePath(a, 'Academics/Courses.md') === 'Academics/Courses.md');
+    await a.open('Home.md'); ok('Home opens ours once created', opened === 'Student Tracker/Home.md', opened);
     ok('asking again offers nothing', (await a.T.planPages(a)).length === 0);
     const links = [...new Set([...fs.readFileSync(file, 'utf8').matchAll(/'((?:Academics|Finance)\/[^'/]+\.md|(?:Home|Inbox|Review|Guide)\.md)'/g)].map((m) => m[1]))];
     ok('every page the plugin links to exists', links.length > 10 && links.every((l) => l in a.T.PAGES), links.filter((l) => !(l in a.T.PAGES))); }

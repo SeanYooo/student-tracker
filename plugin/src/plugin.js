@@ -128,8 +128,9 @@ module.exports = class StudentTrackerPlugin extends Plugin {
   }
 
   open(path) {
-    const f = this.app.vault.getAbstractFileByPath(pagePath(this, path));
-    if (f instanceof TFile) this.app.workspace.getLeaf(false).openFile(f); else if (path in PAGES) offerPages(this, true, path);
+    if (path in PAGES) return openPath(this, path);
+    const f = this.app.vault.getAbstractFileByPath(path);
+    if (f instanceof TFile) this.app.workspace.getLeaf(false).openFile(f);
   }
 
   // ---------- read the vault into the core's input format ----------

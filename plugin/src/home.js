@@ -193,13 +193,13 @@ function dueNext(plugin, res, main, today) {
     group(String(+it.d), n === 0 ? 'Today' : n < 0 || n > 7 ? fmtDate(it.d, { month: 'short' }) : fmtDate(it.d, { weekday: 'short' }), String(it.d.getDate()), n < 0 ? 'is-late' : '', fmtDate(it.d, { weekday: 'long', month: 'long', day: 'numeric' }));
     if (it.task) dueRow(plugin, res, list, it.task, n);
     else if (it.bill) billRow(plugin, res, list, it.bill, today);
-    else if (it.todo) todoRow(plugin, list, it.todo);
+    else if (it.todo) todoLine(plugin, list, it.todo, n);
     else { const r = dueLine(list, 'is-event'); r.main.createSpan({ cls: 'hq-wr-title', text: it.ev.title }); r.right.setText([it.ev.time, it.ev.cal].filter(Boolean).join(', ')); }
   }
   if (items.length > MAXIMUM) noteLink(plugin, wk.createDiv({ cls: 'hq-quiet hq-cap' }), `${items.length - MAXIMUM} more on Tasks`, 'Academics/Tasks.md');
   if (undated.length) {
     group('nodate', 'Any', 'day', 'is-nodate');
-    for (const p of undated.slice(0, 5)) todoRow(plugin, list, p);
+    for (const p of undated.slice(0, 5)) todoLine(plugin, list, p, 0);
     if (undated.length > 5) noteLink(plugin, list.createDiv({ cls: 'hq-quiet' }), `${undated.length - 5} more in Inbox`, 'Inbox.md');
   }
 }
@@ -229,8 +229,4 @@ function billRow(plugin, res, list, b, today) {
   right.createSpan({ text: `${money(b.fm.amount)} ${st.paid ? 'bill, paid' : 'bill'}` });
   if (!st.paid) { const pb = right.createEl('button', { cls: 'hq-textbtn', text: 'Mark paid', attr: { title: `Log a ${money(b.fm.amount)} expense for ${billName(b)}` } }); pb.addEventListener('click', (e) => { e.stopPropagation(); payBill(plugin, b); }); }
   rowMenu(row, (mm) => billMenu(plugin, res, b, mm));
-}
-function todoRow(plugin, list, p) {
-  const { main, right } = dueLine(list, 'is-todo');
-  noteLink(plugin, main, p.text, 'Inbox.md').addClass('hq-wr-title'); right.setText('to-do');
 }

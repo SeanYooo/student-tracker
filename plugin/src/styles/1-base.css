@@ -149,7 +149,7 @@ body.is-mobile { --hq-hit: 44px; --hq-row: 56px; }
 .hq-group, .hq-ws-sec { margin-top: 40px; }
 .hq-block > :is(.hq-group, .hq-ws-sec):first-child { margin-top: 0; }
 .hq-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin-bottom: 8px; }
-.hq-block :is(.hq-h-title, .hq-cal-day-h) { margin: 0; padding: 0; border: 0; font-size: var(--hq-fs-l); font-weight: 650; line-height: 1.35; letter-spacing: -.005em; color: var(--hq-ink); }
+.hq-block .hq-h-title { margin: 0; padding: 0; border: 0; font-size: var(--hq-fs-l); font-weight: 650; line-height: 1.35; letter-spacing: -.005em; color: var(--hq-ink); }
 .hq-h.is-late .hq-h-title { color: var(--hq-bad); }
 .hq-h :is(.hq-h-count, .hq-h-note) { font-size: var(--hq-fs-s); color: var(--hq-mute); }
 .hq-block .hq-h-link { margin-left: auto; }

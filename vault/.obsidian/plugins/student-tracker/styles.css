@@ -150,7 +150,7 @@ body.is-mobile { --hq-hit: 44px; --hq-row: 56px; }
 .hq-group, .hq-ws-sec { margin-top: 40px; }
 .hq-block > :is(.hq-group, .hq-ws-sec):first-child { margin-top: 0; }
 .hq-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin-bottom: 8px; }
-.hq-block :is(.hq-h-title, .hq-cal-day-h) { margin: 0; padding: 0; border: 0; font-size: var(--hq-fs-l); font-weight: 650; line-height: 1.35; letter-spacing: -.005em; color: var(--hq-ink); }
+.hq-block .hq-h-title { margin: 0; padding: 0; border: 0; font-size: var(--hq-fs-l); font-weight: 650; line-height: 1.35; letter-spacing: -.005em; color: var(--hq-ink); }
 .hq-h.is-late .hq-h-title { color: var(--hq-bad); }
 .hq-h :is(.hq-h-count, .hq-h-note) { font-size: var(--hq-fs-s); color: var(--hq-mute); }
 .hq-block .hq-h-link { margin-left: auto; }
@@ -744,7 +744,6 @@ body.is-mobile .hq-ritem-links a { display: inline-flex; align-items: center; mi
   .hq-qa > .hq-arow-acts { grid-row: 3; }
 
   .hq-wr-main { flex-direction: column-reverse; align-items: flex-start; }
-  .hq-wr-when { width: 72px; }
   .hq-block :is(.hq-wr, .hq-lr) .hq-more-btn { display: none; }
   .hq-lr { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0 12px; padding: 8px 0; }
   .hq-lr > .hq-xchev { display: none; }
@@ -756,14 +755,6 @@ body.is-mobile .hq-ritem-links a { display: inline-flex; align-items: center; mi
   .hq-agroup-acts { position: static; opacity: 1; margin-right: -14px; }
   .hq-ritem { flex-direction: column; gap: 8px; }
 
-  .hq-cal-cell { min-height: 60px; padding: 2px 0; text-align: center; }
-  .hq-block .hq-cal-num { margin: 0; min-width: 40px; }
-  .hq-cal-cell .hq-cal-ev { display: inline-flex; min-height: 0; padding: 0 1px; }
-  .hq-cal-cell .hq-cal-ev-text, .hq-cal-more-word, .hq-dow-long { display: none; }
-  .hq-block .hq-cal-more { height: 16px; }
-  .hq-dow-short { display: inline; }
-  .hq-cal-dow { text-align: center; }
-  .hq-cal-head .hq-legend { margin-left: 0; }
 
   .is-phone .hq-modal .setting-item-control > :is(input:not([type=checkbox]), select, textarea) { width: 100%; }
   .is-phone .hq-time-line { flex-wrap: wrap; }

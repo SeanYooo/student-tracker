@@ -783,7 +783,7 @@ module.exports = class StudentTrackerPlugin extends Plugin {
     });
 
     this.addCommand({ id: 'add-transaction', name: 'Add transaction', callback: () => new TransactionModal(this).open() });
-    this.addCommand({ id: 'add-task', name: 'Add academic task', callback: () => new TaskModal(this).open() });
+    this.addCommand({ id: 'add-task', name: 'Add task', callback: () => new TaskModal(this).open() });
     this.addCommand({ id: 'recompute', name: 'Recalculate all formulas now', callback: async () => { await this.recompute(); new Notice('Recalculated'); } });
     this.addCommand({ id: 'open-home', name: 'Open Home', callback: () => this.open('Home.md') });
     this.addCommand({ id: 'create-pages', name: 'Create missing tracker pages', callback: () => offerPages(this, true) });
@@ -2817,13 +2817,13 @@ function dueNext(plugin, res, main, today) {
     group(String(+it.d), n === 0 ? 'Today' : n < 0 || n > 7 ? fmtDate(it.d, { month: 'short' }) : fmtDate(it.d, { weekday: 'short' }), String(it.d.getDate()), n < 0 ? 'is-late' : '', fmtDate(it.d, { weekday: 'long', month: 'long', day: 'numeric' }));
     if (it.task) dueRow(plugin, res, list, it.task, n);
     else if (it.bill) billRow(plugin, res, list, it.bill, today);
-    else if (it.todo) todoRow(plugin, list, it.todo);
+    else if (it.todo) todoLine(plugin, list, it.todo, n);
     else { const r = dueLine(list, 'is-event'); r.main.createSpan({ cls: 'hq-wr-title', text: it.ev.title }); r.right.setText([it.ev.time, it.ev.cal].filter(Boolean).join(', ')); }
   }
   if (items.length > MAXIMUM) noteLink(plugin, wk.createDiv({ cls: 'hq-quiet hq-cap' }), `${items.length - MAXIMUM} more on Tasks`, 'Academics/Tasks.md');
   if (undated.length) {
     group('nodate', 'Any', 'day', 'is-nodate');
-    for (const p of undated.slice(0, 5)) todoRow(plugin, list, p);
+    for (const p of undated.slice(0, 5)) todoLine(plugin, list, p, 0);
     if (undated.length > 5) noteLink(plugin, list.createDiv({ cls: 'hq-quiet' }), `${undated.length - 5} more in Inbox`, 'Inbox.md');
   }
 }
@@ -2853,10 +2853,6 @@ function billRow(plugin, res, list, b, today) {
   right.createSpan({ text: `${money(b.fm.amount)} ${st.paid ? 'bill, paid' : 'bill'}` });
   if (!st.paid) { const pb = right.createEl('button', { cls: 'hq-textbtn', text: 'Mark paid', attr: { title: `Log a ${money(b.fm.amount)} expense for ${billName(b)}` } }); pb.addEventListener('click', (e) => { e.stopPropagation(); payBill(plugin, b); }); }
   rowMenu(row, (mm) => billMenu(plugin, res, b, mm));
-}
-function todoRow(plugin, list, p) {
-  const { main, right } = dueLine(list, 'is-todo');
-  noteLink(plugin, main, p.text, 'Inbox.md').addClass('hq-wr-title'); right.setText('to-do');
 }
 // =====================================================================
 // Tasks: one list by date, overdue first. Class work comes from the task
@@ -4445,72 +4441,6 @@ function deleteComponent(P, g) {
   }).open();
 }
 
-// =====================================================================
-// Academics overview: standing in one line, then work and courses
-// =====================================================================
-RENDER['acad-strip'] = function (el, plugin, res) {
-  const t = activeTerm(plugin, res);
-  if (!t) return;
-  const s = el.createDiv({ cls: 'hq-figs' });
-  const nEst = estimatesInTerm(plugin, t.path).length, st = nEst ? simulate(plugin, res).terms.find((x) => x.path === t.path) : null;
-  if (t.average === null) { figure(s, `Term ${avgName()} · ${t.term}`, '–', { lead: true, sub: `No graded courses yet. The ${avgName()} appears once a course has a grade.`, plugin, path: t.path }); return; }
-  const hon = honorsOn() ? [t.honors || null, t.next_name ? `${t.gap} to ${t.next_name}` : null].filter(Boolean).join(', ') : '';
-  figure(s, `Term ${avgName()} · ${t.term}`, fmtAvg(t.average), { lead: true, sub: `over ${t.graded_units} graded units` + (hon ? ` · ${hon}` : '') + (st && st.average !== null ? ` · ${fmtAvg(st.average)} with your ${nEst === 1 ? 'estimate' : 'estimates'}` : ''), plugin, path: t.path });
-};
-RENDER['acad-overview'] = function (el, plugin, res, opts) {
-  const R = plugin.records;
-  const today = HQCore.parseDate(todayStr());
-  const days = Number(opts.days || 14);
-  reviewPointer(plugin, el, res, 'acad'); // the same count the nav's Review shows, for this side
-  const w = el.createEl('section', { cls: 'hq-col-main hq-solo' });
-  const open = R.tasks.filter((x) => !x.fm.done && x.fm.date && taskInActiveTerm(plugin, x)).map((x) => ({ x, d: taskDate(x) }))
-    .filter((o) => o.d && o.d - today <= days * DAY_MS).sort((a, b) => a.d - b.d);
-  const late = open.filter((o) => o.d < today).length;
-  head(w, 'Coming up', { count: open.length || null, note: late ? `${late} overdue` : `next ${days} days`, tone: late ? 'late' : null, link: ['All tasks', 'Academics/Tasks.md'], plugin });
-  if (!open.length) {
-    const q = w.createDiv({ cls: 'hq-quiet' }); q.appendText(`Nothing due in the next ${days} days, and nothing overdue.`);
-    const n = R.tasks.filter((x) => needsScore(plugin, x) && taskInActiveTerm(plugin, x)).length;
-    if (n) { q.appendText(' '); noteLink(plugin, q, `${n} ${n === 1 ? 'score' : 'scores'} to enter`, 'Academics/Tasks.md'); q.appendText('.'); }
-  }
-  else { const list = w.createDiv({ cls: 'hq-wlist' }); for (const { x } of open) workRow(plugin, list, x, today, { weekday: true }); }
-  const cs = el.createEl('section', { cls: 'hq-group' });
-  head(cs, 'Courses', { note: 'weakest first', link: ['Enter scores', 'Academics/Courses.md'], plugin });
-  RENDER['course-ledger'](cs.createDiv(), plugin, res);
-};
-// Courses as a table: projected and letter kept apart; official grades marked
-// The next grade up and the percentage it starts at, from the course's cutoffs (none invented)
-function nextCutoff(fm, pct100) {
-  const cuts = HQCore.cutoffsFor(fm, grading());
-  const steps = grading().scale.slice(0, -1).map((r, i) => ({ letter: r.label, at: cuts[i] })).filter((x) => x.at !== null && x.at > 0);
-  const above = steps.filter((x) => x.at > pct100 + 1e-9);
-  return above.length ? above[above.length - 1] : null;
-}
-RENDER['course-ledger'] = function (el, plugin, res) {
-  const R = plugin.records, F = res.fields;
-  const list = R.courses.filter((c) => inActiveTerm(plugin, c)).filter((c) => !blank(c.fm.units))
-    .map((c) => ({ c, f: F.get(c.path) || {} })).sort((a, b) => weakFirst(a.f.grade_points, b.f.grade_points) || a.f.live_pct - b.f.live_pct);
-  if (!list.length) { emptyState(el, R.courses.length ? 'No courses in the active term have units yet. Add units in Edit course.' : 'No courses yet.', ['Open Courses', () => plugin.open('Academics/Courses.md')]); return; }
-  const tbl = el.createDiv({ cls: 'hq-scroll' }).createEl('table', { cls: 'hq-t hq-t-courses' });
-  const hr = tbl.createEl('thead').createEl('tr');
-  for (const [h, c, tip] of [['Course', ''], ['Units', 'num'], ['Projected', 'num', 'Average of graded work, weighted by component. A projection, not a grade.'], ['', 'bar'], [GradeWord(), 'c', 'The official grade when there is one, otherwise the grade calculated from the projection and the cutoffs'], ['Unscored', 'num', 'Finished work with no score yet; the grade leaves it out until one is entered']]) hr.createEl('th', { cls: c, text: h, attr: { title: tip || null } });
-  const body = tbl.createEl('tbody');
-  for (const { c, f } of list) {
-    const graded = !!f.live_grade, official = !blank(c.fm.official_grade);
-    const tr = body.createEl('tr', { cls: 'hq-clickable', attr: { tabindex: '0' } });
-    const n = tr.createEl('td', { cls: 'hq-t-name' }); courseDot(n, c.fm.course_code, c.path); if (c.fm.course_title) n.createSpan({ cls: 'hq-t-sub', text: c.fm.course_title });
-    tr.createEl('td', { cls: 'num', text: String(c.fm.units) });
-    // With an official grade in, the percentage is history: shown, but quiet
-    const pc = tr.createEl('td', { cls: 'num' + (graded && !official ? '' : ' hq-dim'), text: graded ? f.live_grade : official ? 'Official only' : 'Not graded' });
-    if (graded && official) pc.setAttr('title', 'Calculated from your scores before the official grade.');
-    const b = tr.createEl('td', { cls: 'bar' }); const bar = b.createDiv({ cls: 'hq-bar' + (graded ? '' : ' is-empty') }); if (graded) bar.createDiv({ cls: 'hq-bar-fill', attr: { style: `width:${Math.min(100, f.live_pct * 100)}%` } });
-    const L = tr.createEl('td', { cls: 'c' }); L.createSpan({ cls: 'hq-grade' + (isFail(f.final_grade) ? ' hq-bad' : ''), text: fmtGrade(f.final_grade) || '–' }); if (official) L.createSpan({ cls: 'hq-grade-tag', text: 'official', attr: { title: 'Official grade recorded by your school' } });
-    else if (graded && !isPctGrading()) { const nx = nextCutoff(c.fm, f.live_pct * 100); if (nx && nx.at - f.live_pct * 100 <= 5) L.createSpan({ cls: 'hq-grade-tag', text: `${nx.letter} at ${nx.at}`, attr: { title: `This course's ${nx.letter} cutoff is ${nx.at}%` } }); }
-    const wait = official ? 0 : tasksOf(plugin, c.path).filter(awaitingScore).length;
-    tr.createEl('td', { cls: 'num hq-t-sub2', text: wait ? String(wait) : '' });
-    tr.addEventListener('click', () => openCourse(plugin, c.path)); tr.setAttr('tabindex', '0'); tr.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target === tr) openCourse(plugin, c.path); });
-    tr.addEventListener('keydown', (e) => { if (e.key === 'Enter') openCourse(plugin, c.path); });
-  }
-};
 
 // Reports: academic work by month (count, completion, average raw score)
 RENDER['acad-trend'] = function (el, plugin, res) {

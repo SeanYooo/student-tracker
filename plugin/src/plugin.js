@@ -58,7 +58,7 @@ module.exports = class StudentTrackerPlugin extends Plugin {
     });
 
     this.addCommand({ id: 'add-transaction', name: 'Add transaction', callback: () => new TransactionModal(this).open() });
-    this.addCommand({ id: 'add-task', name: 'Add academic task', callback: () => new TaskModal(this).open() });
+    this.addCommand({ id: 'add-task', name: 'Add task', callback: () => new TaskModal(this).open() });
     this.addCommand({ id: 'recompute', name: 'Recalculate all formulas now', callback: async () => { await this.recompute(); new Notice('Recalculated'); } });
     this.addCommand({ id: 'open-home', name: 'Open Home', callback: () => this.open('Home.md') });
     this.addCommand({ id: 'create-pages', name: 'Create missing tracker pages', callback: () => offerPages(this, true) });

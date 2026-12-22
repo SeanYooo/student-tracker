@@ -1,7 +1,7 @@
 
 // =====================================================================
 // Review: things that need a decision wait here, out of the way.
-// Pages show a quiet count in the nav; only urgent money problems
+// Home shows a quiet count; only urgent money problems
 // (over budget, negative free to spend, goals holding more than an account)
 // get one line on Home and Finance. "Hide until it changes" stores the
 // item's signature in the plugin's own data; a changed item comes back.
@@ -74,7 +74,7 @@ function decisions(plugin, res, scope) {
   const out = [];
   if (scope !== 'fin') {
     const wait = R.tasks.filter((t) => needsScore(plugin, t) && taskInActiveTerm(plugin, t)).sort((a, b) => String(a.fm.date || '').localeCompare(String(b.fm.date || '')));
-    if (wait.length) out.push({ sev: 'warning', scope: 'acad', kind: 'awaiting', affects: 'avg', short: `${wait.length} ${wait.length === 1 ? 'score' : 'scores'} not entered`, title: `${wait.length} finished ${wait.length === 1 ? 'assessment is' : 'assessments are'} awaiting a score`, note: 'Done, but no score is recorded, so the grade does not count them yet.', links: wait.map((t) => [taskLabel(t), t.path]) });
+    if (wait.length) out.push({ sev: 'warning', scope: 'acad', kind: 'awaiting', affects: 'avg', short: `${wait.length} ${wait.length === 1 ? 'score' : 'scores'} not entered`, title: `${plural(wait.length, 'score')} to enter`, note: 'Finished work without a score is left out of the grade.', links: wait.map((t) => [taskLabel(t), t.path]) });
   }
   if (!scope && (plugin.conflicts || []).length) out.push({ sev: 'warning', scope: 'all', title: `${plugin.conflicts.length} synced ${plugin.conflicts.length === 1 ? 'copy is' : 'copies are'} not counted`, note: 'Your sync tool saved two versions of a note. Keep the right one and delete the other.', links: plugin.conflicts.map((p) => [p.split('/').pop().replace(/\.md$/, ''), p]) });
   if (scope !== 'acad') {
@@ -104,36 +104,93 @@ RENDER.review = function (el, plugin, res) {
   const st = reviewState(plugin, res);
   reviewPrune(plugin, st);
   el.addClass('hq-review');
-  if (!st.shown.length) el.createDiv({ cls: 'hq-quiet', text: st.hidden.length ? 'Nothing else to review. Hidden items come back here if they change.' : 'Nothing to review. Items appear here when something needs a decision.' });
-  const areas = [['Academics', 'acad'], ['Finance', 'fin']];
-  for (const [label, scope] of areas) {
-    const items = st.shown.filter((x) => !scope || x.scope === scope);
+  if (!st.shown.length) el.createDiv({ cls: 'hq-say', text: st.hidden.length ? 'Nothing else needs you. Hidden items come back if they change.' : 'Nothing needs you right now. Missing scores and money that does not add up will show here.' });
+  for (const [label, scope] of [['Courses', 'acad'], ['Money', 'fin'], ['Files', 'all']]) {
+    const items = st.shown.filter((x) => x.scope === scope);
     if (!items.length) continue;
     const s = el.createEl('section', { cls: 'hq-group' });
-    head(s, label, { count: items.length });
-    const list = s.createDiv({ cls: 'hq-rlist' });
-    for (const it of items) reviewRow(plugin, list, it, false);
+    head(s, label);
+    for (const it of items) reviewRow(plugin, s, it, false);
   }
   if (st.hidden.length) {
     const det = el.createEl('details', { cls: 'hq-disclose' });
     det.createEl('summary', { text: `Hidden (${st.hidden.length})` });
-    const list = det.createDiv({ cls: 'hq-rlist' });
-    for (const it of st.hidden) reviewRow(plugin, list, it, true);
+    for (const it of st.hidden) reviewRow(plugin, det, it, true);
   }
 };
 function reviewRow(plugin, list, it, hidden) {
-  const row = list.createDiv({ cls: 'hq-ritem' + (it.urgent ? ' is-urgent' : '') + (hidden ? ' is-hidden' : '') });
-  const main = row.createDiv({ cls: 'hq-ritem-main' });
-  const t = main.createDiv({ cls: 'hq-ritem-title' });
-  if (it.urgent) t.createSpan({ cls: 'hq-urgent-dot', attr: { 'aria-label': 'Urgent', title: 'Urgent' } });
-  if (it.path) { const a = t.createEl('a', { href: '#', text: it.title }); openLink(plugin, a, it.path); } else t.appendText(it.title);
+  const row = list.createDiv({ cls: 'hq-ritem' + (it.urgent ? ' is-urgent' : '') });
+  const main = row.createDiv({ cls: 'hq-ritem-main' }), t = main.createDiv({ cls: 'hq-ritem-title' });
+  if (it.urgent) t.createSpan({ cls: 'hq-urgent-dot', attr: { role: 'img', 'aria-label': 'Urgent', title: 'Urgent' } });
+  if (it.path) openLink(plugin, t.createEl('a', { href: '#', text: it.title }), it.path); else t.createSpan({ text: it.title });
   if (it.note) main.createDiv({ cls: 'hq-ritem-note', text: it.note });
   if (it.links) {
     const l = main.createDiv({ cls: 'hq-ritem-links' });
-    it.links.slice(0, 8).forEach(([x, p], i) => { if (i) l.appendText(' · '); noteLink(plugin, l, x, p); });
-    if (it.links.length > 8) l.appendText(` · +${it.links.length - 8} more`);
+    it.links.slice(0, 8).forEach(([x, p]) => noteLink(plugin, l, x, p));
+    if (it.links.length > 8) l.createSpan({ text: `and ${it.links.length - 8} more` });
   }
   const acts = row.createDiv({ cls: 'hq-ritem-acts' });
-  const b = acts.createEl('button', { cls: 'hq-textbtn', text: hidden ? 'Show again' : it.kind ? 'Hide for now' : 'Hide until it changes', attr: { title: hidden ? 'Put it back in the list' : it.kind ? 'Comes back if the list grows to about twice its size' : 'Hide this exact item. If it changes (another item, a different amount), it comes back.' } });
+  if (!hidden) {
+    if (it.kind === 'awaiting') actionButton(acts, 'Enter scores', null, () => plugin.open('Academics/Tasks.md'));
+    for (const [label, run] of (it.fixes || []).slice(0, 1)) actionButton(acts, label, null, run);
+  }
+  const b = acts.createEl('button', { cls: 'hq-link-btn', text: hidden ? 'Show again' : 'Hide', attr: { 'aria-label': `${hidden ? 'Show again' : 'Hide'}: ${it.title}`, title: hidden ? 'Put it back in the list' : it.kind ? 'Comes back if the list grows to about twice its size' : 'Comes back if anything about it changes' } });
   b.addEventListener('click', () => reviewHide(plugin, it, !hidden));
+}
+
+// =====================================================================
+// Academics ("Compare courses"): the term average, then every course on
+// one scale. These replace the older versions of the same sections.
+// =====================================================================
+RENDER['acad-strip'] = function (el, plugin, res) {
+  const t = activeTerm(plugin, res); if (!t) return;
+  const nEst = estimatesInTerm(plugin, t.path).length, st = nEst ? simulate(plugin, res).terms.find((x) => x.path === t.path) : null;
+  if (t.average === null) { el.createDiv({ cls: 'hq-say', text: `No course has a grade yet. The term ${avgName()} appears after your first score.` }); return; }
+  const p = el.createDiv({ cls: 'hq-big', text: `${fmtAvg(t.average)} ` }); p.createSpan({ cls: 'hq-big-unit', text: `term ${avgName()}` });
+  const say = [`${avgSource(plugin, t)}, from ${plural(t.graded_units, 'graded unit')}.`];
+  if (honorsOn() && t.honors) say.push(`${t.honors}.`);
+  if (honorsOn() && t.next_name) say.push(`${t.gap} away from ${t.next_name}.`);
+  if (st && st.average !== null) say.push(`${fmtAvg(st.average)} with your ${nEst === 1 ? 'estimate' : 'estimates'}.`);
+  el.createDiv({ cls: 'hq-quiet', text: say.join(' ') });
+};
+RENDER['acad-overview'] = function (el, plugin, res) {
+  RENDER['course-ledger'](el, plugin, res);
+  reviewPointer(plugin, el, res, 'acad');
+};
+// Courses side by side, the weakest first: the grade, where it stands from 0 to 100, and what the next grade takes
+RENDER['course-ledger'] = function (el, plugin, res) {
+  const R = plugin.records, F = res.fields, off = (c) => c.fm.status === 'Withdrawn';
+  const list = R.courses.filter((c) => inActiveTerm(plugin, c)).map((c) => ({ c, f: F.get(c.path) || {} }))
+    .sort((a, b) => off(a.c) - off(b.c) || weakFirst(a.f.grade_points, b.f.grade_points) || (Number(a.f.live_pct) || 0) - (Number(b.f.live_pct) || 0));
+  if (!list.length) { emptyState(el, R.courses.length ? 'No courses in the active term yet.' : 'No courses yet.', ['Open Courses', () => plugin.open('Academics/Courses.md')]); return; }
+  const sec = el.createEl('section', { cls: 'hq-group hq-cmp' });
+  head(sec, 'Courses', { note: list.length > 1 ? 'weakest first' : null });
+  for (const { c, f } of list) {
+    const code = c.fm.course_code || baseName(c.path), official = !blank(c.fm.official_grade), graded = !!f.live_grade, letter = fmtGrade(f.final_grade), p = res.parts && res.parts.get(c.path);
+    const r = tint(sec.createDiv({ cls: 'hq-cmp-row' + (off(c) ? ' is-off' : '') }), code, c.path);
+    r.createEl('b', { cls: 'hq-cmp-grade' + (isFail(f.final_grade) ? ' hq-bad' : ''), text: letter || '–' });
+    const who = r.createDiv({ cls: 'hq-cmp-who' }), a = who.createEl('a', { href: '#', cls: 'hq-cmp-name', attr: { 'aria-label': `Open ${code}` } }); courseDot(a, code, c.path);
+    if (c.fm.course_title) a.createSpan({ text: c.fm.course_title });
+    a.addEventListener('click', (e) => { e.preventDefault(); openCourse(plugin, c.path); });
+    who.createDiv({ cls: 'hq-quiet', text: [off(c) ? 'Withdrawn' : null, blank(c.fm.units) ? 'No units yet' : plural(Number(c.fm.units), 'unit'), official ? 'official grade' : graded && !isPctGrading() ? `${f.live_grade} projected` : graded ? 'projected' : 'nothing scored yet'].filter(Boolean).join(', ') });
+    const st = r.createDiv({ cls: 'hq-cmp-stand' });
+    if (off(c)) continue;
+    if (p && p.locked !== null) {
+      const b = st.createDiv({ cls: 'hq-cmp-bar', attr: { role: 'img', 'aria-label': `${pct(p.locked)} locked in, ${pct(p.open)} still open, ${pct(p.lost)} lost` } });
+      for (const [k, x] of [['is-locked', p.locked], ['is-open', p.open]]) if (x > 0.0005) b.createSpan({ cls: 'hq-gb-part ' + k }).style.width = `${Math.min(100, x * 100).toFixed(2)}%`;
+    }
+    st.createDiv({ cls: 'hq-quiet', text: official ? 'Final' : (p && p.locked === null && p.note) || nextGradeText(plugin, res, c) });
+  }
+  sec.createDiv({ cls: 'hq-cap', text: 'Each bar is the whole grade. Solid is locked in, striped is still open, empty is lost.' });
+};
+// "B needs an average of 87.3% on the rest", from the same target the Courses page shows
+function nextGradeText(plugin, res, c) {
+  const T = targetMath(plugin, res, c, compsOf(plugin, c.path)), x = T && T.pick, est = T && T.useEst ? ', counting your estimates' : '';
+  if (!T) return '';
+  if (!x) return isPctGrading() ? '' : 'Add grade cutoffs to see what each grade needs';
+  if (T.done) return 'Everything is scored';
+  const what = isPctGrading() ? 'Passing' : x.l;
+  if (x.r <= 0) return `${what} is already yours${est}`;
+  if (x.r > 1 + 1e-9) return `${what} is out of reach${est}`;
+  return `${what} needs an average of ${fracPct(x.r)} on the rest${est}`;
 }

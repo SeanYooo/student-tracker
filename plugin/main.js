@@ -3117,62 +3117,174 @@ async function setReportMonth(plugin, ym) {
 }
 
 // =====================================================================
-// Finance overview: what you can spend leads; what is owed to you is apart
+// What you can spend: per day until the next allowance when its date is known,
+// otherwise what is free. The date and how often it comes are two optional
+// properties in Finance/Data/Dashboard.md. The sum itself is HQCore.dailyMoney.
 // =====================================================================
-// ---------- the Money block on Home ----------
-// Draws inside a section that already has its "Money" heading and Details link. Simple version: what is
-// free to spend. TO COMPLETE (money pages): when an allowance date is set, lead with HQCore.dailyMoney
-// ("55.77" + "a day until Jan 17", then the sum in a caption); add HQCore.repeatExpenses as buttons in a
-// .hq-again row (each .hq-textbtn with the amount in <b>), and HQCore.lastLogged in the caption below.
-// The classes hq-big, hq-big-unit, hq-cap and hq-again are already styled.
-function moneyToday(plugin, res, parent) {
-  const d = res.dashboard;
-  const p = parent.createDiv({ cls: 'hq-big' + (d.free_to_spend < 0 ? ' hq-bad' : ''), text: money(d.free_to_spend) });
-  p.createSpan({ cls: 'hq-big-unit', text: ' free to spend' });
-  if (d.budget_limit > 0) parent.createDiv({ cls: 'hq-cap' + (d.budget_remaining < 0 ? ' hq-bad' : ''), text: d.budget_remaining < 0 ? `${money(-d.budget_remaining)} over this month’s budget of ${money(d.budget_limit)}` : `${money(d.budget_remaining)} left of this month’s ${money(d.budget_limit)} budget` });
-  else parent.createDiv({ cls: 'hq-cap', text: 'What is in your accounts, minus what is set aside in goals.' });
+const STALE_DAYS = 4; // this long without logging, the figure is probably too high
+function moneyState(plugin, res) {
+  const R = plugin.records, d = res.dashboard, now = new Date(), today = HQCore.parseDate(todayStr());
+  const fm = (R.dashboard[0] || { fm: {} }).fm;
+  const day = HQCore.dailyMoney({ free: d.free_to_spend, now, nextAllowance: fm.next_allowance, every: fm.allowance_every,
+    bills: R.bills.map((b) => ({ name: billName(b), amount: b.fm.amount, first_due: b.fm.first_due, frequency: b.fm.frequency, active: b.fm.active, paid: !!billPayment(plugin, res, b) })) });
+  const log = HQCore.lastLogged(R.transactions, now), stale = !!log && log.days >= STALE_DAYS;
+  const logged = !log ? 'Nothing logged yet, so this only knows your starting balances.' : stale ? `Nothing logged for ${plural(log.days, 'day')}, so the real amount is probably lower.` : `Last logged ${log.days === 0 ? 'today' : log.days === 1 ? 'yesterday' : `${log.days} days ago`}.`;
+  const out = { day, logged, stale: stale || !log, dated: day.perDay !== null, bad: false };
+  if (out.dated) {
+    const until = HQCore.parseDate(day.until), when = fmtDate(until, { month: 'short', day: 'numeric', year: day.days > 330 ? 'numeric' : undefined });
+    const bills = day.billsDue > 0 ? `, minus ${money(day.billsDue)} in bills` : '';
+    if (day.short > 0) { out.bad = true; out.big = money(day.short); out.unit = `short until ${when}`; out.sum = `${money(day.free)} free${bills}.`; }
+    else {
+      out.big = money(day.perDay); out.unit = day.days === 1 ? 'left for today' : `a day until ${when}`;
+      out.sum = day.left === 0 && day.billsDue > 0 ? `${money(day.free)} free, all of it needed for bills.` : `${money(day.free)} free${bills}, over ${plural(day.days, 'day')}.`;
+    }
+  } else {
+    out.bad = d.free_to_spend < 0; out.big = money(d.free_to_spend); out.unit = 'free to spend';
+    out.sum = day.why === 'passed' ? `Your allowance date, ${shortDate(HQCore.parseDate(fm.next_allowance), today, { plain: true })}, has arrived or passed.` : '';
+  }
+  return out;
+}
+// The one figure that leads a money page, with a line under it
+function bigFigure(parent, value, unit, cap, bad) {
+  const p = parent.createDiv({ cls: 'hq-big' + (bad ? ' hq-bad' : ''), text: value });
+  p.createSpan({ cls: 'hq-big-unit', text: ' ' + unit });
+  if (cap) parent.createDiv({ cls: 'hq-cap', text: cap });
+  return p;
+}
+function allowanceLink(plugin, parent, label) {
+  const b = parent.createEl('button', { cls: 'hq-link-btn hq-allow', text: label });
+  b.addEventListener('click', () => {
+    if (!fileOf(plugin, DASHBOARD)) { new Notice('The note that keeps your allowance date is missing. Create it first.'); offerPages(plugin, true, 'Finance/Finance Overview.md'); return; }
+    new AllowanceModal(plugin).open();
+  });
+  return b;
+}
+// Draws the lead figure, the ways to log a usual expense, and when money was last logged
+function moneyLead(plugin, res, parent, opt = {}) {
+  const st = moneyState(plugin, res);
+  bigFigure(parent, st.big, st.unit, opt.full ? st.sum.replace(' free', ' free to spend') : st.sum, st.bad);
+  if (opt.under) parent.createDiv({ cls: 'hq-cap' + (opt.underBad ? ' hq-bad' : ''), text: opt.under });
+  if (!st.dated) allowanceLink(plugin, parent, st.day.why === 'passed' ? 'Set the next date' : 'Set your next allowance');
+  else if (opt.full) allowanceLink(plugin, parent, 'Change allowance date');
+  const list = repeatChoices(plugin);
+  if (list.length) {
+    const row = parent.createDiv({ cls: 'hq-again', attr: { role: 'group', 'aria-label': 'Log a usual expense again' } });
+    for (const g of list) {
+      const b = row.createEl('button', { cls: 'hq-textbtn', attr: { 'aria-label': `Log ${g.description}, ${money(g.amount)}, today` } });
+      b.createSpan({ cls: 'hq-again-name', text: g.description }); b.createEl('b', { text: money(g.amount) });
+      b.addEventListener('click', () => logAgain(plugin, g, row));
+    }
+  }
+  const cap = parent.createDiv({ cls: 'hq-cap' }); if (list.length) cap.appendText('Tap to log again today. ');
+  cap.createSpan({ cls: st.stale ? 'hq-strong' : '', text: st.logged });
+  return st;
+}
+// The Money block on Home, inside a section that already has its heading
+function moneyToday(plugin, res, parent) { moneyLead(plugin, res, parent); }
+
+// ---------- one-tap repeat expenses ----------
+// Bills have their own button, and an expense whose account or category is gone cannot be logged again
+function repeatChoices(plugin) {
+  const R = plugin.records;
+  return HQCore.repeatExpenses(R.transactions, new Date(), { n: 20, skip: R.bills.map((b) => billName(b).trim().toLowerCase()) })
+    .filter((g) => R.accounts.some((a) => a.path === g.account) && R.categories.some((c) => c.path === g.category && c.fm.kind === 'Expense')).slice(0, 3);
+}
+// One press, one note. The page redraws after a save and the buttons can change places, so every
+// repeat button waits a moment: a double press can never log twice or hit the wrong one.
+async function logAgain(plugin, g, row) {
+  if (plugin.repeatBusy || Date.now() < (plugin.repeatAt || 0)) return;
+  plugin.repeatBusy = true; if (row) row.addClass('is-saving');
+  try {
+    const R = plugin.collect(), acct = R.accounts.find((a) => a.path === g.account), cat = R.categories.find((c) => c.path === g.category), date = todayStr();
+    if (!acct || !cat) { new Notice(`The ${acct ? 'category' : 'account'} for ${g.description} is gone. Use Add expense instead.`); return; }
+    const f = await plugin.createRecord(DB.transactions, `${date} ${g.description}`, [
+      ['description', g.description], ['date', date], ['type', 'Expense'], ['amount', g.amount],
+      ['category', plugin.linkTo(cat, cat.fm.category || baseName(cat.path))], ['account', plugin.linkTo(acct, acct.fm.account || baseName(acct.path))],
+      ['to_account', null], ['savings_goal', null], ['notes', null],
+    ]);
+    toast(`Logged ${g.description}, ${money(g.amount)}`, async () => {
+      if (plugin.app.vault.getAbstractFileByPath(f.path) !== f) throw new Error('that note is no longer there');
+      await trash(plugin, [f.path]);
+    });
+  } catch (e) { console.error(e); new Notice('Could not save: ' + e.message); } finally {
+    plugin.repeatBusy = false; plugin.repeatAt = Date.now() + 1500; if (row) row.removeClass('is-saving');
+  }
 }
 
+// ---------- the next allowance ----------
+// Writes only next_allowance and allowance_every. Undo puts back exactly what was there.
+async function saveAllowance(plugin, date, every) {
+  const f = fileOf(plugin, DASHBOARD); if (!f) throw new Error('the note that keeps it is missing');
+  const patch = { next_allowance: date || null, allowance_every: (date && every) || null }, before = {};
+  await plugin.app.fileManager.processFrontMatter(f, (fm) => { for (const [k, v] of Object.entries(patch)) { before[k] = fm[k]; if (v !== null || k in fm) fm[k] = v; } });
+  plugin.queue();
+  toast(date ? `Next allowance: ${fmtDate(HQCore.parseDate(date), { month: 'short', day: 'numeric' })}` : 'Allowance date removed', async () => {
+    await plugin.app.fileManager.processFrontMatter(f, (fm) => { for (const [k, v] of Object.entries(before)) if (v === undefined) delete fm[k]; else fm[k] = v; });
+    plugin.queue();
+  });
+}
+class AllowanceModal extends Modal {
+  constructor(plugin) {
+    super(plugin.app); this.plugin = plugin;
+    const fm = (plugin.records.dashboard[0] || { fm: {} }).fm, d = HQCore.parseDate(fm.next_allowance);
+    this.v = { date: d ? HQCore.ymd(d) : '', every: HQCore.ALLOWANCE_EVERY.includes(fm.allowance_every) ? fm.allowance_every : '' }; this.had = !!d;
+  }
+  onOpen() { modalBase(this, 'Next allowance'); this.draw(); }
+  draw() {
+    const c = this.contentEl, v = this.v; c.empty();
+    c.createDiv({ cls: 'hq-form-hint', text: 'What is free, minus bills due before then, is split over the days left.' });
+    new Setting(c).setName('Date it comes').addText((x) => { x.inputEl.type = 'date'; x.setValue(v.date).onChange((s) => (v.date = s)); window.setTimeout(() => x.inputEl.focus(), 30); });
+    new Setting(c).setName('Comes again').setDesc('With this set, the next date moves on by itself').addDropdown((d) => { d.addOption('', 'I will set each date'); for (const e of HQCore.ALLOWANCE_EVERY) d.addOption(e, e); d.setValue(v.every).onChange((s) => (v.every = s)); });
+    formFoot(this, c, 'Save', this.had ? { delLabel: 'Remove date', del: () => { v.date = ''; this.run(null, null); } } : {});
+    labelFields(c);
+  }
+  save() { return guardedSave(this, false); }
+  run(date, every) { return saveAllowance(this.plugin, date, every).then(() => this.close(), (e) => { console.error(e); this.msg.setText('Could not save: ' + e.message); }); }
+  async _save() {
+    const v = this.v, d = /^\d{4}-\d{2}-\d{2}$/.test(v.date || '') ? HQCore.parseDate(v.date) : null;
+    if (!d) { this.msg.setText('Pick a date.'); return; }
+    if (!v.every && d <= HQCore.parseDate(todayStr())) { this.msg.setText('Pick a date after today, or choose how often it comes.'); return; }
+    await this.run(v.date, v.every);
+  }
+}
+// Give each field in a form its visible name, so a screen reader says it too
+function labelFields(c) {
+  for (const it of c.querySelectorAll('.setting-item')) {
+    const n = it.querySelector('.setting-item-name'), x = it.querySelector('input:not([type=checkbox]), select, textarea');
+    if (n && x && !x.getAttribute('aria-label')) x.setAttribute('aria-label', n.textContent);
+  }
+}
+
+// ---------- the Money overview ----------
 RENDER.wallet = function (el, plugin, res) {
   const d = res.dashboard, F0 = res.fields;
-  const liquid = d.total_position - d.receivables;
-  const top = el.createDiv({ cls: 'hq-wallet2' });
-  const s = top.createDiv({ cls: 'hq-figs' });
-  // If an account is promised to goals beyond what it holds, the lead figure says so instead of looking clean
+  if (!plugin.records.accounts.length) { el.createDiv({ cls: 'hq-quiet', text: 'What you can spend shows here once you add an account.' }); return; }
+  // If an account is promised to goals beyond what it holds, the figure says so instead of looking clean
   const short = plugin.records.accounts.map((a) => { const f = F0.get(a.path) || {}; return [a, (Number(f.in_savings_goals) || 0) - (Number(f.current_balance) || 0)]; }).filter(([, v]) => v > 0.004);
-  figure(s, 'Free to spend', money(d.free_to_spend), { lead: true, tone: d.free_to_spend < 0 || short.length ? 'bad' : null, sub: short.length ? `Goals count ${money(short.reduce((a, [, v]) => a + v, 0))} that ${short.map(([a]) => a.fm.account || baseName(a.path)).join(' and ')} does not hold` : `${money(liquid)} in accounts, ${money(d.set_aside)} set aside in goals`, define: 'Money in your accounts minus what is set aside in savings goals. Money owed to you is not included.', plugin, path: 'Finance/Accounts.md' });
-
-  // Logging stays fast: each type is one click away, quietly
-  const recv = plugin.records.accounts.find((a) => a.fm.kind === 'Receivable');
-  const q = top.createDiv({ cls: 'hq-quickadd', attr: { role: 'group', 'aria-label': 'Add a transaction' } });
-  q.createSpan({ cls: 'hq-quickadd-label', text: 'Log' });
-  const b = (label, preset) => { const x = q.createEl('button', { cls: 'hq-textbtn', text: label }); x.addEventListener('click', () => openTxn(plugin, preset)); };
-  b('Expense', { type: 'Expense' }); b('Income', { type: 'Income' }); b('Transfer', { type: 'Transfer' });
-  const more = q.createEl('button', { cls: 'hq-textbtn hq-quickadd-more', text: 'More', attr: { 'aria-haspopup': 'menu' } });
-  more.addEventListener('click', (e) => {
-    e.preventDefault(); const m = new Menu();
-    if (recv) menuItem(m, 'Lend money (someone owes you)', 'hand-coins', () => openTxn(plugin, { type: 'Transfer', to_account: recv.path, description: 'Receivable' }));
-    menuItem(m, 'Put money in a savings goal', 'piggy-bank', () => openTxn(plugin, { type: 'Savings Deposit' }));
-    menuItem(m, 'Take money out of a goal', 'undo-2', () => openTxn(plugin, { type: 'Savings Withdrawal' }));
-    menuItem(m, 'Refund', 'rotate-ccw', () => openTxn(plugin, { type: 'Refund' }));
-    const r = more.getBoundingClientRect(); m.showAtPosition({ x: r.left, y: r.bottom + 4 });
-  });
+  const from = short.length ? `Goals count ${money(short.reduce((a, [, v]) => a + v, 0))} that ${short.map(([a]) => a.fm.account || baseName(a.path)).join(' and ')} does not hold.`
+    : `${money(d.total_position - d.receivables)} in your accounts, ${money(d.set_aside)} set aside in goals.`;
+  moneyLead(plugin, res, el, { full: true, under: from, underBad: short.length > 0 });
 };
-// Honest checks: the engine's four reconciliations plus the account checks it does not make
-RENDER['finance-checks'] = function (el, plugin, res) {
+// Money problems show at the top. When every check passes, the Overview keeps that at the end of the page.
+function checksPass(el, plugin, res) {
+  const p = el.createEl('details', { cls: 'hq-disclose hq-checks2' });
+  p.createEl('summary', { text: `All ${res.dashboard.checks.length + 2} checks pass` });
+  for (const ck of res.dashboard.checks) p.createDiv({ cls: 'hq-quiet', text: ck.text });
+  p.createDiv({ cls: 'hq-quiet', text: 'Every account you checked matches its app' });
+  p.createDiv({ cls: 'hq-quiet', text: 'No account holds more goal money than it has' });
+}
+const onPage = (ctx, page) => pageOf((ctx && ctx.sourcePath) || '') === page;
+RENDER['finance-checks'] = function (el, plugin, res, opts, ctx) {
   urgentLines(plugin, el, res, 'fin', null, { detail: true }); // urgent money problems first, each with its way out
   if (decisions(plugin, res, 'fin').length) { reviewPointer(plugin, el, res, 'fin'); return; } // the rest wait in Review
   if (!plugin.records.accounts.length) { emptyState(el, 'No accounts yet. Add the places your money is: a wallet, a bank, an e-wallet.', ['Add account', () => new AccountModal(plugin).open()]); return; }
-  const n = res.dashboard.checks.length;
-  const p = el.createEl('details', { cls: 'hq-disclose hq-checks2' });
-  p.createEl('summary', { text: `All ${n + 2} checks pass` });
-  for (const ck of res.dashboard.checks) p.createDiv({ cls: 'hq-quiet', text: ck.text });
-  p.createDiv({ cls: 'hq-quiet', text: 'Every account matches the balance you typed from its app' });
-  p.createDiv({ cls: 'hq-quiet', text: 'No account holds more goal money than it has' });
+  if (!onPage(ctx, 'Finance/Finance Overview.md')) checksPass(el, plugin, res);
 };
 RENDER['finance-home'] = function (el, plugin, res) {
   const R = plugin.records, F = res.fields, d = res.dashboard;
   const today = HQCore.parseDate(todayStr());
+  // Nothing to show yet: the section above already says what to add first
+  if (!R.accounts.length && !R.transactions.length && !R.bills.length && !R.goals.length) { el.createDiv({ cls: 'hq-quiet', text: 'Your month, bills and goals show here after that.' }); return; }
   const cols = el.createDiv({ cls: 'hq-cols' });
   const main = cols.createDiv({ cls: 'hq-col-main' });
   // This month
@@ -3190,7 +3302,7 @@ RENDER['finance-home'] = function (el, plugin, res) {
   // Recent activity: one line each
   const act = main.createEl('section', { cls: 'hq-group' });
   head(act, 'Recent transactions', { link: ['All transactions', 'Finance/Transactions.md'], plugin });
-  const tx = R.transactions.filter((t) => t.fm.date && t.fm.type && Number(t.fm.amount) > 0).sort((a, b) => String(b.fm.date).localeCompare(String(a.fm.date)) || b.path.localeCompare(a.path)).slice(0, 10);
+  const tx = R.transactions.filter((t) => t.fm.date && t.fm.type && Number(t.fm.amount) > 0).sort((a, b) => String(b.fm.date).localeCompare(String(a.fm.date)) || b.path.localeCompare(a.path)).slice(0, 6);
   if (!tx.length) emptyState(act, R.accounts.length ? 'No transactions yet.' : 'No accounts yet. Add one, then log what comes in and goes out.', R.accounts.length ? ['Add transaction', () => new TransactionModal(plugin).open()] : ['Add account', () => new AccountModal(plugin).open()]);
   else { const tb = act.createDiv({ cls: 'hq-ledger2' }); for (const t of tx) ledgerRow(plugin, res, tb, t, today, { date: true }); }
   // Side: bills, accounts, goals
@@ -3199,7 +3311,7 @@ RENDER['finance-home'] = function (el, plugin, res) {
   const bs = side.createEl('section', { cls: 'hq-group' });
   head(bs, 'Bills', { note: 'next 14 days', link: ['All bills', 'Finance/Bills & Recurring.md'], plugin });
   if (!bills.length) bs.createDiv({ cls: 'hq-quiet', text: 'No bills due in the next 14 days.' });
-  else { const l = bs.createDiv({ cls: 'hq-kv' }); for (const { b, d: dd } of bills) { const r = l.createDiv({ cls: 'hq-kv-row hq-clickable' + (dd - today <= 3 * DAY_MS ? ' is-soon' : '') }); r.createSpan({ cls: 'hq-kv-k', text: b.fm.bill || b.fm.title }); r.createSpan({ cls: 'hq-kv-m', text: weekdayDate(dd, today) }); r.createSpan({ cls: 'hq-kv-v', text: money(b.fm.amount) }); openLink(plugin, r, b.path); } }
+  else { const l = bs.createDiv({ cls: 'hq-kv' }); for (const { b, d: dd } of bills) { const r = l.createDiv({ cls: 'hq-kv-row hq-clickable' + '' }); r.createSpan({ cls: 'hq-kv-k', text: b.fm.bill || b.fm.title }); const st = billState(plugin, res, b, today); r.createSpan({ cls: 'hq-kv-m', text: st.paid ? st.text : weekdayDate(dd, today) }); r.createSpan({ cls: 'hq-kv-v', text: money(b.fm.amount) }); openLink(plugin, r, b.path); } }
   const as = side.createEl('section', { cls: 'hq-group' });
   head(as, 'Accounts', { link: ['Details', 'Finance/Accounts.md'], plugin });
   const al = as.createDiv({ cls: 'hq-kv' });
@@ -3220,10 +3332,11 @@ RENDER['finance-home'] = function (el, plugin, res) {
       const f = F.get(x.path) || {};
       const m = gl.createDiv({ cls: 'hq-m hq-clickable' });
       const t = m.createDiv({ cls: 'hq-m-top' }); t.createSpan({ cls: 'hq-m-name', text: x.fm.goal }); const mv = t.createSpan({ cls: 'hq-m-val' }); mv.createSpan({ cls: (f.current_saved || 0) > 0.004 ? '' : 'hq-dim', text: money(f.current_saved || 0) }); mv.createSpan({ cls: 'hq-m-of-inline', text: ` of ${money(x.fm.target)}` });
-      const bar = m.createDiv({ cls: 'hq-bar' }); bar.createDiv({ cls: 'hq-bar-fill' + (f.goal_status === HQCore.GOAL.REACHED ? ' hq-good' : ''), attr: { style: `width:${Math.min(100, f.progress_pct || 0)}%` } });
-      editLink(plugin, m, x.path, () => new GoalModal(plugin, x).open());
+      const bar = m.createDiv({ cls: 'hq-bar' }); bar.createDiv({ cls: 'hq-bar-fill', attr: { style: `width:${Math.min(100, f.progress_pct || 0)}%` } });
+      openLink(plugin, m, 'Finance/Savings Goals.md');
     }
   }
+  if (R.accounts.length && !decisions(plugin, res, 'fin').length) checksPass(el, plugin, res);
 };
 // Is this link an account of kind Receivable (money owed to you)?
 function isOwed(plugin, link) { const p = first(link); return !!p && plugin.records.accounts.some((a) => a.path === p && a.fm.kind === 'Receivable'); }
@@ -3234,8 +3347,7 @@ function ledgerRow(plugin, res, parent, t, today, opt = {}) {
   const flow = ty === 'Income' || ty === 'Refund' ? 'in' : ty === 'Expense' ? 'out' : 'move';
   const fix = (res.fields.get(t.path) || {}).fix_needed;
   const row = parent.createDiv({ cls: 'hq-lr is-' + flow + (fix && fix !== 'OK' ? ' is-fix' : ''), attr: { role: 'button', tabindex: '0' } });
-  if (opt.date) row.createSpan({ cls: 'hq-lr-date', text: t.fm.date ? shortDate(HQCore.parseDate(t.fm.date), today, { plain: true }) : '—' });
-  if (opt.chev) chevron(row);
+  if (opt.date) row.createSpan({ cls: 'hq-lr-date', text: t.fm.date ? shortDate(HQCore.parseDate(t.fm.date), today, { plain: true }) : 'No date' });
   row.createSpan({ cls: 'hq-lr-desc', text: t.fm.description || ty || 'Untitled transaction' });
   const cat = linkLabel(raw.category), a1 = linkLabel(raw.account), a2 = linkLabel(raw.to_account);
   row.createSpan({ cls: 'hq-lr-meta' + (fix && fix !== 'OK' ? ' hq-bad' : ''), text: fix && fix !== 'OK' ? txnProblem(t, fix) : ty === 'Transfer' ? (isOwed(plugin, t.fm.to_account) ? `Lent · from ${a1}` : isOwed(plugin, t.fm.account) ? `Paid back · to ${a2}` : `${a1} → ${a2}`) : ty.startsWith('Savings') ? `${ty === 'Savings Deposit' ? 'To' : 'From'} ${linkLabel(raw.savings_goal) || 'savings'} · ${a1}` : [ty === 'Refund' ? 'Refund' : cat, a1].filter(Boolean).join(' · ') });
@@ -3243,6 +3355,7 @@ function ledgerRow(plugin, res, parent, t, today, opt = {}) {
   rowMenu(row, (m) => txnMenu(plugin, t, m));
   if (opt.onOpen) opt.onOpen(row, { raw, ty, flow, fix, a1, a2, cat });
   else { editLink(plugin, row, t.path, () => new TxnEditModal(plugin, t).open()); row.setAttr('title', 'Edit (⌘-click opens the note)'); row.addEventListener('keydown', (e) => { if (e.key === 'Enter') row.click(); }); }
+  if (opt.chev) chevron(row);
   const more = row.createDiv({ cls: 'hq-lr-more' }); moreButton(more, `More for ${t.fm.description || 'transaction'}`, (m) => txnMenu(plugin, t, m));
   return row;
 }
@@ -3259,7 +3372,7 @@ function budgetRows(plugin, res, parent, opt = {}) {
     const m = box.createDiv({ cls: 'hq-m hq-clickable' });
     const t = m.createDiv({ cls: 'hq-m-top' }); t.createSpan({ cls: 'hq-m-name', text: c.fm.category });
     t.createSpan({ cls: 'hq-m-val' + (tone ? ' hq-' + tone : ''), text: lim - spent < 0 ? `${money(spent - lim)} over` : `${money(lim - spent)} left` });
-    t.createSpan({ cls: 'hq-m-of', text: `${money(spent)} of ${money(lim)}` });
+    t.createSpan({ cls: 'hq-m-of', text: `${money(spent)} of ${money(lim)}${f.status === HQCore.BUDGET.NEAR ? ', near the limit' : ''}` });
     const bar = m.createDiv({ cls: 'hq-bar' }); bar.createDiv({ cls: 'hq-bar-fill' + (tone ? ' hq-' + tone : ''), attr: { style: `width:${Math.min(100, (spent / lim) * 100)}%` } });
     openLink(plugin, m, c.path);
   }
@@ -3270,62 +3383,84 @@ function budgetRows(plugin, res, parent, opt = {}) {
   }
 }
 
-// =====================================================================
-// Accounts: one table, the bank balance editable in place
-// =====================================================================
-RENDER.accounts = function (el, plugin, res) {
-  const R = plugin.records, F = res.fields;
-  const list = R.accounts.map((a) => ({ a, f: F.get(a.path) || {} })).sort((x, y) => (x.a.fm.kind === 'Receivable') - (y.a.fm.kind === 'Receivable') || (y.f.current_balance || 0) - (x.f.current_balance || 0));
-  if (!list.length) { emptyState(el, 'No accounts yet. Add the places your money is: a wallet, a bank, an e-wallet.', ['Add account', () => new AccountModal(plugin).open()]); return; }
-  const tbl = el.createDiv({ cls: 'hq-scroll' }).createEl('table', { cls: 'hq-t hq-t-accounts' });
-  const hr = tbl.createEl('thead').createEl('tr');
-  for (const [h, c, tip] of [['Account', ''], ['Balance', 'num', 'Starting balance + income + refunds − expenses ± transfers'], ['In goals', 'num', 'Set aside in savings goals from this account'], ['Free', 'num', 'Balance minus money in goals'], ['App shows', 'num', 'Type the balance your bank or e-wallet app shows. It is only used to check for missing transactions.'], ['Gap', 'num', 'App shows − balance. Not zero means a transaction is missing or wrong.']]) hr.createEl('th', { cls: c, text: h, attr: { title: tip || null } });
-  const body = tbl.createEl('tbody');
-  let tot = 0, totFree = 0;
-  for (const { a, f } of list) {
-    const owed = a.fm.kind === 'Receivable';
-    const tr = body.createEl('tr', { cls: owed ? 'is-owed' : '' });
-    const n = tr.createEl('td', { cls: 'hq-t-name' }); const an = n.createEl('a', { cls: 'hq-item-text', href: '#', text: a.fm.account || a.file.basename, attr: { title: 'Show its transactions (⌘-click opens the note)' } }); editLink(plugin, an, a.path, () => showTxnsFor(plugin, a.path)); rowMenu(tr, (mm) => accountMenu(plugin, a, mm)); n.createSpan({ cls: 'hq-t-sub', text: owed ? 'Owed to you' : a.fm.kind || '' });
-    tr.createEl('td', { cls: 'num' + (f.current_balance < 0 ? ' hq-bad' : ''), text: money(f.current_balance) });
-    tr.createEl('td', { cls: 'num', text: owed ? '' : money(f.in_savings_goals) });
-    tr.createEl('td', { cls: 'num' + ((f.free_to_spend || 0) < -0.004 && !owed ? ' hq-bad' : ''), text: owed ? '' : money(f.free_to_spend) });
-    const ab = tr.createEl('td', { cls: 'num hq-t-edit' });
-    cell(ab, { key: 'actual:' + a.path, value: a.fm.actual_balance, type: 'number', label: `Balance shown in the ${a.fm.account || ''} app`, placeholder: '–', col: 'actual', cls: 'num', commit: (s) => { const v = numOrNull(s); if (s.trim() !== '' && v === null) return rerender(plugin); return setFm(plugin, a.path, { actual_balance: v }); } });
-    const has = !blank(a.fm.actual_balance), g = f.difference_vs_actual || 0;
-    tr.createEl('td', { cls: 'num' + (has && Math.abs(g) >= 0.01 ? '' : ' hq-dim'), text: has ? (Math.abs(g) < 0.01 ? 'Matches' : money(g, { signed: true })) : '' });
-    if (!owed) { tot += f.current_balance || 0; totFree += f.free_to_spend || 0; }
-  }
-  const ft = tbl.createEl('tfoot').createEl('tr');
-  ft.createEl('td', { text: 'In your accounts' }); ft.createEl('td', { cls: 'num', text: money(tot) }); ft.createEl('td', { cls: 'num', text: money(res.dashboard.set_aside) }); ft.createEl('td', { cls: 'num', text: money(totFree) }); ft.createEl('td'); ft.createEl('td');
-};
+// One line for a bill, goal, account or category: name and details, a note, an amount and what you can do.
+// On a phone it folds to two lines; nothing is cut off or hidden.
+function moneyRow(list, cls) {
+  const row = list.createDiv({ cls: 'hq-mrow' + (cls ? ' ' + cls : '') });
+  return { row, main: row.createDiv({ cls: 'hq-mrow-main' }), note: row.createDiv({ cls: 'hq-mrow-note' }), amt: row.createDiv({ cls: 'hq-mrow-amt hq-num' }), acts: row.createDiv({ cls: 'hq-mrow-acts' }) };
+}
+function rowName(main, name, title, run, meta) {
+  const b = main.createEl('button', { cls: 'hq-mrow-name', text: name, attr: { title } }); b.addEventListener('click', run);
+  if (meta) main.createDiv({ cls: 'hq-mrow-meta', text: meta });
+  return b;
+}
+function rowBar(row, pct, label, bad) {
+  const v = Math.max(0, Math.min(100, pct || 0));
+  const b = row.createDiv({ cls: 'hq-bar', attr: { role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.round(v)), 'aria-label': label } });
+  b.createDiv({ cls: 'hq-bar-fill' + (bad ? ' hq-bad' : ''), attr: { style: `width:${v}%` } });
+}
 
 // =====================================================================
-// Budget: a month control on the page itself, one row per category
+// Accounts: what each one holds, and a check against its own app
+// =====================================================================
+RENDER.accounts = function (el, plugin, res) {
+  const R = plugin.records, F = res.fields, d = res.dashboard;
+  const list = R.accounts.map((a) => ({ a, f: F.get(a.path) || {} })).sort((x, y) => (x.a.fm.kind === 'Receivable') - (y.a.fm.kind === 'Receivable') || (y.f.current_balance || 0) - (x.f.current_balance || 0));
+  if (!list.length) { emptyState(el, 'No accounts yet. Add the places your money is: a wallet, a bank, an e-wallet.', ['Add account', () => new AccountModal(plugin).open()]); return; }
+  const have = d.total_position - d.receivables;
+  bigFigure(el, money(have), 'in your accounts', `${money(d.free_to_spend)} free to spend, ${money(d.set_aside)} set aside in goals.${Math.abs(d.receivables) > 0.004 ? ` ${money(d.receivables)} owed to you is not counted.` : ''}`, have < 0);
+  const box = el.createDiv({ cls: 'hq-mlist is-accounts' });
+  for (const { a, f } of list) {
+    const owed = a.fm.kind === 'Receivable', name = a.fm.account || a.file.basename, goals = f.in_savings_goals || 0;
+    const r = moneyRow(box, owed ? 'is-owed' : '');
+    rowName(r.main, name, 'Show its transactions', () => showTxnsFor(plugin, a.path), owed ? 'Owed to you' : goals > 0.004 ? `${money(f.free_to_spend)} free, ${money(goals)} in goals` : '');
+    if (!blank(a.fm.actual_balance)) { const g = f.difference_vs_actual || 0, off = Math.abs(g) >= 0.01; r.note.setText(off ? `Its app shows ${money(Math.abs(g))} ${g > 0 ? 'more' : 'less'}` : 'Matches its app'); r.note.toggleClass('hq-strong', off); }
+    r.amt.setText(money(f.current_balance)); r.amt.toggleClass('hq-bad', f.current_balance < 0);
+    if (!owed) { const b = r.acts.createEl('button', { cls: 'hq-textbtn', text: 'Check balance', attr: { 'aria-label': `Check the balance of ${name}` } }); b.addEventListener('click', () => new CheckBalanceModal(plugin, a).open()); }
+    moreButton(r.acts, `More for ${name}`, (m) => accountMenu(plugin, a, m));
+    rowMenu(r.row, (m) => accountMenu(plugin, a, m));
+  }
+};
+// Type what the bank or e-wallet app shows. It is only compared; no balance changes.
+class CheckBalanceModal extends Modal {
+  constructor(plugin, a) { super(plugin.app); this.plugin = plugin; this.a = a; this.v = blank(a.fm.actual_balance) ? '' : String(a.fm.actual_balance); }
+  onOpen() { modalBase(this, `Check ${this.a.fm.account || baseName(this.a.path)}`); this.draw(); }
+  draw() {
+    const c = this.contentEl; c.empty(); const bal = ((this.plugin.result.fields.get(this.a.path)) || {}).current_balance || 0;
+    c.createDiv({ cls: 'hq-form-hint', text: `Your transactions add up to ${money(bal)}. If the app shows something else, a transaction is missing or wrong.` });
+    new Setting(c).setName(amountLabel('Balance the app shows')).addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = '0.01'; x.setValue(this.v).onChange((s) => (this.v = s)); window.setTimeout(() => x.inputEl.focus(), 30); });
+    formFoot(this, c, 'Save', blank(this.a.fm.actual_balance) ? {} : { delLabel: 'Clear', del: () => { this.v = ''; this.put(null); } });
+    labelFields(c);
+  }
+  save() { return guardedSave(this, false); }
+  async put(v) { await setFmUndoable(this.plugin, this.a.path, { actual_balance: v }, v === null ? 'Balance check cleared' : 'Balance checked'); this.close(); }
+  async _save() { const v = numOrNull(this.v); if (v === null) { this.msg.setText('Type the balance the app shows.'); return; } await this.put(v); }
+}
+
+// =====================================================================
+// Budget: what is left this month, then one row per category
 // =====================================================================
 RENDER.budget = function (el, plugin, res) {
-  const R = plugin.records, F = res.fields, d = res.dashboard;
-  const bar = el.createDiv({ cls: 'hq-pagebar' });
-  monthPicker(plugin, res, bar);
-  const lim = d.budget_limit;
-  lede(bar, [lim > 0 ? [d.budget_remaining < 0 ? `${money(-d.budget_remaining)} over budget` : `${money(d.budget_remaining)} left`, d.budget_remaining < 0 ? 'hq-bad' : 'hq-strong'] : 'No limits set', lim > 0 ? `of ${money(lim)} budgeted` : null, `${money(d.expenses)} spent`, d.budget_note ? d.budget_note.replace(/^\s*·\s*/, '') : null]);
-  const tbl = el.createDiv({ cls: 'hq-scroll' }).createEl('table', { cls: 'hq-t hq-t-budget' });
-  const hr = tbl.createEl('thead').createEl('tr');
-  for (const [h, c] of [['Category', ''], ['Monthly limit', 'num'], ['Spent', 'num'], ['', 'bar'], ['Left', 'num'], ['Share of spending', 'num']]) hr.createEl('th', { cls: c, text: h });
-  const body = tbl.createEl('tbody');
+  const R = plugin.records, F = res.fields, d = res.dashboard, lim = d.budget_limit;
   const rows = R.categories.filter((c) => c.fm.kind === 'Expense').map((c) => ({ c, f: F.get(c.path) || {}, lim: Number(c.fm.monthly_limit) || 0 }));
-  if (!rows.length) { tbl.remove(); emptyState(el, 'No spending categories yet. Add the kinds of things you spend on, each with an optional monthly limit.', ['Add category', () => new CategoryModal(plugin).open()]); return; }
-  const total = rows.reduce((a, x) => a + (x.f.month_spent || 0), 0) || 1;
+  if (!rows.length) { emptyState(el, 'No spending categories yet. Add the kinds of things you spend on, each with an optional monthly limit.', ['Add category', () => new CategoryModal(plugin).open()]); return; }
+  monthPicker(plugin, res, el);
+  // One money-per-day figure everywhere: the same one Home leads with, and only for this month
+  const st = d.is_current_month ? moneyState(plugin, res) : null, daily = st && st.dated ? ` ${st.big} ${st.unit}.` : '';
+  if (lim > 0) bigFigure(el, money(Math.abs(d.budget_remaining)), d.budget_remaining < 0 ? 'over budget' : `left of ${money(lim)}`, `${money(d.expenses)} spent${d.budget_remaining < 0 ? ` of ${money(lim)}` : ''}.${daily}`, d.budget_remaining < 0);
+  else bigFigure(el, money(d.expenses), 'spent', `Type a monthly limit next to a category to see what is left.${daily}`);
   rows.sort((a, b) => (b.lim > 0) - (a.lim > 0) || (b.lim ? (b.f.month_spent || 0) / b.lim : 0) - (a.lim ? (a.f.month_spent || 0) / a.lim : 0) || (b.f.month_spent || 0) - (a.f.month_spent || 0));
+  const box = el.createDiv({ cls: 'hq-mlist is-budget' });
   for (const { c, f, lim: l } of rows) {
-    const spent = f.month_spent || 0, tone = f.status === HQCore.BUDGET.OVER ? 'bad' : f.status === HQCore.BUDGET.NEAR ? 'warn' : '';
-    const tr = body.createEl('tr', { cls: !spent && !l ? 'is-idle' : '' });
-    noteLink(plugin, tr.createEl('td', { cls: 'hq-t-name' }), c.fm.category, c.path);
-    const lc = tr.createEl('td', { cls: 'num hq-t-edit' });
-    cell(lc, { key: 'limit:' + c.path, value: l || '', type: 'number', label: `Monthly limit for ${c.fm.category}`, placeholder: 'no limit', col: 'limit', cls: 'num', commit: (s) => { const v = numOrNull(s); if (s.trim() !== '' && (v === null || v < 0)) { new Notice('A limit is an amount of zero or more'); return rerender(plugin); } return setFm(plugin, c.path, { monthly_limit: v }); } });
-    tr.createEl('td', { cls: 'num', text: money(spent) });
-    const bc = tr.createEl('td', { cls: 'bar' }); if (l > 0) { const b = bc.createDiv({ cls: 'hq-bar' }); b.createDiv({ cls: 'hq-bar-fill' + (tone ? ' hq-' + tone : ''), attr: { style: `width:${Math.min(100, (spent / l) * 100)}%` } }); }
-    tr.createEl('td', { cls: 'num' + (tone ? ' hq-' + tone : ''), text: l > 0 ? (l - spent < 0 ? `${money(spent - l)} over` : money(l - spent)) : '' });
-    tr.createEl('td', { cls: 'num', text: spent ? `${Math.round((spent / total) * 100)}%` : '' });
+    const spent = f.month_spent || 0, over = l > 0 && spent > l + 0.004, name = c.fm.category || baseName(c.path);
+    const r = moneyRow(box, !spent && !l ? 'is-idle' : '');
+    rowName(r.main, name, 'Edit category', () => new CategoryModal(plugin, c).open());
+    r.note.setText(`${money(spent)} spent${f.status === HQCore.BUDGET.NEAR ? ', near the limit' : ''}`);
+    r.amt.setText(l > 0 ? (over ? `${money(spent - l)} over` : `${money(l - spent)} left`) : ''); r.amt.toggleClass('hq-bad', over);
+    r.acts.createSpan({ cls: 'hq-mrow-meta', text: 'Limit', attr: { 'aria-hidden': 'true' } });
+    cell(r.acts, { key: 'limit:' + c.path, value: l || '', type: 'number', label: `Monthly limit for ${name}`, placeholder: 'none', col: 'limit', cls: 'num', commit: (s) => { const v = numOrNull(s); if (s.trim() !== '' && (v === null || v < 0)) { new Notice('A limit is an amount of zero or more'); return rerender(plugin); } return setFm(plugin, c.path, { monthly_limit: v }); } });
+    if (l > 0) rowBar(r.row, (spent / l) * 100, `${name}, share of the limit used`, over);
+    rowMenu(r.row, (m) => { menuItem(m, 'Edit…', 'pencil', () => new CategoryModal(plugin, c).open()); menuItem(m, 'Open note', 'file-text', () => plugin.open(c.path)); });
   }
 };
 
@@ -3340,17 +3475,17 @@ RENDER['report-summary'] = function (el, plugin, res) {
   const [y0, m0] = months[0].split('-'), [y1, m1] = months[months.length - 1].split('-');
   const span = `${monthName(+m0 - 1, 'short')}${y0 !== y1 ? ' ' + y0 : ''} to ${monthName(+m1 - 1, 'short')} ${y1}`;
   const w = el.createDiv({ cls: 'hq-figs hq-report-figs' });
-  figure(w, `Kept over ${months.length} month${months.length === 1 ? '' : 's'}`, money(net), { lead: true, tone: net < 0 ? 'bad' : null, sub: span, define: 'Income minus expenses plus refunds. Transfers and savings moves are excluded.' });
+  figure(w, `Kept over ${months.length} month${months.length === 1 ? '' : 's'}`, money(net), { lead: true, tone: net < 0 ? 'bad' : null, sub: months.length > 1 ? span : 'So far', define: 'Income minus expenses plus refunds. Transfers and savings moves are excluded.' });
   // Monthly averages use finished months only; the current month is not over
   const nowKey = HQCore.ym(HQCore.parseDate(todayStr()));
   const full = months.filter((m) => m !== nowKey), F2 = X.filter((x) => full.includes(x.month));
-  const avg = (f) => full.length ? F2.reduce((a, x) => a + f(x), 0) / full.length : null;
-  const per = (v) => v === null ? 'No full month yet' : `${money(v)} a month, full months`;
+  const avg = (f) => full.length > 1 ? F2.reduce((a, x) => a + f(x), 0) / full.length : null;
+  const per = (v) => v === null ? null : `${money(v)} a month over ${full.length} full months`;
   const incBy = full.map((m) => [m, F2.filter((x) => x.month === m).reduce((a, x) => a + x.income, 0)]).sort((a, b) => b[1] - a[1]);
-  const spike = incBy.length > 1 && incBy[0][1] > 2.5 * Math.max(incBy[1][1], 1) ? incBy[0] : null;
+  const spike = incBy.length > 2 && incBy[0][1] > 2.5 * Math.max(incBy[1][1], 1) ? incBy[0] : null;
   figure(w, 'Income', money(inc), { sub: spike ? `${money(avg((x) => x.income))} a month, but ${monthName(+spike[0].split('-')[1] - 1, 'short')} alone was ${money(spike[1])}` : per(avg((x) => x.income)) });
   figure(w, 'Spent, after refunds', money(exp - ref), { sub: per(avg((x) => x.expense - x.refund)) });
-  figure(w, 'Savings rate', inc > 0 && net > 0 ? `${Math.round((net / inc) * 1000) / 10}%` : '–', { sub: inc > 0 && net <= 0 ? 'More went out than came in' : 'Share of income kept' });
+  figure(w, 'Share kept', inc > 0 && net > 0 ? `${Math.round((net / inc) * 1000) / 10}%` : '–', { sub: inc > 0 && net <= 0 ? 'More went out than came in' : 'Of what came in' });
 };
 
 // Spending per category over the last six months: the question Reports should answer
@@ -3373,38 +3508,40 @@ RENDER['category-trend'] = function (el, plugin, res) {
   const nowKey = HQCore.ym(HQCore.parseDate(todayStr()));
   const label = (m) => { const [y, mm] = m.split('-'); return monthName(+mm - 1, 'short') + (m === nowKey ? ' (so far)' : ''); };
   const full = months.filter((m) => m !== nowKey);
-  head(el, 'Spending by category', { note: `${months.length === 1 ? 'this month' : `last ${months.length} months`}` });
-  const wrap = el.createDiv({ cls: 'hq-t-wrap' });
-  const tb = wrap.createEl('table', { cls: 'hq-t hq-t-trend' });
+  head(el, 'Spending by category', { note: months.length === 1 ? 'this month' : `last ${months.length} months` });
+  if (!rows.length) { el.createDiv({ cls: 'hq-quiet', text: 'No spending in these months.' }); return; }
+  const most = Math.max(...rows.map((r) => r.total), 0.01), avgOn = full.length > 1; // one month is not an average
+  const tb = el.createDiv({ cls: 'hq-t-wrap' }).createEl('table', { cls: 'hq-t hq-t-trend' });
   const hr = tb.createEl('thead').createEl('tr');
   hr.createEl('th', { text: 'Category' });
-  for (const m of months) hr.createEl('th', { cls: 'num' + (m === nowKey ? ' is-now' : ''), text: label(m), attr: m === nowKey ? { title: 'This month, so far' } : {} });
-  hr.createEl('th', { cls: 'num', text: 'Average', attr: { title: full.length ? `A month, over the ${full.length} finished ${full.length === 1 ? 'month' : 'months'}` : 'Only this month so far' } });
-  const avgOf = (r) => full.length ? full.reduce((a, m) => a + (r.by[m] || 0), 0) / full.length : r.total;
+  for (const m of months) hr.createEl('th', { cls: 'num', text: label(m) });
+  if (avgOn) hr.createEl('th', { cls: 'num', text: 'A month', attr: { title: `Average over the ${full.length} finished months` } });
+  hr.createEl('th', { cls: 'num', text: 'Total' });
+  const avgOf = (r) => full.reduce((a, m) => a + (r.by[m] || 0), 0) / full.length;
   const body = tb.createEl('tbody');
+  const num = (tr, text, name, cls) => tr.createEl('td', { cls: 'num' + (cls ? ' ' + cls : ''), text, attr: { 'data-l': name } });
   for (const r of rows) {
-    const tr = body.createEl('tr');
-    const td = tr.createEl('td', { cls: 'hq-t-name' });
+    const tr = body.createEl('tr'), td = tr.createEl('td', { cls: 'hq-t-name' });
     const a = td.createSpan({ text: r.name }); if (r.path) openLink(plugin, a, r.path);
-    for (const m of months) {
-      const v = r.by[m] || 0;
-      tr.createEl('td', { cls: 'num' + (m === nowKey ? ' is-now' : '') + (v ? '' : ' hq-dim'), text: v ? money(v) : '–' });
-    }
-    tr.createEl('td', { cls: 'num hq-strong', text: money(avgOf(r)) });
+    td.createDiv({ cls: 'hq-bar', attr: { 'aria-hidden': 'true' } }).createDiv({ cls: 'hq-bar-fill', attr: { style: `width:${Math.max(0, (r.total / most) * 100)}%` } });
+    for (const m of months) num(tr, r.by[m] ? money(r.by[m]) : '–', label(m), r.by[m] ? '' : 'hq-dim');
+    if (avgOn) num(tr, avgOf(r) ? money(avgOf(r)) : '–', 'A month', avgOf(r) ? '' : 'hq-dim');
+    num(tr, money(r.total), '', 'hq-strong is-total');
   }
   const ft = tb.createEl('tfoot').createEl('tr');
   ft.createEl('td', { text: 'Total' });
-  for (const m of months) { const v = rows.reduce((a, r) => a + (r.by[m] || 0), 0); ft.createEl('td', { cls: 'num' + (m === nowKey ? ' is-now' : ''), text: money(v) }); }
-  ft.createEl('td', { cls: 'num', text: money(rows.reduce((a, r) => a + avgOf(r), 0)) });
+  for (const m of months) num(ft, money(rows.reduce((a, r) => a + (r.by[m] || 0), 0)), label(m));
+  if (avgOn) num(ft, money(rows.reduce((a, r) => a + avgOf(r), 0)), 'A month');
+  num(ft, money(rows.reduce((a, r) => a + r.total, 0)), '', 'is-total');
 };
 
 
 // =====================================================================
-// Reports: the cash flow table answers "did I
-// keep money?"; transfers and goal moves wait in a fold; the chart's scale
-// survives one unusual month.
+// Reports: the bars answer "did I keep money?", month by month, with every
+// amount written out. The same numbers as a table, with transfers and goal
+// moves, wait in a fold. The scale survives one unusual month.
 // =====================================================================
-RENDER.cashflow = function (el, plugin, res) {
+RENDER.cashflow = function (el, plugin, res, opts, ctx) {
   const X = plugin.records.transactions.map(HQCore.txnDerived).filter((x) => x.month);
   if (!X.length) return; // the summary above says what to do
   const nowKey = HQCore.ym(HQCore.parseDate(todayStr()));
@@ -3416,7 +3553,10 @@ RENDER.cashflow = function (el, plugin, res) {
   });
   const name = (m) => { const [yy, mm] = m.split('-'); return `${monthName(+mm - 1, 'short')} ${yy}` + (m === nowKey ? ' (so far)' : ''); };
   const kept = (r) => r.net > 0.004 ? (r.inc > 0 ? `${Math.round((r.net / r.inc) * 1000) / 10}%` : '–') : '–';
-  const tbl = el.createDiv({ cls: 'hq-scroll' }).createEl('table', { cls: 'hq-t hq-t-cash' });
+  // On Reports the bars above already say this, so the table is folded. On a page of your own it is open.
+  const det = el.createEl('details', { cls: 'hq-disclose' }); det.open = !onPage(ctx, 'Finance/Reports.md');
+  det.createEl('summary', { text: 'Every month as a table' });
+  const tbl = det.createDiv({ cls: 'hq-scroll' }).createEl('table', { cls: 'hq-t hq-t-cash' });
   const hr = tbl.createEl('thead').createEl('tr');
   for (const [h, c, tip] of [['Month', ''], ['Income', 'num'], ['Spent', 'num', 'Expenses minus refunds'], ['Net', 'num', 'Income minus spending'], ['Kept', 'num', 'Share of income kept; blank when more went out than came in']]) hr.createEl('th', { cls: c, text: h, attr: { title: tip || null } });
   const body = tbl.createEl('tbody');
@@ -3433,8 +3573,7 @@ RENDER.cashflow = function (el, plugin, res) {
     line(tbl.createEl('tfoot').createEl('tr'), { inc: T('inc'), spent: T('spent'), net: T('net') }, `${rows.length} months`);
   }
   // The money that moved but was not earned or spent
-  const det = el.createEl('details', { cls: 'hq-disclose' });
-  det.createEl('summary', { text: 'Transfers and goal moves (not counted above)' });
+  det.createDiv({ cls: 'hq-note hq-t-cap', text: 'Moved, but not earned or spent' });
   const t2 = det.createDiv({ cls: 'hq-scroll' }).createEl('table', { cls: 'hq-t hq-t-cash' });
   const h2 = t2.createEl('thead').createEl('tr');
   for (const [h, c, tip] of [['Month', ''], ['Into goals', 'num', 'Put into savings goals minus taken out. Negative means more came out of goals than went in.'], ['Between accounts', 'num', 'Money moved between your own accounts']]) h2.createEl('th', { cls: c, text: h, attr: { title: tip || null } });
@@ -3447,62 +3586,56 @@ RENDER['cashflow-chart'] = function (el, plugin, res) {
   const months = [...new Set(X.map((x) => x.month))].sort().slice(-12);
   if (!months.length) return; // the summary above says what to do
   const nowKey = HQCore.ym(HQCore.parseDate(todayStr()));
-  const rows = months.map((m) => { const t = X.filter((x) => x.month === m); const s = (f) => t.reduce((a, x) => a + f(x), 0); const inc = s((x) => x.income), exp = s((x) => x.expense) - s((x) => x.refund); return { m, inc, exp, net: inc - exp }; });
-  // One unusual month (a big one-off inflow) should not flatten the rest: clip it and say so
+  const rows = months.map((m) => { const t = X.filter((x) => x.month === m); const s = (f) => t.reduce((a, x) => a + f(x), 0); const inc = s((x) => x.income), exp = s((x) => x.expense) - s((x) => x.refund); return { m, inc, exp, net: inc - exp }; }).reverse();
+  // One unusual month (a big one-off inflow) should not flatten the rest: cut its bar and say so
   const vals = rows.flatMap((r) => [r.inc, r.exp]).filter((v) => v > 0).sort((a, b) => b - a);
-  const clip = vals.length > 2 && vals[0] > 2.5 * vals[1] ? vals[1] * 1.25 : null;
-  const max = Math.max(1, clip || vals[0] || 1);
-  const nice = (v) => { const p = Math.pow(10, Math.floor(Math.log10(v))); return Math.ceil(v / p) * p; };
-  const top = nice(max);
-  const wrap = el.createDiv({ cls: 'hq-chart' });
-  const legend = wrap.createDiv({ cls: 'hq-legend' });
-  for (const [k, l] of [['inc', 'Income'], ['exp', 'Spent']]) { const s = legend.createSpan({ cls: 'hq-legend-item' }); s.createSpan({ cls: 'hq-swatch s-' + k }); s.appendText(l); }
-  if (clip) legend.createSpan({ cls: 'hq-legend-item hq-legend-note', text: 'A cut bar is taller than the scale; hover it for the amount' });
-  const plot = wrap.createDiv({ cls: 'hq-chart-plot' });
-  const axis = plot.createDiv({ cls: 'hq-chart-axis' });
-  for (const f of [1, 0.5, 0]) { const t = axis.createDiv({ cls: 'hq-chart-tick', attr: { style: `bottom:${f * 100}%` } }); t.createSpan({ text: compactMoney(top * f) }); }
-  const cols = plot.createDiv({ cls: 'hq-chart-cols' }); cols.style.setProperty('--hq-cols', String(Math.max(rows.length, 3)));
-  const tip = wrap.createDiv({ cls: 'hq-tip' });
-  rows.forEach((r, i) => {
-    const [yy, mm] = r.m.split('-');
-    const col = cols.createDiv({ cls: 'hq-chart-col' + (r.m === nowKey ? ' is-current' : '') });
-    const bars = col.createDiv({ cls: 'hq-chart-bars' });
-    for (const [k, v, l] of [['inc', r.inc, 'Income'], ['exp', r.exp, 'Spent']]) {
-      const over = v > top;
-      const b = bars.createDiv({ cls: 'hq-chart-bar s-' + k + (over ? ' is-clipped' : ''), attr: { style: `height:${over ? 100 : Math.max(v > 0 ? 1.5 : 0, (v / top) * 100)}%`, tabindex: '0', 'aria-label': `${monthName(+mm - 1)} ${yy}: ${l} ${money(v)}` } });
-      if (over) b.createSpan({ cls: 'hq-chart-val', text: compactMoney(v) });
-      const show = () => { tip.empty(); tip.createDiv({ cls: 'hq-tip-title', text: `${monthName(+mm - 1)} ${yy}` + (r.m === nowKey ? ', so far' : '') }); for (const [kk, ll, vv] of [['inc', 'Income', r.inc], ['exp', 'Spent', r.exp]]) { const ln = tip.createDiv({ cls: 'hq-tip-row' + (kk === k ? ' is-on' : '') }); ln.createSpan({ cls: 'hq-swatch s-' + kk }); ln.createSpan({ text: ll }); ln.createSpan({ cls: 'hq-tip-v', text: money(vv) }); } const n = tip.createDiv({ cls: 'hq-tip-row hq-tip-net' }); n.createSpan(); n.createSpan({ text: 'Net' }); n.createSpan({ cls: 'hq-tip-v', text: money(r.net, { signed: true }) });
-        const pr = wrap.getBoundingClientRect(), br = b.getBoundingClientRect(); tip.style.left = `${Math.min(pr.width - 190, Math.max(0, br.left - pr.left + br.width / 2 - 90))}px`; tip.style.top = `${Math.max(0, br.top - pr.top - 8)}px`; tip.addClass('is-on'); };
-      b.addEventListener('mouseenter', show); b.addEventListener('focus', show);
-      b.addEventListener('mouseleave', () => tip.removeClass('is-on')); b.addEventListener('blur', () => tip.removeClass('is-on'));
+  const clip = vals.length > 2 && vals[0] > 2.5 * vals[1] ? vals[1] * 1.25 : null, top = Math.max(0.01, clip || vals[0] || 0);
+  const name = (m) => { const [yy, mm] = m.split('-'); return `${monthName(+mm - 1)} ${yy}`; };
+  head(el, 'Month by month', { note: rows.length > 1 ? 'newest first' : '' });
+  const box = el.createDiv({ cls: 'hq-cash' });
+  const draw = (r) => {
+    const g = box.createDiv({ cls: 'hq-cash-row' }), h = g.createDiv({ cls: 'hq-cash-month' });
+    h.createEl('b', { text: name(r.m) }); if (r.m === nowKey) h.createSpan({ cls: 'hq-quiet', text: ' so far' });
+    const bars = g.createDiv({ cls: 'hq-cash-bars' });
+    for (const [k, v, l] of [['inc', r.inc, 'In'], ['exp', r.exp, 'Out']]) {
+      const b = bars.createDiv({ cls: 'hq-cash-line' }), over = v > top + 0.004;
+      b.createSpan({ cls: 'hq-cash-k', text: l });
+      b.createDiv({ cls: 'hq-cash-track' }).createDiv({ cls: `hq-cash-bar s-${k}` + (over ? ' is-cut' : ''), attr: { style: `width:${v > 0 ? Math.max(1, Math.min(100, (v / top) * 100)) : 0}%` } });
+      b.createSpan({ cls: 'hq-cash-v hq-num', text: money(v) });
     }
-    const lab = col.createDiv({ cls: 'hq-chart-label' });
-    lab.createDiv({ text: monthName(+mm - 1, 'short') + (i === 0 || mm === '01' ? ` ${yy}` : '') + (r.m === nowKey ? ' (so far)' : '') });
-    lab.createDiv({ cls: 'hq-chart-net', text: `Net ${r.net >= 0 ? '+' : ''}${compactMoney(r.net)}` });
-  });
+    g.createDiv({ cls: 'hq-cash-net', text: r.net < -0.004 ? `${money(-r.net)} more out than in` : r.net > 0.004 ? `${money(r.net)} kept` : 'Even' });
+  };
+  rows.slice(0, 6).forEach(draw);
+  if (clip) el.createDiv({ cls: 'hq-cap', text: 'A bar with a gap is longer than there is room for. Its amount is right.' });
+  if (rows.length > 6) { const b = el.createEl('button', { cls: 'hq-textbtn hq-more', text: `Show ${plural(rows.length - 6, 'earlier month')}` }); b.addEventListener('click', () => { rows.slice(6).forEach(draw); b.remove(); }); }
 };
 
 class TransactionModal extends Modal {
   constructor(plugin) { super(plugin.app); this.plugin = plugin; this.v = { type: 'Expense', date: todayStr(), amount: '', description: '', account: store.get('last-account') || null, to_account: null, category: null, savings_goal: null, notes: '' }; }
-  onOpen() { this.titleEl.setText('Add transaction'); this.modalEl.addClass('hq-modal'); this.modalEl.addClass('hq-modal-txn'); this.scope.register(['Mod'], 'Enter', (e) => { e.preventDefault(); if (!this.saving) this.save(false); return false; }); this.draw(); }
+  onOpen() { this.titleEl.setText('Add transaction'); this.kinds = !['Expense', 'Income'].includes(this.v.type); this.modalEl.addClass('hq-modal'); this.modalEl.addClass('hq-modal-txn'); this.scope.register(['Mod'], 'Enter', (e) => { e.preventDefault(); if (!this.saving) this.save(false); return false; }); this.draw(); }
   draw() {
     const { contentEl: c } = this; c.empty();
     const R = this.plugin.collect(); const v = this.v;
     const seg = c.createDiv({ cls: 'hq-seg' });
     const SHORT = { 'Savings Deposit': 'To savings', 'Savings Withdrawal': 'From savings' };
-    for (const t of TXN_TYPES) { const b = seg.createEl('button', { text: SHORT[t] || t, cls: v.type === t ? 'is-active' : '', attr: { title: t } }); b.addEventListener('click', () => { v.type = t; this.draw(); }); }
+    // The four less common types wait behind one button
+    for (const t of this.kinds ? TXN_TYPES : ['Expense', 'Income']) { const b = seg.createEl('button', { text: SHORT[t] || t, cls: v.type === t ? 'is-active' : '', attr: { title: t, 'aria-pressed': String(v.type === t) } }); b.addEventListener('click', () => { v.type = t; this.draw(); }); }
+    if (!this.kinds) seg.createEl('button', { text: 'More types', attr: { 'aria-expanded': 'false' } }).addEventListener('click', () => { this.kinds = true; this.draw(); });
+    // A remembered account may be gone by now
+    for (const [k, list] of [['account', R.accounts], ['to_account', R.accounts], ['category', R.categories], ['savings_goal', R.goals]]) if (v[k] && !list.some((r) => r.path === v[k])) v[k] = null;
     new Setting(c).setName(amountLabel('Amount')).addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = '0.01'; x.setValue(String(v.amount)).onChange((s) => (v.amount = s)); window.setTimeout(() => x.inputEl.focus(), 30); });
     new Setting(c).setName('Description').addText((x) => x.setValue(v.description).onChange((s) => (v.description = s)));
     new Setting(c).setName('Date').addText((x) => { x.inputEl.type = 'date'; x.setValue(v.date).onChange((s) => (v.date = s)); });
-    const pick = (name, key, list, label) => new Setting(c).setName(name).addDropdown((dd) => { dd.addOption('', '—'); for (const [r, l] of list) dd.addOption(r.path, l); dd.setValue(v[key] || '').onChange((s) => (v[key] = s || null)); });
+    const pick = (name, key, list, label) => new Setting(c).setName(name).addDropdown((dd) => { dd.addOption('', 'Choose'); for (const [r, l] of list) dd.addOption(r.path, l); dd.setValue(v[key] || '').onChange((s) => (v[key] = s || null)); });
     const accts = options(R.accounts, 'account');
     pick(v.type === 'Transfer' ? 'From account' : 'Account', 'account', accts);
     if (v.type === 'Transfer') pick('To account', 'to_account', accts);
     if (v.type === 'Savings Deposit' || v.type === 'Savings Withdrawal') pick('Savings goal', 'savings_goal', options(R.goals.filter((g) => g.fm.goal), 'goal'));
     const kind = v.type === 'Income' ? 'Income' : v.type === 'Expense' || v.type === 'Refund' ? 'Expense' : null;
     pick('Category' + (kind ? '' : ' (optional)'), 'category', options(kind ? R.categories.filter((k) => k.fm.kind === kind || k.fm.kind === 'Adjustment') : R.categories, 'category'));
-    new Setting(c).setName('Notes').addText((x) => x.setValue(v.notes).onChange((s) => (v.notes = s)));
-    this.msg = c.createDiv({ cls: 'hq-form-msg' });
+    const more = c.createEl('details', { cls: 'hq-form-sec' }); more.createEl('summary', { text: 'Notes' }); more.open = !!v.notes;
+    new Setting(more).setName('Notes').addText((x) => x.setValue(v.notes).onChange((s) => (v.notes = s)));
+    this.msg = c.createDiv({ cls: 'hq-form-msg', attr: { role: 'alert' } }); labelFields(c);
     const foot = c.createDiv({ cls: 'hq-form-foot' });
     foot.createSpan({ cls: 'hq-faint hq-kbd', text: '⌘↵ to save' });
     const save = foot.createEl('button', { text: 'Save transaction', cls: 'mod-cta' }); save.addEventListener('click', () => this.save(false));
@@ -3566,32 +3699,35 @@ class TxnEditModal extends TransactionModal {
   }
 }
 
-const TXN_FILTERS = [['All', null], ['Spending', ['Expense']], ['Income', ['Income', 'Refund']], ['Transfers', ['Transfer']], ['Savings', ['Savings Deposit', 'Savings Withdrawal']]];
+const TXN_FILTERS = [['All', null, 'All types'], ['Spending', ['Expense']], ['Income', ['Income', 'Refund'], 'Income and refunds'], ['Transfers', ['Transfer']], ['Savings', ['Savings Deposit', 'Savings Withdrawal']]];
 RENDER['txn-history'] = function (el, plugin, res) {
-  const R = plugin.records;
+  const R = plugin.records, F = res.fields, today = HQCore.parseDate(todayStr());
   const st = plugin.txnState || (plugin.txnState = { q: '', filter: 'All', account: '', month: '', limit: 60 });
   const all = R.transactions.slice().sort((a, b) => String(b.fm.date || '').localeCompare(String(a.fm.date || '')) || b.path.localeCompare(a.path));
-  const bar = el.createDiv({ cls: 'hq-txn-bar' });
+  if (!all.length) { emptyState(el, R.accounts.length ? 'No transactions yet. Log the first one.' : 'No accounts yet. Add an account first, then log transactions from it.', R.accounts.length ? ['Add transaction', () => new TransactionModal(plugin).open()] : ['Add account', () => new AccountModal(plugin).open()]); return; }
+  const mkey = (t) => { const m = String(t.fm.date || '').slice(0, 7); return /^\d{4}-\d{2}$/.test(m) ? m : ''; };
+  const mname = (m) => fmtDate(HQCore.parseDate(m + '-01'), { month: 'long', year: 'numeric' });
+  // Search, then three choices. On a phone the choices wait behind one Filter button.
+  const bar = el.createDiv({ cls: 'hq-txn-bar' + (st.open ? ' is-open' : '') });
   const sw = bar.createDiv({ cls: 'hq-search' }); const si = sw.createSpan({ cls: 'hq-search-icon' }); setIcon(si, 'search');
-  const q = sw.createEl('input', { type: 'search', attr: { placeholder: 'Search description, category, account, notes', 'aria-label': 'Search transactions', 'data-hq-key': 'txn-q' } }); q.value = st.q;
-  const seg = bar.createDiv({ cls: 'hq-seg hq-seg-quiet', attr: { role: 'group', 'aria-label': 'Type' } });
-  const acct = bar.createEl('select', { cls: 'dropdown', attr: { 'aria-label': 'Account' } });
-  acct.createEl('option', { value: '', text: 'All accounts' });
-  for (const [r, l] of options(R.accounts, 'account')) acct.createEl('option', { value: r.path, text: l });
-  acct.value = st.account;
-  const mon = bar.createEl('select', { cls: 'dropdown', attr: { 'aria-label': 'Month' } });
-  mon.createEl('option', { value: '', text: 'All months' });
-  for (const m of [...new Set(all.map((t) => String(t.fm.date || '').slice(0, 7)).filter((x) => /^\d{4}-\d{2}$/.test(x)))]) mon.createEl('option', { value: m, text: fmtDate(HQCore.parseDate(m + '-01'), { month: 'long', year: 'numeric' }) });
-  mon.value = st.month;
-  let shown = null;
-  const filtered = () => !!(st.q.trim() || st.filter !== 'All' || st.account || st.month);
-  const sum = el.createDiv({ cls: 'hq-txn-sum2' });
-  const listEl = el.createDiv({ cls: 'hq-ledger2 hq-txn-list2' });
+  const q = sw.createEl('input', { type: 'search', attr: { placeholder: 'Search', 'aria-label': 'Search transactions', 'data-hq-key': 'txn-q' } }); q.value = st.q;
+  const fb = bar.createEl('button', { cls: 'hq-textbtn hq-filter-btn', attr: { 'aria-expanded': String(!!st.open) } });
+  fb.addEventListener('click', () => { st.open = !st.open; bar.toggleClass('is-open', st.open); fb.setAttr('aria-expanded', String(st.open)); });
+  const picks = bar.createDiv({ cls: 'hq-filters' });
+  const pick = (label, key, list) => {
+    const s = picks.createEl('select', { cls: 'dropdown', attr: { 'aria-label': label } });
+    for (const [v, l] of list) s.createEl('option', { value: v, text: l });
+    s.value = st[key]; s.addEventListener('change', () => { st[key] = s.value; st.limit = 60; draw(); }); return s;
+  };
+  const inputs = [pick('Type', 'filter', TXN_FILTERS.map((x) => [x[0], x[2] || x[0]])), pick('Account', 'account', [['', 'All accounts'], ...options(R.accounts, 'account').map(([r, l]) => [r.path, l])]),
+    pick('Month', 'month', [['', 'All months'], ...[...new Set(all.map(mkey).filter(Boolean))].map((m) => [m, mname(m)])])];
+  const sum = el.createDiv({ cls: 'hq-txn-sum2' }), listEl = el.createDiv({ cls: 'hq-ledger2 hq-txn-list2' }), foot = el.createDiv({ cls: 'hq-txn-foot' });
+  const flows = (rows) => { let inn = 0, out = 0; for (const t of rows) { const a = Number(t.fm.amount) || 0; if (t.fm.type === 'Income' || t.fm.type === 'Refund') inn += a; else if (t.fm.type === 'Expense') out += a; } return { inn, out }; };
 
   const draw = () => {
-    for (const b of seg.querySelectorAll('button')) b.toggleClass('is-active', b.dataset.f === st.filter);
-    const types = (TXN_FILTERS.find((x) => x[0] === st.filter) || [])[1];
-    const needle = st.q.trim().toLowerCase();
+    const types = (TXN_FILTERS.find((x) => x[0] === st.filter) || [])[1], needle = st.q.trim().toLowerCase();
+    const n = (st.filter !== 'All') + !!st.account + !!st.month, on = n > 0 || !!needle;
+    fb.setText(n ? `Filter (${n})` : 'Filter');
     const rows = all.filter((t) => {
       if (types && !types.includes(t.fm.type)) return false;
       if (st.account && first(t.fm.account) !== st.account && first(t.fm.to_account) !== st.account) return false;
@@ -3599,56 +3735,52 @@ RENDER['txn-history'] = function (el, plugin, res) {
       if (needle) { const raw = (plugin.app.metadataCache.getFileCache(t.file) || {}).frontmatter || {}; const hay = [raw.description, raw.notes, raw.type, linkLabel(raw.category), linkLabel(raw.account), linkLabel(raw.to_account), linkLabel(raw.savings_goal), String(raw.amount)].join(' ').toLowerCase(); if (!hay.includes(needle)) return false; }
       return true;
     });
-    shown = rows;
-    let inn = 0, out = 0;
-    for (const t of rows) { const a = Number(t.fm.amount) || 0; if (t.fm.type === 'Income' || t.fm.type === 'Refund') inn += a; else if (t.fm.type === 'Expense') out += a; }
-    sum.empty();
-    lede(sum, [`${rows.length} transaction${rows.length === 1 ? '' : 's'}`, [`in ${money(inn, { signed: inn > 0 })}`, inn > 0 ? 'hq-good' : ''], `out ${money(out)}`, 'transfers and savings moves excluded']);
-    const exp = sum.createEl('button', { cls: 'hq-textbtn hq-export', text: filtered() ? `Export these ${rows.length} as CSV` : 'Export CSV' });
-    exp.addEventListener('click', () => exportCSV(plugin, ['transactions'], filtered() && shown ? { only: new Set(shown.map((t) => t.path)), suffix: ' (filtered)' } : {}));
-    listEl.empty();
-    if (!all.length) { emptyState(listEl, R.accounts.length ? 'No transactions yet. Log the first one.' : 'No accounts yet. Add an account first, then log transactions from it.', R.accounts.length ? ['Add transaction', () => new TransactionModal(plugin).open()] : ['Add account', () => new AccountModal(plugin).open()]); return; }
-    if (!rows.length) { listEl.createDiv({ cls: 'hq-quiet', text: 'No matches. Clear the search or filters to see everything.' }); return; }
-    const today = HQCore.parseDate(todayStr());
-    const F = res.fields;
-    const broken = rows.filter((t) => (F.get(t.path) || {}).fix_needed && F.get(t.path).fix_needed !== 'OK');
-    const ok = rows.filter((t) => !broken.includes(t));
-    const row = (box, t) => ledgerRow(plugin, res, box, t, today, { chev: true, onOpen: (r, x) => {
+    // Say what was found only while something is being looked for; each month carries its own totals
+    sum.empty(); sum.toggleClass('is-on', on);
+    if (on) {
+      const f = flows(rows);
+      lede(sum, [plural(rows.length, 'match', 'matches'), f.inn ? `${money(f.inn)} in` : null, f.out ? `${money(f.out)} out` : null]);
+      const c = sum.createEl('button', { cls: 'hq-link-btn', text: 'Clear' });
+      c.addEventListener('click', () => { Object.assign(st, { q: '', filter: 'All', account: '', month: '', limit: 60 }); q.value = ''; inputs[0].value = 'All'; inputs[1].value = ''; inputs[2].value = ''; draw(); q.focus(); });
+    }
+    listEl.empty(); foot.empty();
+    if (!rows.length) { listEl.createDiv({ cls: 'hq-quiet', text: 'No matches.' }); return; }
+    const row = (box, t, o) => ledgerRow(plugin, res, box, t, today, Object.assign({ chev: true, onOpen: (r, x) => {
       expandable(r, 't:' + t.path, (rr) => buildInspector(rr, {
         items: [
           ['Type', x.ty || null],
           ['Problem', x.fix && x.fix !== 'OK' ? txnProblem(t, x.fix) : null, { skip: !x.fix || x.fix === 'OK', tone: 'bad' }],
         ],
         body: x.raw.notes ? String(x.raw.notes) : '',
-        actions: [['Edit', 'pencil', () => new TxnEditModal(plugin, t).open()], ['Log again', 'copy', () => new PrefilledTxnModal(plugin, { type: t.fm.type || 'Expense', amount: blank(t.fm.amount) ? '' : String(t.fm.amount), description: t.fm.description || '', account: first(t.fm.account), to_account: first(t.fm.to_account), category: first(t.fm.category), savings_goal: first(t.fm.savings_goal), notes: '' }, 'Log again').open()], ['Open note', 'file-text', () => plugin.open(t.path)]],
+        actions: [['Edit', 'pencil', () => new TxnEditModal(plugin, t).open()], ['Log again', 'copy', () => copyTxn(plugin, t)], ['Open note', 'file-text', () => plugin.open(t.path)]],
       }));
-      r.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); r.click(); } });
-    } });
+      r.addEventListener('keydown', (e) => { if (e.target === r && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); r.click(); } });
+    } }, o));
+    const broken = rows.filter((t) => (F.get(t.path) || {}).fix_needed && F.get(t.path).fix_needed !== 'OK'), ok = rows.filter((t) => !broken.includes(t));
     if (broken.length) {
-      const g = listEl.createDiv({ cls: 'hq-lday is-fix' }); const h = g.createDiv({ cls: 'hq-lday-head' }); h.createSpan({ text: 'Needs a fix' }); h.createSpan({ cls: 'hq-lday-net', text: `${broken.length}` });
-      for (const t of broken) row(g, t);
+      const g = listEl.createEl('section', { cls: 'hq-group' }); head(g, 'Needs a fix', { count: broken.length, tone: 'late' });
+      for (const t of broken) row(g, t, { date: true });
     }
-    let day = null, box = null, net = 0, netEl = null;
-    const close = () => { if (netEl) netEl.setText(net ? money(net, { signed: true }) : ''); };
+    let month = null, sec = null, day = null, box = null;
     for (const t of ok.slice(0, st.limit)) {
-      const ds = t.fm.date || '';
-      if (ds !== day) {
-        close(); day = ds; net = 0;
-        const dd = HQCore.parseDate(ds); const n = dd ? Math.round((today - dd) / DAY_MS) : null;
-        box = listEl.createDiv({ cls: 'hq-lday' }); const h = box.createDiv({ cls: 'hq-lday-head' });
-        h.createSpan({ text: !dd ? 'No date' : n === 0 ? 'Today' : n === 1 ? 'Yesterday' : fmtDate(dd, { weekday: 'short', month: 'short', day: 'numeric', year: dd.getFullYear() !== today.getFullYear() ? 'numeric' : undefined }) });
-        netEl = h.createSpan({ cls: 'hq-lday-net hq-num', attr: { title: 'Net for the day: income and refunds minus expenses' } });
+      const m = mkey(t), ds = String(t.fm.date || '');
+      if (m !== month) {
+        month = m; day = null; sec = listEl.createEl('section', { cls: 'hq-group' });
+        const f = flows(ok.filter((x) => mkey(x) === m)); // the whole month, even if only part of it is listed
+        head(sec, m ? mname(m) : 'No date', { note: [f.inn ? `${money(f.inn)} in` : null, f.out ? `${money(f.out)} out` : null].filter(Boolean).join(', ') });
       }
-      const a = Number(t.fm.amount) || 0; if (t.fm.type === 'Income' || t.fm.type === 'Refund') net += a; else if (t.fm.type === 'Expense') net -= a;
+      if (ds !== day) {
+        day = ds; const dd = HQCore.parseDate(ds), g = sec.createDiv({ cls: 'hq-day' }), h = g.createDiv({ cls: 'hq-day-date' });
+        if (dd) { h.setAttr('title', fmtDate(dd, { weekday: 'long', month: 'long', day: 'numeric' })); h.createSpan({ text: +dd === +today ? 'Today' : fmtDate(dd, { weekday: 'short' }) }); h.createEl('b', { text: String(dd.getDate()) }); }
+        box = g.createDiv({ cls: 'hq-day-items' });
+      }
       row(box, t);
     }
-    close();
-    if (ok.length > st.limit) { const more = listEl.createEl('button', { cls: 'hq-textbtn hq-more', text: `Show ${Math.min(60, ok.length - st.limit)} more of ${ok.length - st.limit}` }); more.addEventListener('click', () => { st.limit += 60; draw(); }); }
+    if (ok.length > st.limit) { const more = foot.createEl('button', { cls: 'hq-textbtn', text: `Show ${Math.min(60, ok.length - st.limit)} more of ${ok.length - st.limit}` }); more.addEventListener('click', () => { st.limit += 60; draw(); }); }
+    const exp = foot.createEl('button', { cls: 'hq-link-btn hq-export', text: on ? `Export these ${rows.length} as CSV` : 'Export as CSV' });
+    exp.addEventListener('click', () => exportCSV(plugin, ['transactions'], on ? { only: new Set(rows.map((t) => t.path)), suffix: ' (filtered)' } : {}));
   };
-  for (const [l] of TXN_FILTERS) { const b = seg.createEl('button', { text: l, attr: { 'data-f': l } }); b.addEventListener('click', () => { st.filter = l; st.limit = 60; draw(); }); }
   q.addEventListener('input', () => { st.q = q.value; st.limit = 60; draw(); });
-  acct.addEventListener('change', () => { st.account = acct.value; st.limit = 60; draw(); });
-  mon.addEventListener('change', () => { st.month = mon.value; st.limit = 60; draw(); });
   draw();
 };
 
@@ -3663,8 +3795,12 @@ function accountMenu(plugin, a, m) {
     menuItem(m, 'Log expense from here…', 'minus', () => new PrefilledTxnModal(plugin, { type: 'Expense', account: a.path }, 'Add expense').open());
     menuItem(m, 'Log income here…', 'plus', () => new PrefilledTxnModal(plugin, { type: 'Income', account: a.path }, 'Add income').open());
     menuItem(m, 'Transfer from here…', 'arrow-right-left', () => new PrefilledTxnModal(plugin, { type: 'Transfer', account: a.path }, 'Transfer').open());
+  } else {
+    menuItem(m, 'Lend money…', 'hand-coins', () => new PrefilledTxnModal(plugin, { type: 'Transfer', to_account: a.path }, 'Lend money').open());
+    menuItem(m, 'Log money paid back…', 'undo-2', () => new PrefilledTxnModal(plugin, { type: 'Transfer', account: a.path }, 'Money paid back').open());
   }
   menuItem(m, 'Show its transactions', 'list', () => showTxnsFor(plugin, a.path));
+  menuItem(m, 'Edit account…', 'pencil', () => new AccountModal(plugin, a).open());
   menuItem(m, 'Open note', 'file-text', () => plugin.open(a.path));
 }
 
@@ -3673,9 +3809,13 @@ class PrefilledTxnModal extends TransactionModal {
   constructor(plugin, v, title) { super(plugin); Object.assign(this.v, v); this.title = title; }
   onOpen() { super.onOpen(); if (this.title) this.titleEl.setText(this.title); }
 }
+// The same transaction again, dated today, to look over before saving
+function copyTxn(plugin, t) {
+  new PrefilledTxnModal(plugin, { type: t.fm.type || 'Expense', amount: blank(t.fm.amount) ? '' : String(t.fm.amount), description: t.fm.description || '', account: first(t.fm.account), to_account: first(t.fm.to_account), category: first(t.fm.category), savings_goal: first(t.fm.savings_goal), notes: '' }, 'Log again').open();
+}
 function txnMenu(plugin, t, m) {
   menuItem(m, 'Edit…', 'pencil', () => new TxnEditModal(plugin, t).open());
-  menuItem(m, 'Log again today…', 'copy', () => new PrefilledTxnModal(plugin, { type: t.fm.type || 'Expense', amount: blank(t.fm.amount) ? '' : String(t.fm.amount), description: t.fm.description || '', account: first(t.fm.account), to_account: first(t.fm.to_account), category: first(t.fm.category), savings_goal: first(t.fm.savings_goal), notes: '' }, 'Log again').open());
+  menuItem(m, 'Log again today…', 'copy', () => copyTxn(plugin, t));
   menuItem(m, 'Open note', 'file-text', () => plugin.open(t.path));
   m.addSeparator();
   menuItem(m, 'Delete…', 'trash-2', () => new ConfirmModal(plugin, { title: 'Delete this transaction?', danger: true, confirm: 'Delete', body: `${t.fm.type || ''} ${fmtMoney(Number(t.fm.amount) || 0)} on ${t.fm.date || 'no date'}: ${t.fm.description || ''}. Balances recalculate without it.`, note: 'Recoverable from the trash', run: async () => { await trash(plugin, [t.path]); toast(`Deleted ${t.fm.description || 'transaction'}; balances recalculated`); } }).open(), { warning: true });
@@ -3701,7 +3841,7 @@ function billPayment(plugin, res, b) {
   return hits[0] || null;
 }
 function payBill(plugin, b) {
-  new PrefilledTxnModal(plugin, { type: 'Expense', amount: blank(b.fm.amount) ? '' : String(b.fm.amount), description: billName(b), account: first(b.fm.pay_from) || null, category: first(b.fm.budget_category) || null, date: todayStr(), notes: '' }, `Pay ${billName(b)}`).open();
+  new PrefilledTxnModal(plugin, { type: 'Expense', amount: blank(b.fm.amount) ? '' : String(b.fm.amount), description: billName(b), account: first(b.fm.pay_from) || null, category: first(b.fm.budget_category) || null, date: todayStr(), notes: '' }, `Log payment: ${billName(b)}`).open();
 }
 class BillModal extends Modal {
   constructor(plugin, rec) {
@@ -3715,11 +3855,11 @@ class BillModal extends Modal {
     new Setting(c).setName(amountLabel('Amount')).addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = '0.01'; x.setValue(v.amount).onChange((s) => (v.amount = s)); });
     new Setting(c).setName('Repeats').addDropdown((d) => { for (const f of FREQS) d.addOption(f, f); d.setValue(v.frequency).onChange((s) => (v.frequency = s)); });
     new Setting(c).setName(this.rec ? 'First due date' : 'Next due date').setDesc('Later due dates follow from this and how often it repeats').addText((x) => { x.inputEl.type = 'date'; x.setValue(v.first_due).onChange((s) => (v.first_due = s)); });
-    new Setting(c).setName('Pay from').addDropdown((d) => { d.addOption('', '—'); for (const [r, l] of options(R.accounts.filter((a) => a.fm.kind !== 'Receivable'), 'account')) d.addOption(r.path, l); d.setValue(v.pay_from || '').onChange((s) => (v.pay_from = s || null)); });
-    new Setting(c).setName('Budget category').addDropdown((d) => { d.addOption('', '—'); for (const [r, l] of options(R.categories.filter((k) => k.fm.kind !== 'Income'), 'category')) d.addOption(r.path, l); d.setValue(v.budget_category || '').onChange((s) => (v.budget_category = s || null)); });
+    new Setting(c).setName('Pay from').addDropdown((d) => { d.addOption('', 'Choose'); for (const [r, l] of options(R.accounts.filter((a) => a.fm.kind !== 'Receivable'), 'account')) d.addOption(r.path, l); d.setValue(v.pay_from || '').onChange((s) => (v.pay_from = s || null)); });
+    new Setting(c).setName('Budget category').addDropdown((d) => { d.addOption('', 'Choose'); for (const [r, l] of options(R.categories.filter((k) => k.fm.kind !== 'Income'), 'category')) d.addOption(r.path, l); d.setValue(v.budget_category || '').onChange((s) => (v.budget_category = s || null)); });
     new Setting(c).setName('Active').setDesc('Paused bills stay listed but leave the calendar and budget').addToggle((t) => t.setValue(v.active).onChange((b) => (v.active = b)));
     new Setting(c).setName('Notes').addText((x) => x.setValue(v.notes).onChange((s) => (v.notes = s)));
-    formFoot(this, c, this.rec ? 'Save' : 'Add bill', this.rec ? { del: () => { this.close(); deleteBill(this.plugin, this.rec); } } : {});
+    formFoot(this, c, this.rec ? 'Save' : 'Add bill', this.rec ? { del: () => { this.close(); deleteBill(this.plugin, this.rec); } } : {}); labelFields(c);
   }
   save(again) { return guardedSave(this, again); }
   async _save() {
@@ -3745,7 +3885,7 @@ function deleteBill(P, b) {
 }
 function billMenu(plugin, res, b, m) {
   const paid = billPayment(plugin, res, b);
-  menuItem(m, paid ? 'Log another payment…' : 'Pay…', 'banknote', () => payBill(plugin, b));
+  menuItem(m, paid ? 'Log another payment…' : 'Mark paid…', 'banknote', () => payBill(plugin, b));
   if (paid) menuItem(m, 'Open the payment', 'receipt', () => new TxnEditModal(plugin, paid).open());
   menuItem(m, 'Edit…', 'pencil', () => new BillModal(plugin, b).open());
   menuItem(m, b.fm.active !== true ? 'Resume' : 'Pause', b.fm.active !== true ? 'play' : 'pause', () => setFmUndoable(plugin, b.path, { active: b.fm.active !== true }, b.fm.active !== true ? `Resumed ${billName(b)}` : `Paused ${billName(b)}`));
@@ -3766,24 +3906,20 @@ function billState(plugin, res, b, today) {
 
 RENDER.bills = function (el, plugin, res) {
   const R = plugin.records, F = res.fields, today = HQCore.parseDate(todayStr());
-  const bills = R.bills.slice().sort((a, b) => (a.fm.active === false) - (b.fm.active !== true) || String((F.get(a.path) || {}).next_due || '9999').localeCompare(String((F.get(b.path) || {}).next_due || '9999')));
+  if (!R.bills.length) { emptyState(el, 'No bills yet. Add the ones that repeat: rent, a phone plan, subscriptions. Marking one paid logs a normal expense.', ['Add bill', () => new BillModal(plugin).open()]); return; }
+  const due = (b) => String((F.get(b.path) || {}).next_due || '9999');
+  const bills = R.bills.slice().sort((a, b) => (a.fm.active !== true) - (b.fm.active !== true) || due(a).localeCompare(due(b)));
   const monthly = R.bills.reduce((s, b) => s + (Number((F.get(b.path) || {}).monthly_equivalent) || 0), 0);
-  const unpaid = bills.filter((b) => { const s = billState(plugin, res, b, today); return s.due && s.due - today <= 7 * DAY_MS; });
-  lede(el, [[`${money(monthly)} a month`, 'hq-strong'], `${bills.filter((b) => b.fm.active === true).length} active`, unpaid.length ? `${unpaid.length} due in the next 7 days` : 'nothing due this week']);
-  if (!bills.length) { emptyState(el, 'No bills yet. Add the ones that repeat: rent, a phone plan, subscriptions. Paying one logs a normal expense.', ['Add bill', () => new BillModal(plugin).open()]); return; }
-  const list = el.createDiv({ cls: 'hq-blist' });
+  const soon = bills.filter((b) => { const s = billState(plugin, res, b, today); return s.due && s.due - today <= 7 * DAY_MS; });
+  bigFigure(el, money(monthly), 'a month', `${plural(bills.filter((b) => b.fm.active === true).length, 'active bill')}. ${soon.length ? `${money(soon.reduce((s, b) => s + (Number(b.fm.amount) || 0), 0))} due in the next 7 days.` : 'Nothing due in the next 7 days.'}`);
+  const list = el.createDiv({ cls: 'hq-mlist is-bills' });
   for (const b of bills) {
-    const st = billState(plugin, res, b, today);
-    const row = list.createDiv({ cls: 'hq-brow ' + st.cls });
-    const main = row.createDiv({ cls: 'hq-brow-main' });
-    const nm = main.createEl('button', { cls: 'hq-brow-name', text: billName(b), attr: { title: 'Edit bill' } }); nm.addEventListener('click', () => new BillModal(plugin, b).open());
-    main.createSpan({ cls: 'hq-brow-meta', text: [b.fm.frequency, linkLabel(((plugin.app.metadataCache.getFileCache(b.file) || {}).frontmatter || {}).pay_from)].filter(Boolean).join(' · ') });
-    row.createSpan({ cls: 'hq-brow-state', text: st.text });
-    row.createSpan({ cls: 'hq-brow-amt hq-num', text: money(Number(b.fm.amount) || 0) });
-    const acts = row.createDiv({ cls: 'hq-brow-acts' });
-    if (b.fm.active === true && !st.paid) { const p = acts.createEl('button', { cls: 'hq-textbtn hq-pay', text: 'Pay', attr: { title: `Log a ${money(Number(b.fm.amount) || 0)} expense for ${billName(b)}` } }); p.addEventListener('click', () => payBill(plugin, b)); }
-    moreButton(acts, `More for ${billName(b)}`, (m) => billMenu(plugin, res, b, m));
-    rowMenu(row, (m) => billMenu(plugin, res, b, m));
+    const st = billState(plugin, res, b, today), name = billName(b), r = moneyRow(list, st.cls);
+    rowName(r.main, name, 'Edit bill', () => new BillModal(plugin, b).open(), [b.fm.frequency, linkLabel(((plugin.app.metadataCache.getFileCache(b.file) || {}).frontmatter || {}).pay_from)].filter(Boolean).join(', from '));
+    r.note.setText(st.text); r.amt.setText(money(Number(b.fm.amount) || 0));
+    if (b.fm.active === true && !st.paid) { const p = r.acts.createEl('button', { cls: 'hq-textbtn', text: 'Mark paid', attr: { 'aria-label': `Mark ${name} paid`, title: `Logs a ${money(Number(b.fm.amount) || 0)} expense. No money is sent.` } }); p.addEventListener('click', () => payBill(plugin, b)); }
+    moreButton(r.acts, `More for ${name}`, (m) => billMenu(plugin, res, b, m));
+    rowMenu(r.row, (m) => billMenu(plugin, res, b, m));
   }
 };
 
@@ -3796,7 +3932,7 @@ class GoalModal extends Modal {
     new Setting(c).setName('Goal').addText((x) => { x.setPlaceholder('e.g. Laptop').setValue(v.goal).onChange((s) => (v.goal = s)); window.setTimeout(() => x.inputEl.focus(), 30); });
     new Setting(c).setName(amountLabel('Target')).addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = '0.01'; x.setValue(v.target).onChange((s) => (v.target = s)); });
     new Setting(c).setName('Deadline').setDesc('Optional. With one, the page shows how much to save each month').addText((x) => { x.inputEl.type = 'date'; x.setValue(v.deadline).onChange((s) => (v.deadline = s)); });
-    formFoot(this, c, this.rec ? 'Save' : 'Add goal', this.rec ? { del: () => { this.close(); deleteGoal(this.plugin, this.rec); } } : {});
+    formFoot(this, c, this.rec ? 'Save' : 'Add goal', this.rec ? { del: () => { this.close(); deleteGoal(this.plugin, this.rec); } } : {}); labelFields(c);
   }
   save(again) { return guardedSave(this, again); }
   async _save() {
@@ -3825,26 +3961,23 @@ function goalMenu(plugin, g, m) {
   menuItem(m, 'Delete…', 'trash-2', () => deleteGoal(plugin, g), { warning: true });
 }
 RENDER.goals = function (el, plugin, res) {
-  const R = plugin.records, F = res.fields;
-  const goals = R.goals.filter((g) => g.fm.goal || (F.get(g.path) || {}).current_saved).sort((a, b) => ((F.get(b.path) || {}).current_saved || 0) - ((F.get(a.path) || {}).current_saved || 0));
-  const total = goals.reduce((s, g) => s + ((F.get(g.path) || {}).current_saved || 0), 0);
+  const R = plugin.records, F = res.fields, of = (g) => F.get(g.path) || {};
+  const goals = R.goals.filter((g) => g.fm.goal || of(g).current_saved).sort((a, b) => (of(b).current_saved || 0) - (of(a).current_saved || 0));
   if (!goals.length) { emptyState(el, 'No savings goals yet. Add one, then use Add money to set money aside for it.', ['Add goal', () => new GoalModal(plugin).open()]); return; }
-  lede(el, [[`${money(total)} set aside`, 'hq-strong'], `across ${goals.length} ${goals.length === 1 ? 'goal' : 'goals'}`, 'still in your accounts, not free to spend']);
-  const list = el.createDiv({ cls: 'hq-glist' });
+  bigFigure(el, money(goals.reduce((s, g) => s + (of(g).current_saved || 0), 0)), 'set aside', 'It is still in your accounts, but not counted as free to spend.');
+  const list = el.createDiv({ cls: 'hq-mlist is-goals' });
   for (const g of goals) {
-    const f = F.get(g.path) || {}, name = g.fm.goal || 'Untitled goal', tgt = Number(g.fm.target) || 0;
-    const row = list.createDiv({ cls: 'hq-grow' });
-    const main = row.createDiv({ cls: 'hq-grow-main' });
-    const nm = main.createEl('button', { cls: 'hq-brow-name', text: name, attr: { title: 'Edit goal' } }); nm.addEventListener('click', () => new GoalModal(plugin, g).open());
-    const sub = [tgt ? `${money(f.current_saved || 0)} of ${money(tgt)}` : `${money(f.current_saved || 0)} saved`, g.fm.deadline ? `by ${fmtDate(HQCore.parseDate(g.fm.deadline), { month: 'short', day: 'numeric', year: 'numeric' })}` : null, f.monthly_saving_needed && /\d/.test(f.monthly_saving_needed) && f.goal_status === HQCore.GOAL.ACTIVE ? `${f.monthly_saving_needed} a month` : f.goal_status && f.goal_status !== HQCore.GOAL.ACTIVE ? f.goal_status : null].filter(Boolean);
-    main.createSpan({ cls: 'hq-brow-meta', text: sub.join(' · ') });
-    const bar = row.createDiv({ cls: 'hq-gbar', attr: { role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.max(0, Math.min(100, f.progress_pct || 0))), 'aria-label': `${name} progress` } });
-    bar.createDiv({ cls: 'hq-gbar-fill' }).style.width = `${Math.max(0, Math.min(100, f.progress_pct || 0))}%`;
-    row.createSpan({ cls: 'hq-brow-amt hq-num', text: tgt ? `${Math.max(0, f.progress_pct || 0)}%` : '' });
-    const acts = row.createDiv({ cls: 'hq-brow-acts' });
-    const add = acts.createEl('button', { cls: 'hq-textbtn', text: 'Add money' }); add.addEventListener('click', () => goalMove(plugin, g, 'Savings Deposit'));
-    moreButton(acts, `More for ${name}`, (m) => goalMenu(plugin, g, m));
-    rowMenu(row, (m) => goalMenu(plugin, g, m));
+    const f = of(g), name = g.fm.goal || 'Untitled goal', tgt = Number(g.fm.target) || 0, end = HQCore.parseDate(g.fm.deadline);
+    const by = end ? fmtDate(end, { month: 'short', day: 'numeric', year: end.getFullYear() !== new Date().getFullYear() ? 'numeric' : undefined }) : '';
+    const need = f.goal_status === HQCore.GOAL.ACTIVE && /\d/.test(f.monthly_saving_needed || '');
+    const r = moneyRow(list);
+    rowName(r.main, name, 'Edit goal', () => new GoalModal(plugin, g).open(), tgt ? `${money(f.current_saved || 0)} of ${money(tgt)}` : `${money(f.current_saved || 0)} saved`);
+    r.note.setText(need ? `${f.monthly_saving_needed} a month to finish by ${by}` : f.goal_status === HQCore.GOAL.ACTIVE ? 'No deadline' : f.goal_status || '');
+    r.amt.setText(tgt ? `${Math.max(0, f.progress_pct || 0)}%` : '');
+    const add = r.acts.createEl('button', { cls: 'hq-textbtn', text: 'Add money', attr: { 'aria-label': `Add money to ${name}` } }); add.addEventListener('click', () => goalMove(plugin, g, 'Savings Deposit'));
+    moreButton(r.acts, `More for ${name}`, (m) => goalMenu(plugin, g, m));
+    if (tgt) rowBar(r.row, f.progress_pct, `${name} progress`);
+    rowMenu(r.row, (m) => goalMenu(plugin, g, m));
   }
 };
 // =====================================================================

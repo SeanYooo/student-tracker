@@ -328,7 +328,7 @@ class SetupModal extends Modal {
     this.close();
     new Notice('All set. Add grade components on the Courses page.');
     const go = v.course.trim() ? 'Academics/Courses.md' : 'Home.md';
-    if (missingPages(P).length) offerPages(P, false, go); else P.open(go);
+    offerPages(P, false, go); // opens the page at once when none are missing
   }
 }
 

@@ -227,7 +227,7 @@ function billRow(plugin, res, list, b, today) {
   const { row, main, right } = dueLine(list, 'is-bill'), st = billState(plugin, res, b, today);
   const a = main.createEl('a', { cls: 'hq-wr-title', text: billName(b), href: '#', attr: { title: 'Edit bill (⌘-click opens the note)' } }); editLink(plugin, a, b.path, () => new BillModal(plugin, b).open());
   right.createSpan({ text: `${money(b.fm.amount)} ${st.paid ? 'bill, paid' : 'bill'}` });
-  if (!st.paid) { const pb = right.createEl('button', { cls: 'hq-textbtn', text: 'Pay', attr: { title: `Log a ${money(b.fm.amount)} expense for ${billName(b)}` } }); pb.addEventListener('click', (e) => { e.stopPropagation(); payBill(plugin, b); }); }
+  if (!st.paid) { const pb = right.createEl('button', { cls: 'hq-textbtn', text: 'Mark paid', attr: { title: `Log a ${money(b.fm.amount)} expense for ${billName(b)}` } }); pb.addEventListener('click', (e) => { e.stopPropagation(); payBill(plugin, b); }); }
   rowMenu(row, (mm) => billMenu(plugin, res, b, mm));
 }
 function todoRow(plugin, list, p) {

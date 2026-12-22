@@ -162,9 +162,9 @@ async function offerPages(P, asked, then) {
   if (!plan.length) { if (then) P.open(then); else if (asked) new Notice('Every tracker page is already in this vault.'); return; }
   const taken = plan.filter((x) => x.taken).length;
   new ConfirmModal(P, {
-    title: `Create ${plan.length} tracker pages?`, confirm: 'Create pages',
+    title: plan.length === 1 ? 'Create 1 tracker page?' : `Create ${plan.length} tracker pages?`, confirm: plan.length === 1 ? 'Create page' : 'Create pages',
     body: ['These notes are the tracker’s screens. Nothing you already have is changed or replaced.', ...(taken ? [taken === 1 ? 'You already have a note with one of these names, so ours goes in the "Student Tracker" folder.' : `You already have notes with ${taken} of these names, so ours go in the "Student Tracker" folder.`] : [])],
     list: plan.map((x) => x.path), note: 'You can delete them any time',
-    run: async () => { const n = await createPages(P, plan); new Notice(`Created ${n} pages`); P.open(then || 'Home.md'); },
+    run: async () => { const n = await createPages(P, plan); new Notice(n === 1 ? 'Created 1 page' : `Created ${n} pages`); P.open(then || 'Home.md'); },
   }).open();
 }

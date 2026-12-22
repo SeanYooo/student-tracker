@@ -133,8 +133,8 @@ body.is-mobile { --hq-hit: 44px; --hq-row: 56px; }
 .hq-clickable { cursor: pointer; }
 /* Quiet row menus appear when the row is in use; on touch the row opens instead */
 @media (hover: hover) {
-  :is(.hq-wr, .hq-arow, .hq-lr, .hq-brow, .hq-grow) .hq-more-btn { opacity: 0; }
-  :is(.hq-wr, .hq-arow, .hq-lr, .hq-brow, .hq-grow):is(:hover, :focus-within) .hq-more-btn { opacity: 1; }
+  :is(.hq-wr, .hq-arow, .hq-lr) .hq-more-btn { opacity: 0; }
+  :is(.hq-wr, .hq-arow, .hq-lr):is(:hover, :focus-within) .hq-more-btn { opacity: 1; }
 }
 
 /* Focus is always visible, and the same everywhere */
@@ -194,9 +194,9 @@ body.is-mobile { --hq-hit: 44px; --hq-row: 56px; }
 .hq-f.hq-clickable:hover .hq-f-value { text-decoration: underline; text-underline-offset: 4px; text-decoration-thickness: 1px; }
 .hq-big { margin: 0; }
 .hq-big-unit { font-size: var(--hq-fs-m); font-weight: 500; letter-spacing: 0; }
-.hq-bar, .hq-gbar, .hq-inbar { height: 8px; border-radius: var(--hq-r-s); background: var(--hq-bar); overflow: hidden; }
+.hq-bar, .hq-inbar { height: 8px; border-radius: var(--hq-r-s); background: var(--hq-bar); overflow: hidden; }
 .hq-inbar { display: inline-block; width: 96px; margin-right: 8px; vertical-align: middle; }
-.hq-bar-fill, .hq-gbar-fill, .hq-inbar-fill { display: block; height: 100%; border-radius: inherit; background: var(--hq-ink); }
+.hq-bar-fill, .hq-inbar-fill { display: block; height: 100%; border-radius: inherit; background: var(--hq-ink); }
 .hq-bar-fill.hq-bad { background: var(--hq-bad); }
 
 /* ---------- checkbox ---------- */

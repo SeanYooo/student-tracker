@@ -134,8 +134,8 @@ body.is-mobile { --hq-hit: 44px; --hq-row: 56px; }
 .hq-clickable { cursor: pointer; }
 /* Quiet row menus appear when the row is in use; on touch the row opens instead */
 @media (hover: hover) {
-  :is(.hq-wr, .hq-arow, .hq-lr, .hq-brow, .hq-grow) .hq-more-btn { opacity: 0; }
-  :is(.hq-wr, .hq-arow, .hq-lr, .hq-brow, .hq-grow):is(:hover, :focus-within) .hq-more-btn { opacity: 1; }
+  :is(.hq-wr, .hq-arow, .hq-lr) .hq-more-btn { opacity: 0; }
+  :is(.hq-wr, .hq-arow, .hq-lr):is(:hover, :focus-within) .hq-more-btn { opacity: 1; }
 }
 
 /* Focus is always visible, and the same everywhere */
@@ -195,9 +195,9 @@ body.is-mobile { --hq-hit: 44px; --hq-row: 56px; }
 .hq-f.hq-clickable:hover .hq-f-value { text-decoration: underline; text-underline-offset: 4px; text-decoration-thickness: 1px; }
 .hq-big { margin: 0; }
 .hq-big-unit { font-size: var(--hq-fs-m); font-weight: 500; letter-spacing: 0; }
-.hq-bar, .hq-gbar, .hq-inbar { height: 8px; border-radius: var(--hq-r-s); background: var(--hq-bar); overflow: hidden; }
+.hq-bar, .hq-inbar { height: 8px; border-radius: var(--hq-r-s); background: var(--hq-bar); overflow: hidden; }
 .hq-inbar { display: inline-block; width: 96px; margin-right: 8px; vertical-align: middle; }
-.hq-bar-fill, .hq-gbar-fill, .hq-inbar-fill { display: block; height: 100%; border-radius: inherit; background: var(--hq-ink); }
+.hq-bar-fill, .hq-inbar-fill { display: block; height: 100%; border-radius: inherit; background: var(--hq-ink); }
 .hq-bar-fill.hq-bad { background: var(--hq-bad); }
 
 /* ---------- checkbox ---------- */
@@ -681,14 +681,6 @@ body.is-mobile { --hq-hit: 44px; --hq-row: 56px; }
   .hq-lr .hq-lr-amt { grid-column: 3; grid-row: 1 / 3; }
   .hq-lr .hq-lr-more { display: none; }
   .hq-agroup-acts { position: static; opacity: 1; margin-right: -14px; }
-  .hq-brow, .hq-grow { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 0 12px; padding: 12px 0; }
-  .hq-brow-main, .hq-grow-main { grid-column: 1; padding: 0; }
-  .hq-brow-state { grid-column: 1; grid-row: 2; }
-  .hq-brow-amt { grid-column: 2; grid-row: 1 / 3; }
-  .hq-brow-acts { grid-column: 3; grid-row: 1 / 3; }
-  .hq-grow .hq-brow-amt, .hq-grow .hq-brow-acts { grid-row: 1; }
-  .hq-gbar { grid-column: 1 / -1; margin-top: 8px; }
-  .hq-block :is(.hq-brow, .hq-grow) .hq-more-btn { display: none; }
   .hq-ritem { flex-direction: column; gap: 8px; }
 
   .hq-cal-cell { min-height: 60px; padding: 2px 0; text-align: center; }

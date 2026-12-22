@@ -11,7 +11,7 @@ global.document = { activeElement: null, body: new stub.El('body'), querySelecto
 global.createDiv = (o) => new stub.El('div', o); global.createFragment = (fn) => { const f = new stub.El('f'); fn(f); return f; };
 const C = require('../src/core.js');
 const file = path.join(__dirname, '..', 'main.js');
-const src = fs.readFileSync(file, 'utf8') + '\n;module.exports.__t = { RENDER, HQBlock, PAGES, DB, loadSample, normalizeSettings, shareStart, shareChanged, shareSave, shareBanner, shareBlind, SHARED_PATH, planPages, createPages, pagePath, setCFG: (s) => { CFG = s; }, getCFG: () => CFG };';
+const src = fs.readFileSync(file, 'utf8') + '\n;module.exports.__t = { RENDER, HQBlock, PAGES, DB, loadSample, SetupModal, normalizeSettings, shareStart, shareChanged, shareSave, shareBanner, shareBlind, SHARED_PATH, planPages, createPages, pagePath, setCFG: (s) => { CFG = s; }, getCFG: () => CFG };';
 // Each device gets its own copy of the plugin, with its own settings in memory
 function load() { const m = new Module(file); m.filename = file; m.paths = Module._nodeModulePaths(path.dirname(file)); m._compile(src, file); return m.exports; }
 let pass = 0, fail = 0;
@@ -135,6 +135,10 @@ async function oldVault(preset, extra) {
     ok('empty vault: setup is offered', b.share.state === 'new');
     for (const [p, x] of v.map) empty.map.set(p, x);
     await b.recompute(); ok('records arrive first: waits', b.share.state === 'unknown' && empty.writes.length === 0 && grades(v) === before, b.share); }
+  // ---- setup never assumes a grading system ----
+  { const v = new stub.Vault(), a = await device(v, null), s = new a.T.SetupModal(a); s.msg = new stub.El('div');
+    ok('setup: nothing preselected, nothing saved', s.v.preset === '' && (await s.applyBasics()) === false && v.writes.length === 0);
+    s.v.preset = 'gwa'; ok('setup: the chosen system is saved', (await s.applyBasics()) === true && /"gwa"/.test(note(v, a.T).raw)); }
   // ---- conflict copies and other people's notes ----
   { const { v, disk } = await oldVault('gwa'); const a = await device(v, disk); const spend = a.result.dashboard.free_to_spend;
     const t = v.files().find((f) => f.path.includes('Transactions/') && f.path.includes('Coffee')), x = v.map.get(t.path);

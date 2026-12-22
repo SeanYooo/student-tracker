@@ -241,7 +241,7 @@ class SetupModal extends Modal {
   constructor(plugin) {
     super(plugin.app); this.plugin = plugin; this.step = 0;
     const y = new Date().getFullYear(), m = new Date().getMonth();
-    this.v = { school: CFG.schoolName, preset: CFG.gradingPreset, termPreset: CFG.termPreset, periods: CFG.termPeriods.join(', '), year: String(m < 6 ? y - 1 : y), period: '0', currency: CFG.currency, account: '', balance: '', category: '', limit: '', course: '', title: '', units: '' };
+    this.v = { school: CFG.schoolName, preset: CFG.onboarded || CFG.noteSeen ? CFG.gradingPreset : '', termPreset: CFG.termPreset, periods: CFG.termPeriods.join(', '), year: String(m < 6 ? y - 1 : y), period: '0', currency: CFG.currency, account: '', balance: '', category: '', limit: '', course: '', title: '', units: '' };
   }
   onOpen() { this.modalEl.addClass('hq-modal'); this.modalEl.addClass('hq-setup'); this.draw(); }
   onClose() { this.contentEl.empty(); }
@@ -252,12 +252,12 @@ class SetupModal extends Modal {
     const text = (name, key, o = {}) => new Setting(c).setName(name).setDesc(o.desc || '').addText((x) => { if (o.type) x.inputEl.type = o.type; x.setPlaceholder(o.ph || '').setValue(v[key]).onChange((s) => (v[key] = s)); });
     if (this.step === 0) {
       text('School', 'school', { ph: 'Optional' });
-      new Setting(c).setName('Grading system').setDesc('You can adjust the scale, add cutoffs and honors later in Settings.').addDropdown((d) => { for (const [k, l] of GRADING_CHOICES.filter(([k]) => k !== 'custom')) d.addOption(k, l); d.setValue(HQCore.GRADING_PRESETS[v.preset] ? v.preset : 'gpa4').onChange((s) => (v.preset = s)); });
+      new Setting(c).setName('Grading system').setDesc('You can adjust the scale, add cutoffs and honors later in Settings.').addDropdown((d) => { if (!v.preset) d.addOption('', 'Choose one'); for (const [k, l] of GRADING_CHOICES.filter(([k]) => k !== 'custom' || v.preset === 'custom')) d.addOption(k, l); d.setValue(v.preset).onChange((s) => (v.preset = s)); });
       c.createDiv({ cls: 'hq-form-hint', text: 'Grade cutoffs are not filled in for you, because they differ by school and course. Add them per course from its syllabus, or as defaults in Settings.' });
       const s = c.createDiv({ cls: 'hq-setup-alt' });
       s.appendText('Just looking around? ');
       const b = s.createEl('button', { cls: 'hq-link-btn', text: 'Load sample data instead' });
-      b.addEventListener('click', async () => { if (!(await this.applyBasics())) return; CFG.onboarded = true; await P.saveSettings(); this.close(); await loadSample(P); offerPages(P, false, 'Home.md'); });
+      b.addEventListener('click', async () => { v.preset = v.preset || CFG.gradingPreset; if (!(await this.applyBasics())) return; CFG.onboarded = true; await P.saveSettings(); this.close(); await loadSample(P); offerPages(P, false, 'Home.md'); });
     } else if (this.step === 1) {
       new Setting(c).setName('Term structure').addDropdown((d) => { for (const [k, x] of Object.entries(TERM_PRESETS)) d.addOption(k, x.label); d.setValue(v.termPreset).onChange((s) => { v.termPreset = s; if (TERM_PRESETS[s].periods) v.periods = TERM_PRESETS[s].periods.join(', '); this.draw(); }); });
       if (v.termPreset === 'custom') text('Periods', 'periods', { desc: 'In order, separated by commas' });
@@ -285,6 +285,8 @@ class SetupModal extends Modal {
   }
   async applyBasics() {
     const v = this.v;
+    // Never assumed: the wrong system would give wrong averages
+    if (!v.preset) { this.msg.setText('Choose the grading system your school uses.'); return false; }
     // Grades already stored here must match the chosen scale; the first press explains, a second press goes ahead
     const pick = v.preset === CFG.gradingPreset ? CFG.grading : HQCore.GRADING_PRESETS[v.preset];
     const fit = pick ? HQCore.gradesFit(this.plugin.collect(), pick) : { clash: [] };

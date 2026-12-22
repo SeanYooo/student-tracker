@@ -1,9 +1,10 @@
 {
   "id": "student-tracker",
   "name": "Student Tracker",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "minAppVersion": "1.10.0",
   "description": "Courses, grades, deadlines and a student budget in plain Markdown notes. Works with GPA, GWA, percentage, QPI or your own grading scale.",
-  "author": "",
+  "author": "SeanYooo",
+  "authorUrl": "https://github.com/SeanYooo",
   "isDesktopOnly": false
 }

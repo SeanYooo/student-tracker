@@ -57,7 +57,7 @@ class DateModal extends Modal {
     const o = this.o, c = this.contentEl;
     this.titleEl.setText(o.title || 'Change date'); this.modalEl.addClass('hq-modal'); this.modalEl.addClass('hq-modal-date');
     const today = HQCore.parseDate(todayStr());
-    const plus = (n) => HQCore.ymd(new Date(today.getTime() + n * DAY_MS));
+    const plus = (n) => HQCore.ymd(new Date(today.getFullYear(), today.getMonth(), today.getDate() + n));
     const quick = c.createDiv({ cls: 'hq-date-quick' });
     const pick = (v) => { this.close(); o.onPick(v); };
     // The first day of next week, by the week start chosen in Settings

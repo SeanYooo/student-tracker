@@ -1827,7 +1827,7 @@ async function loadSample(P) {
       const gf = await P.createRecord(DB.components, label, [['component', label], ['course', lk(cf.path, c.code)], ['weight', w], ...SAMPLE]);
       let i = 0;
       for (const [raw, tot, off] of items) {
-        i++; const title = items.length > 1 ? `${name.replace(/s$/, '')} ${i}` : name;
+        i++; const title = items.length > 1 ? `${name.replace(/(z)zes$|s$/, '$1')} ${i}` : name;
         await P.createRecord(DB.tasks, `${day(off)} ${c.code} ${title}`, [['title', title], ['date', day(off)], ['course', lk(cf.path, c.code)], ['component', lk(gf.path, label)], ['submission', null], ['done', off < 0], ['raw_score', raw], ['total_score', tot], ['remarks', null], ['priority', null], ['allDay', true], ...SAMPLE]);
       }
     }

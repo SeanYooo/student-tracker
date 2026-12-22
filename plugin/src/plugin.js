@@ -61,10 +61,10 @@ module.exports = class StudentTrackerPlugin extends Plugin {
     this.addCommand({ id: 'recompute', name: 'Recalculate all formulas now', callback: async () => { await this.recompute(); new Notice('Recalculated'); } });
     this.addCommand({ id: 'open-home', name: 'Open Home', callback: () => this.open('Home.md') });
     this.addCommand({ id: 'create-pages', name: 'Create missing tracker pages', callback: () => offerPages(this, true) });
-    this.addCommand({ id: 'open-academics', name: 'Open Academics', callback: () => this.open('Academics/Academics.md') });
-    this.addCommand({ id: 'open-finance', name: 'Open Finance Overview', callback: () => this.open('Finance/Finance Overview.md') });
+    this.addCommand({ id: 'open-calendar', name: 'Open Calendar', callback: () => this.open('Academics/Calendar.md') });
+    this.addCommand({ id: 'open-finance', name: 'Open Money', callback: () => this.open('Finance/Finance Overview.md') });
+    this.addRibbonIcon('graduation-cap', 'Open Student Tracker', () => this.open('Home.md'));
     this.addRibbonIcon('wallet', 'Add transaction', () => new TransactionModal(this).open());
-    this.addRibbonIcon('graduation-cap', 'Add academic task', () => new TaskModal(this).open());
     registerManage(this);
     registerSettings(this);
 
@@ -83,15 +83,12 @@ module.exports = class StudentTrackerPlugin extends Plugin {
 
     this.app.workspace.onLayoutReady(async () => {
       // Display-only polish for Bases tables and Full Calendar events (reads the DOM and records, never writes)
-      let timer = 0;
-      const tick = () => { timer = 0; try { polishBases(document.body); markCalendarDone(this, document.body);  } catch (e) { console.warn('Student Tracker: display polish', e); } };
-      this.tickDecor = () => { if (!timer) timer = window.setTimeout(tick, 120); };
-      const obs = new MutationObserver(() => this.tickDecor());
-      obs.observe(document.body, { childList: true, subtree: true, characterData: true });
-      this.registerDomEvent(document, 'scroll', () => this.tickDecor(), { capture: true, passive: true });
-      this.registerDomEvent(document, 'change', () => this.tickDecor(), { capture: true });
-      this.register(() => { obs.disconnect(); if (timer) window.clearTimeout(timer); });
-      this.addCommand({ id: 'calendar-done-check', name: 'Check calendar completion marks', callback: () => { const r = markCalendarDone(this, document.body); new Notice(`Calendar: ${r.events} events on screen, ${r.mapped} linked to notes`); } });
+      watchTables(this);
+      const fab = () => syncAddButton(this);
+      this.registerEvent(this.app.workspace.on('layout-change', fab));
+      this.registerEvent(this.app.workspace.on('file-open', () => window.setTimeout(fab, 0)));
+      this.register(() => { for (const b of activeDocument.querySelectorAll('.hq-fab')) b.remove(); });
+      fab();
       toReading(this.app.workspace.getActiveFile());
       calendarMenus(this);
       this.records = this.collect();
@@ -107,7 +104,7 @@ module.exports = class StudentTrackerPlugin extends Plugin {
       this.registerEvent(this.app.vault.on('delete', (f) => { if (relevant(f)) this.queue(); }));
       this.registerEvent(this.app.vault.on('rename', (f, old) => { if (relevant(f) || Object.values(DB).some((d) => old.startsWith(d + '/'))) this.queue(); }));
       // Date-dependent values (Days Left, Next Due, This Month...) roll over at midnight.
-      this.registerInterval(window.setInterval(() => { if (todayStr() !== this.lastDay) { this.lastDay = todayStr(); this.recompute(); } }, 60 * 1000));
+      this.registerInterval(window.setInterval(() => { if (todayStr() !== this.lastDay) { this.lastDay = todayStr(); this.recompute(); } else if (this.onMinute) this.onMinute(); }, 60 * 1000));
     });
   }
 
@@ -222,7 +219,7 @@ function yamlValue(v) {
 }
 
 // =====================================================================
-// Dashboard blocks:  ```hq\n<kind>\n```
+// Dashboard blocks:  ```tracker\n<kind>\n```
 // =====================================================================
 class HQBlock extends MarkdownRenderChild {
   constructor(el, plugin, kind, ctx, opts) { super(el); this.plugin = plugin; this.kind = kind; this.ctx = ctx; this.opts = opts || {}; }
@@ -230,22 +227,18 @@ class HQBlock extends MarkdownRenderChild {
   onunload() { this.plugin.views.delete(this); }
   render() {
     const el = this.containerEl;
-    // Keep keyboard focus (and any unsaved text) on inline editors across recalculations
-    const ae = document.activeElement; let keep = null;
-    if (ae && el.contains(ae) && ae.dataset && ae.dataset.hqKey) { keep = { key: ae.dataset.hqKey, value: ae.value, dirty: ae.dataset.hqDirty === '1' || (ae.dataset.hqOrig !== undefined && ae.value !== ae.dataset.hqOrig) }; try { keep.s = ae.selectionStart; keep.e = ae.selectionEnd; } catch (e) { /* number inputs */ } }
+    const focus = keepFocus(el), folds = keepFolds(el);
     this.draw(el);
     try { dimZeros(el); } catch (e) { /* display only */ }
-    if (keep) {
-      const n = Array.from(el.querySelectorAll('[data-hq-key]')).find((x) => x.dataset.hqKey === keep.key);
-      if (n) { if (keep.dirty) { n.value = keep.value; n.dataset.hqDirty = '1'; } n.focus(); try { if (keep.s !== null && keep.s !== undefined) n.setSelectionRange(keep.s, keep.e); } catch (e) { /* number inputs */ } }
-    }
+    folds(); focus();
   }
   draw(el) {
     el.empty(); el.addClass('hq-block');
     const res = this.plugin.result;
     if (!res) { el.createDiv({ cls: 'hq-muted', text: 'Working out the figures…' }); return; }
-    if (this.kind === 'header') { try { shareBanner(el, this.plugin); } catch (e) { console.error(e); } }
-    else if (shareBlind(this.plugin)) return; // no known grading scale: show the banner, not a guess
+    refreshTones(this.plugin);
+    // No known grading scale: the header shows the banner, and the other sections show nothing rather than a guess
+    if (this.kind !== 'header' && shareBlind(this.plugin)) return;
     const fn = RENDER[this.kind];
     if (!fn) { el.createDiv({ cls: 'hq-failed', text: `There is no "${this.kind}" section. Check the name after tracker in this code block.` }); return; }
     try { fn(el, this.plugin, res, this.opts, this.ctx); } catch (e) {
@@ -260,35 +253,107 @@ class HQBlock extends MarkdownRenderChild {
 }
 
 
+// Redrawing a section replaces its contents. These two put the reader back where they were:
+// keyboard focus on the same control (with any unsaved text), and folds as they had them.
+const FOCUSABLE = 'a[href], button, input, select, textarea, summary, [tabindex]';
+const controlName = (x) => [x.tagName, x.getAttribute('aria-label') || x.textContent || ''].join('|').replace(/Mark (not )?done/, 'Done');
+function keepFocus(el) {
+  const doc = el.ownerDocument || activeDocument, ae = doc.activeElement;
+  if (!ae || !el.contains(ae)) return () => {};
+  const all = Array.from(el.querySelectorAll(FOCUSABLE)), at = all.indexOf(ae), name = controlName(ae), key = ae.dataset.hqKey, cls = ae.classList[0];
+  const nth = all.filter((x) => controlName(x) === name).indexOf(ae), nthCls = all.filter((x) => x.classList[0] === cls).indexOf(ae);
+  const typed = 'value' in ae && ae.tagName !== 'BUTTON' ? { value: ae.value, dirty: ae.dataset.hqDirty === '1' || (ae.dataset.hqOrig !== undefined && ae.value !== ae.dataset.hqOrig) } : null;
+  if (typed) try { typed.s = ae.selectionStart; typed.e = ae.selectionEnd; } catch (e) { /* number inputs */ }
+  return () => {
+    if (at < 0 || el.contains(doc.activeElement)) return;
+    const now = Array.from(el.querySelectorAll(FOCUSABLE)), peers = now.filter((x) => x.classList[0] === cls);
+    const n = (key ? now.find((x) => x.dataset.hqKey === key) : now.filter((x) => controlName(x) === name)[nth]) || peers[Math.min(nthCls, peers.length - 1)];
+    if (!n) return;
+    if (typed && key && typed.dirty) { n.value = typed.value; n.dataset.hqDirty = '1'; }
+    n.focus({ preventScroll: true });
+    if (typed && key) try { if (typed.s !== null && typed.s !== undefined) n.setSelectionRange(typed.s, typed.e); } catch (e) { /* number inputs */ }
+  };
+}
+function keepFolds(el) {
+  const name = (d) => ((d.querySelector('summary') || {}).textContent || '').replace(/[\d.,]+/g, '#');
+  const open = new Set(Array.from(el.querySelectorAll('details[open]')).map(name));
+  return () => { if (open.size) for (const d of el.querySelectorAll('details')) if (open.has(name(d))) d.open = true; };
+}
+
+// Watch for Obsidian tables and Full Calendar, in every window. Anything else that changes is ignored,
+// so typing in a note costs one cheap check.
+const TABLES = '.bases-view, .fc';
+function watchTables(plugin) {
+  const docs = new Map(); let timer = 0;
+  const tick = () => { timer = 0; for (const d of docs.keys()) if (d.querySelector(TABLES)) try { polishBases(d.body); markCalendarDone(plugin, d.body); } catch (e) { console.warn('Student Tracker: display polish', e); } };
+  plugin.tickDecor = () => { if (!timer) timer = window.setTimeout(tick, 120); };
+  const touches = (n) => n.nodeType === 1 && (n.closest(TABLES) || n.querySelector(TABLES));
+  const add = (d) => {
+    if (docs.has(d)) return;
+    const obs = new MutationObserver((list) => { if (list.some((m) => touches(m.target) && (m.target.closest(TABLES) || Array.from(m.addedNodes).some(touches)))) plugin.tickDecor(); });
+    obs.observe(d.body, { childList: true, subtree: true }); docs.set(d, obs);
+    const inside = (e) => { if (e.target.closest && e.target.closest(TABLES)) plugin.tickDecor(); };
+    plugin.registerDomEvent(d, 'scroll', inside, { capture: true, passive: true });
+    plugin.registerDomEvent(d, 'change', inside, { capture: true });
+  };
+  add(document);
+  plugin.registerEvent(plugin.app.workspace.on('window-open', (w) => add(w.doc)));
+  plugin.registerEvent(plugin.app.workspace.on('window-close', (w) => { const o = docs.get(w.doc); if (o) o.disconnect(); docs.delete(w.doc); }));
+  plugin.register(() => { for (const o of docs.values()) o.disconnect(); if (timer) window.clearTimeout(timer); });
+  plugin.tickDecor();
+}
+
 // ---------- application shell ----------
 const NAV = [
-  ['Home', 'home', 'Home.md'],
-  ['Academics', 'graduation-cap', 'Academics/Academics.md'],
-  ['Finance', 'wallet', 'Finance/Finance Overview.md'],
-  ['Calendar', 'calendar-days', 'Academics/Calendar.md'],
-  ['Tasks', 'list-checks', 'Academics/Tasks.md'],
-  ['Reports', 'bar-chart-3', 'Finance/Reports.md'],
+  ['Home', 'Home.md'], ['Courses', 'Academics/Courses.md'], ['Calendar', 'Academics/Calendar.md'],
+  ['Tasks', 'Academics/Tasks.md'], ['Money', 'Finance/Finance Overview.md'],
 ];
-const NAV_AUX = [['Review', 'clipboard-list', 'Review.md'], ['Inbox', 'inbox', 'Inbox.md'], ['Guide', 'book-open', 'Guide.md']];
-const SUBNAV = {
-  Academics: [['Overview', 'Academics/Academics.md'], ['Courses', 'Academics/Courses.md']],
-  Finance: [['Overview', 'Finance/Finance Overview.md'], ['Transactions', 'Finance/Transactions.md'], ['Accounts', 'Finance/Accounts.md'], ['Budget', 'Finance/Budget.md'], ['Goals', 'Finance/Savings Goals.md'], ['Bills', 'Finance/Bills & Recurring.md']],
-};
+// The sections of Money. The other tabs have one page each.
+const MONEY_TABS = [
+  ['Overview', 'Finance/Finance Overview.md'], ['Transactions', 'Finance/Transactions.md'], ['Budget', 'Finance/Budget.md'], ['Bills', 'Finance/Bills & Recurring.md'],
+  ['Goals', 'Finance/Savings Goals.md'], ['Accounts', 'Finance/Accounts.md'], ['Reports', 'Finance/Reports.md'],
+];
 function sectionOf(path) {
-  if (path === 'Home.md') return 'Home';
+  if (path === 'Home.md' || path === 'Review.md') return 'Home';
   if (path === 'Academics/Calendar.md') return 'Calendar';
-  if (path === 'Academics/Tasks.md') return 'Tasks';
-  if (path === 'Finance/Reports.md') return 'Reports';
-  if (path.startsWith('Academics/')) return 'Academics';
-  if (path.startsWith('Finance/')) return 'Finance';
+  if (path === 'Academics/Tasks.md' || path === 'Inbox.md') return 'Tasks';
+  if (path.startsWith('Academics/')) return 'Courses';
+  if (path.startsWith('Finance/')) return 'Money';
   return null;
 }
-function navItem(plugin, parent, label, icon, path, active) {
-  const a = parent.createEl('a', { cls: 'hq-nav-item' + (active ? ' is-active' : ''), href: '#', attr: { 'aria-current': active ? 'page' : null, title: label, 'aria-label': label, 'data-nav': label.toLowerCase() } });
-  const i = a.createSpan({ cls: 'hq-nav-icon' }); setIcon(i, icon);
-  a.createSpan({ cls: 'hq-nav-label', text: label });
+// Older page notes carry subtitles that only say the title again. They are not drawn.
+const OLD_SUBTITLES = new Set(['Personal to-dos. Graded work goes in Add task', 'Things that need a decision', 'Class work, exams, bills and to-dos', 'Terms, courses, grading and assessments', 'Graded work and personal to-dos',
+  'Balances worked out from your transactions', 'Recurring bills and subscriptions', 'Monthly limits per category', 'What you can spend, and where it went', 'Month by month: what came in, what went out, and where it went',
+  'Money set aside stays in its account but is not free to spend', 'Search, filter, or click one to edit']);
+function navItem(plugin, parent, label, path, active, cls) {
+  const a = parent.createEl('a', { cls: 'hq-nav-item' + (active ? ' is-active' : '') + (cls ? ' ' + cls : ''), text: label, href: '#', attr: { 'aria-current': active ? 'page' : null } });
   openLink(plugin, a, path);
   return a;
+}
+// What the Add button offers, most likely first
+function addChoices(section) {
+  const more = { Courses: ['assessment', 'course'], Money: ['income', 'transfer', 'bill', 'goal', 'account', 'category'] }[section] || [];
+  return section === 'Money' ? ['expense', ...more, 'task'] : section === 'Courses' ? [...more, 'task', 'expense'] : section === 'Home' ? ['task', 'expense', 'assessment', 'income'] : ['task', 'expense', ...more];
+}
+// Phone: one Add button above Obsidian's toolbar. It belongs to the pane, not to a section,
+// because Obsidian takes sections off the page while they are scrolled out of view.
+function syncAddButton(plugin) {
+  const ws = plugin.app.workspace; if (!ws.getLeavesOfType) return;
+  for (const leaf of ws.getLeavesOfType('markdown')) {
+    const v = leaf.view, host = v && v.containerEl; if (!host) continue;
+    const path = v.file ? pageOf(v.file.path) : '', want = !!plugin.app.isMobile && path in PAGES && path !== 'Guide.md' && !!sectionOf(path);
+    const old = host.querySelector(':scope > .hq-fab');
+    if (old && (!want || old.dataset.hqPage !== path)) old.remove();
+    if (!want || (old && old.isConnected)) continue;
+    const f = host.createDiv({ cls: 'hq-fab', attr: { 'data-hq-page': path } });
+    const b = f.createEl('button', { text: 'Add', attr: { 'aria-haspopup': 'menu' } });
+    b.addEventListener('click', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      const m = new Menu();
+      for (const A of addChoices(sectionOf(path)).map((k) => ACTIONS[k]).filter(Boolean)) menuItem(m, A[0], A[1], () => A[2](plugin));
+      const r = b.getBoundingClientRect(); m.showAtPosition({ x: r.left, y: r.top });
+    });
+  }
 }
 function openCalendar(plugin) {
   const cmds = Object.values(plugin.app.commands.commands || {});
@@ -302,6 +367,8 @@ const ACTIONS = {
   goal: ['Add goal', 'plus', (p) => new GoalModal(p).open()],
   calendar: ['Reschedule', 'calendar-days', (p) => openCalendar(p)], // opens Full Calendar, where tasks can be dragged to new dates
   expense: ['Add expense', 'plus', (p) => new PrefilledTxnModal(p, { type: 'Expense', date: todayStr() }, 'Add expense').open()],
+  income: ['Add income', 'plus', (p) => new PrefilledTxnModal(p, { type: 'Income', date: todayStr() }, 'Add income').open()],
+  transfer: ['Move between accounts', 'arrow-right-left', (p) => new PrefilledTxnModal(p, { type: 'Transfer', date: todayStr() }, 'Transfer').open()],
   account: ['Add account', 'plus', (p) => new AccountModal(p).open()],
   category: ['Add category', 'plus', (p) => new CategoryModal(p).open()],
 };
@@ -366,60 +433,37 @@ const RENDER = {
     const section = sectionOf(path);
     el.addClass('hq-shell');
     const nav = el.createEl('nav', { cls: 'hq-nav', attr: { 'aria-label': 'Student Tracker' } });
-    const main = nav.createDiv({ cls: 'hq-nav-main' });
-    for (const [label, icon, p] of NAV) navItem(plugin, main, label, icon, p, section === label);
-    const aux = nav.createDiv({ cls: 'hq-nav-aux' });
-    for (const [label, icon, p] of NAV_AUX) {
-      const a = navItem(plugin, aux, label, icon, p, path === p);
-      if (label === 'Review') { const n = reviewCount(plugin, res); if (n) { a.addClass('has-count'); a.createSpan({ cls: 'hq-nav-count', text: String(n) }); a.setAttr('title', `Review: ${n} ${n === 1 ? 'item needs' : 'items need'} a decision`); a.setAttr('aria-label', `Review, ${n} ${n === 1 ? 'item' : 'items'}`); } }
+    for (const [label, p] of NAV) navItem(plugin, nav, label, p, section === label);
+    navItem(plugin, nav, 'Guide', 'Guide.md', path === 'Guide.md', 'hq-nav-end');
+    try { shareBanner(el, plugin); } catch (e) { console.error(e); }
+    if (section === 'Money') {
+      const t = el.createEl('nav', { cls: 'hq-tabs', attr: { 'aria-label': 'Money' } });
+      for (const [label, p] of MONEY_TABS) openLink(plugin, t.createEl('a', { cls: 'hq-tab' + (p === path ? ' is-active' : ''), text: label, href: '#', attr: { 'aria-current': p === path ? 'page' : null } }), p);
     }
-    // On a narrow pane the nav scrolls sideways: keep the current page in view and show a fade where more items wait
-    const fit = () => {
-      const on = nav.querySelector('.is-active');
-      if (on && nav.scrollWidth > nav.clientWidth + 1) { const l = on.offsetLeft - nav.offsetLeft; if (l + on.offsetWidth > nav.scrollLeft + nav.clientWidth || l < nav.scrollLeft) nav.scrollLeft = Math.max(0, l - 24); }
-      nav.toggleClass('is-scroll-l', nav.scrollLeft > 2); nav.toggleClass('is-scroll-r', nav.scrollLeft + nav.clientWidth < nav.scrollWidth - 2);
-    };
-    window.requestAnimationFrame(fit); nav.addEventListener('scroll', () => { nav.toggleClass('is-scroll-l', nav.scrollLeft > 2); nav.toggleClass('is-scroll-r', nav.scrollLeft + nav.clientWidth < nav.scrollWidth - 2); }, { passive: true });
 
-    const head = el.createDiv({ cls: 'hq-head' });
-    const txt = head.createDiv({ cls: 'hq-head-text' });
-    const now = new Date();
+    const bar = el.createDiv({ cls: 'hq-head' });
+    const txt = bar.createDiv({ cls: 'hq-head-text' });
+    const blind = shareBlind(plugin);
     const fill = (s) => (s || '').replace('{school}', CFG.schoolName || '')
       .replace('{term}', ((activeTerm(plugin, res) || {}).term) || 'This term')
-      .replace('{status}', () => homeStatus(plugin, res))
-      .replace('{date}', fmtDate(now, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }))
+      .replace('{status}', () => (blind ? 'Home' : homeHeadline(plugin, res).title))
+      .replace('{date}', fmtDate(new Date(), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }))
       .replace(/^\s*·\s*|\s*·\s*$/g, '');
-    txt.createEl('h1', { cls: 'hq-title', text: fill(opts.title) || (path.split('/').pop() || '').replace(/\.md$/, '') });
-    if (opts.subtitle) txt.createDiv({ cls: 'hq-subtitle', text: fill(opts.subtitle) });
-    const acts = (opts.actions || '').split(',').map((x) => x.trim()).filter(Boolean);
-    if (acts.length) {
-      const bar = head.createDiv({ cls: 'hq-actions' });
-      const known = acts.map((a) => ACTIONS[a]).filter(Boolean);
-      if (opts.buttons === 'split' && known.length > 1) known.forEach((A, i) => { const b = actionButton(bar, A[0], i ? null : A[1], () => A[2](plugin), i === 0); if (i) b.addClass('is-quiet'); });
-      else if (known.length === 1) actionButton(bar, known[0][0], known[0][1], () => known[0][2](plugin), true);
-      else if (known.length > 1) {
-        // One Add button; the type is chosen from a menu (keyboard: Enter opens it, arrows pick)
-        const b = actionButton(bar, 'Add', 'plus', null, true);
-        b.setAttr('aria-haspopup', 'menu');
-        b.addEventListener('click', (e) => {
-          e.preventDefault(); e.stopPropagation();
-          const m = new Menu();
-          for (const A of known) m.addItem((it) => it.setTitle(A[0].replace(/^Add /, '').replace(/^./, (c) => c.toUpperCase())).setIcon(A[1]).onClick(() => A[2](plugin)));
-          const r = b.getBoundingClientRect(); m.showAtPosition({ x: r.left, y: r.bottom + 4 });
-        });
-      }
-    }
-    const tabs = SUBNAV[section];
-    if (tabs) {
-      const t = el.createDiv({ cls: 'hq-tabs', attr: { role: 'tablist' } });
-      for (const [label, p] of tabs) {
-        const a = t.createEl('a', { cls: 'hq-tab' + (p === path ? ' is-active' : ''), text: label, href: '#', attr: { role: 'tab', 'aria-selected': String(p === path) } });
-        openLink(plugin, a, p);
-      }
-    }
+    let title = fill(opts.title) || (path.split('/').pop() || '').replace(/\.md$/, '');
+    let subtitle = opts.subtitle && !OLD_SUBTITLES.has(opts.subtitle.trim()) ? fill(opts.subtitle) : '';
+    if (/\{status\}/.test(opts.title || '') && !subtitle && !blind) subtitle = homeHeadline(plugin, res).sub;
+    if (path === 'Finance/Finance Overview.md' && title === 'Finance') title = 'Money';
+    if (path === 'Academics/Courses.md' && title === 'Courses' && !blind) { const h = coursesHeadline(plugin, res); title = h.title; subtitle = subtitle || h.sub; }
+    txt.createEl('h1', { cls: 'hq-title', text: title });
+    if (subtitle && subtitle !== title) txt.createDiv({ cls: 'hq-subtitle', text: subtitle });
+    // At most two buttons, the last one the usual next step
+    let acts = (opts.actions || '').split(',').map((x) => x.trim()).filter((a) => ACTIONS[a]);
+    if (path === 'Home.md') acts = acts.slice().reverse().sort((a, b) => (a === 'task') - (b === 'task'));
+    if (path === 'Academics/Courses.md' && plugin.records.courses.length && !acts.includes('assessment')) acts.push('assessment');
+    else if (acts.length === 2 && path !== 'Home.md') acts.reverse();
+    if (acts.length) { const box = bar.createDiv({ cls: 'hq-actions' }); acts.slice(-2).forEach((a, i, l) => actionButton(box, ACTIONS[a][0], null, () => ACTIONS[a][2](plugin), i === l.length - 1)); }
+    syncAddButton(plugin);
   },
-
-
 };
 
 

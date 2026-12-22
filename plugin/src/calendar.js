@@ -12,7 +12,7 @@ RENDER.month = function (el, plugin, res) {
   const end = new Date(last); end.setDate(last.getDate() + tail);
   const key = (d) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
   const map = new Map(); const add = (d, it) => { if (!d || d < start || d > end) return; const k = key(d); if (!map.has(k)) map.set(k, []); map.get(k).push(it); };
-  for (const t of R.tasks) { if (!t.fm.date) continue; const k = taskKind(plugin, t); add(HQCore.parseDate(t.fm.date), { kind: k === 'exam' ? 'exam' : 'acad', text: taskLabel(t), code: courseCode(t), title: titleOf(t), path: t.path, done: !!t.fm.done }); }
+  for (const t of R.tasks) { if (!t.fm.date) continue; const k = taskKind(plugin, t); add(HQCore.parseDate(t.fm.date), { kind: k === 'exam' ? 'exam' : 'acad', text: taskLabel(t), code: courseCode(t), course: (t.fm.course || [])[0], title: titleOf(t), path: t.path, done: !!t.fm.done }); }
   for (const b of R.bills) { const nd = F.get(b.path).next_due; if (!nd || b.fm.active === false) continue; add(HQCore.parseDate(nd), { kind: 'fin', text: `${b.fm.bill} ${fmtMoney(b.fm.amount)}`, path: b.path }); }
   for (const p of (plugin.personal || []).filter((x) => x.date)) add(HQCore.parseDate(p.date), { kind: 'personal', text: p.text, path: 'Inbox.md', done: p.done });
   for (const e of externalEvents(plugin, start, end)) add(e.date, { kind: 'event', text: (e.time ? e.time + ' ' : '') + e.title });
@@ -47,7 +47,7 @@ RENDER.month = function (el, plugin, res) {
     for (const it of show) {
       const e = it.path ? cell.createEl('a', { href: '#', cls: 'hq-cal-ev k-' + it.kind + (it.done ? ' is-done' : ''), attr: { title: it.text, 'aria-label': `${it.text}, ${dayName}${it.done ? ', done' : ''}` } })
         : cell.createDiv({ cls: 'hq-cal-ev k-' + it.kind, attr: { title: it.text } });
-      // no per-course tint here: the kind dot carries the meaning; course codes name the course
+      if (it.code) tint(e, it.code, it.course); // the dot's colour is the course, its shape the kind
       e.createSpan({ cls: 'hq-dot k-' + it.kind, attr: { 'aria-hidden': 'true' } });
       // A finished task strikes its title, never its course code
       const tx = e.createSpan({ cls: 'hq-cal-ev-text' });
@@ -70,13 +70,14 @@ RENDER.month = function (el, plugin, res) {
   box.createEl('h3', { cls: 'hq-cal-day-h', text: (isT ? 'Today · ' : '') + fmtDate(selDate, { weekday: 'long', month: 'long', day: 'numeric' }) });
   const listOf = (items) => { const ul = box.createDiv({ cls: 'hq-cal-daylist' }); for (const it of items) {
     const r = it.path ? ul.createEl('a', { href: '#', cls: 'hq-cal-dayrow k-' + it.kind + (it.done ? ' is-done' : '') }) : ul.createDiv({ cls: 'hq-cal-dayrow k-' + it.kind });
+    if (it.code) tint(r, it.code, it.course);
     r.createSpan({ cls: 'hq-dot k-' + it.kind, attr: { 'aria-hidden': 'true' } });
     const tx = r.createSpan({ cls: 'hq-cal-ev-text' });
     if (it.code && it.title) { tx.createSpan({ cls: 'hq-cal-ev-code', text: it.code + ' ' }); tx.createSpan({ cls: 'hq-cal-ev-title', text: it.title }); } else tx.createSpan({ cls: 'hq-cal-ev-title', text: it.text });
     r.createSpan({ cls: 'hq-cal-dayrow-kind', text: { acad: 'Class work', exam: 'Exam', fin: 'Bill', personal: 'To-do', event: 'Event' }[it.kind] + (it.done ? ' · done' : '') });
     if (it.path) openLink(plugin, r, it.path); } };
   if (isT) {
-    const late = R.tasks.filter((t) => !t.fm.done && t.fm.date && taskInActiveTerm(plugin, t) && HQCore.parseDate(t.fm.date) < today).map((t) => ({ kind: taskKind(plugin, t) === 'exam' ? 'exam' : 'acad', text: taskLabel(t), code: courseCode(t), title: titleOf(t), path: t.path }));
+    const late = R.tasks.filter((t) => !t.fm.done && t.fm.date && taskInActiveTerm(plugin, t) && HQCore.parseDate(t.fm.date) < today).map((t) => ({ kind: taskKind(plugin, t) === 'exam' ? 'exam' : 'acad', text: taskLabel(t), code: courseCode(t), course: (t.fm.course || [])[0], title: titleOf(t), path: t.path }));
     if (late.length) { box.createDiv({ cls: 'hq-cal-day-sub hq-bad', text: `Overdue (${late.length})` }); listOf(late); }
   }
   const its = (map.get(key(selDate)) || []);

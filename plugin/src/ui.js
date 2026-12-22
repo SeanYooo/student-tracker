@@ -82,12 +82,42 @@ function componentName(plugin, t) {
   const c = comp && plugin.records.components.find((r) => r.path === comp);
   return c ? String(c.fm.component || '').replace(/^.*·\s*/, '') : '';
 }
-// A fixed identifier hue per course code, from Obsidian's own palette (status colours are never used)
-const COURSE_TONES = ['var(--color-blue)', 'var(--color-cyan)', 'var(--color-purple)', 'var(--color-green)', 'var(--color-pink)', 'var(--color-orange)', 'var(--color-yellow)'];
-function courseTone(code) {
-  const c = String(code || '').trim().toUpperCase(); if (!c) return null;
-  let h = 0; for (const ch of c) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-  return COURSE_TONES[h % COURSE_TONES.length];
+// Course colours. A course keeps the colour its code hashes to; if two courses in one term land on
+// the same colour, the later code takes the next free one. Nine colours (--hq-c1 to --hq-c9), so up
+// to nine courses in a term are all different. Nothing is stored in the notes.
+const COURSE_COLOURS = 9;
+const TONES = { rec: null, path: new Map(), code: new Map() };
+const codeKey = (c) => String(c || '').trim().toUpperCase();
+function codeHash(c) { let h = 0; for (const ch of c) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return (h + 6) % COURSE_COLOURS; }
+function refreshTones(plugin) {
+  const R = plugin.records; if (!R || TONES.rec === R) return;
+  TONES.rec = R; TONES.path = new Map(); TONES.code = new Map();
+  const terms = new Map();
+  for (const c of R.courses) { const k = courseTerm(c) || ''; if (!terms.has(k)) terms.set(k, []); terms.get(k).push(c); }
+  const active = (activeTermRec(plugin) || {}).path || '';
+  for (const [term, list] of terms) {
+    const used = new Set();
+    for (const c of list.sort((a, b) => codeKey(a.fm.course_code).localeCompare(codeKey(b.fm.course_code)) || a.path.localeCompare(b.path))) {
+      let n = codeHash(codeKey(c.fm.course_code || baseName(c.path)));
+      if (used.size < COURSE_COLOURS) while (used.has(n)) n = (n + 1) % COURSE_COLOURS;
+      used.add(n);
+      const tone = `var(--hq-c${n + 1})`, k = codeKey(c.fm.course_code || baseName(c.path));
+      TONES.path.set(c.path, tone);
+      if (!TONES.code.has(k) || term === active) TONES.code.set(k, tone); // the same code in an older term follows this term
+    }
+  }
+}
+// The colour for a course code, or for one exact course when its note path is known
+function courseTone(code, path) {
+  if (path && TONES.path.has(path)) return TONES.path.get(path);
+  const k = codeKey(code); if (!k) return null;
+  return TONES.code.get(k) || `var(--hq-c${codeHash(k) + 1})`;
+}
+// Give any element a course's colour: its CSS can then use var(--hq-course), which is safe for text
+function tint(el, code, path) {
+  const tone = courseTone(code, path);
+  if (tone) { el.addClass('hq-c'); el.style.setProperty('--hq-ident', tone); }
+  return el;
 }
 function taskCourseCode(plugin, path) {
   const t = plugin.records && plugin.records.tasks.find((x) => x.path === path); if (!t) return null;
@@ -132,6 +162,11 @@ function weekdayDate(d, today) {
   if (n === 0) return 'Today'; if (n === 1) return 'Tomorrow'; if (n === -1) return 'Yesterday';
   return fmtDate(d, { weekday: 'short', month: 'short', day: 'numeric' });
 }
+// Class times the way this region writes them: "1:00 PM" or "13:00". clockShort leaves out AM and PM.
+function use12h() { try { return new Intl.DateTimeFormat(CFG.locale || undefined, { hour: 'numeric' }).resolvedOptions().hour12 === true; } catch (e) { return false; } }
+const clock = (m) => HQCore.clockText(m, use12h());
+const clockShort = (m) => clock(m).replace(/ [AP]M$/, '');
+const roomText = (r) => (!r ? '' : /^[a-z]*\d+[a-z]?$/i.test(r) ? `Room ${r}` : r);
 const hasScore = (t) => t.fm.raw_score !== null && t.fm.raw_score !== undefined && t.fm.raw_score !== '';
 const isGradedWork = (t) => !!(t.fm.component && t.fm.component.length);
 // Finished, counts toward a grade, but no score recorded yet: not complete, not overdue either
@@ -172,12 +207,8 @@ function lede(parent, parts, cls) {
   parts.filter(Boolean).forEach((x, i) => { if (i) p.createSpan({ cls: 'hq-sep', text: ' · ' }); if (Array.isArray(x)) p.createSpan({ cls: x[1], text: x[0] }); else p.appendText(x); });
   return p;
 }
-function courseDot(parent, code) {
-  const tone = courseTone(code);
-  const s = parent.createSpan({ cls: 'hq-code', text: code || '' });
-  if (tone) s.style.setProperty('--hq-ident', tone);
-  return s;
-}
+// The course tag, used everywhere a course is named
+function courseDot(parent, code, path) { return tint(parent.createSpan({ cls: 'hq-code', text: code || '' }), code, path); }
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + 's'}`;
 

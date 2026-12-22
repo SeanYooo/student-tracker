@@ -1,6 +1,6 @@
 // =====================================================================
-// Home: one live sentence, honest figures,
-// the week, then what has no date. Semester-aware through the term clock.
+// Home: the next deadline, the whole term on one line, what is due,
+// and beside it today's classes, money and grades.
 // =====================================================================
 // Everything dated in the next 7 days (and anything overdue), shared by the status heading and the list
 function homeWeek(plugin, res, today) {
@@ -16,22 +16,23 @@ function homeWeek(plugin, res, today) {
   for (const e of externalEvents(plugin, today, end)) items.push({ d: e.date, ev: e });
   return items.sort((a, b) => a.d - b.d);
 }
-// The heading: what the week asks of you, in one line
-function homeStatus(plugin, res) {
-  const today = HQCore.parseDate(todayStr());
-  const items = homeWeek(plugin, res, today);
-  const rel = (d) => { const n = Math.round((d - today) / DAY_MS); return n === 0 ? 'today' : n === 1 ? 'tomorrow' : 'this week'; };
-  const work = items.filter((i) => i.task), late = work.filter((i) => i.d < today), due = work.filter((i) => i.d >= today);
-  const parts = [];
-  if (late.length) parts.push(`${plural(late.length, 'class task')} overdue`);
-  if (due.length) { const w = due.every((i) => rel(i.d) === rel(due[0].d)) ? rel(due[0].d) : 'this week'; parts.push(`${plural(due.length, 'class deadline')} ${w}`); }
-  else if (!late.length) parts.push('Nothing due in class this week');
-  const bills = items.filter((i) => i.bill && !billState(plugin, res, i.bill, today).paid);
-  if (bills.length) { const w = bills.every((i) => rel(i.d) === rel(bills[0].d)) ? rel(bills[0].d) : 'this week'; parts.push(`${plural(bills.length, 'bill')} ${w}`); }
-  const todos = items.filter((i) => i.todo);
-  if (todos.length) parts.push(plural(todos.length, 'to-do'));
-  const s = parts.join(', ');
-  return s.charAt(0).toUpperCase() + s.slice(1);
+// The heading: the next class deadline, by name. The line under it says what follows, and the date.
+function homeHeadline(plugin, res) {
+  const R = plugin.records, today = HQCore.parseDate(todayStr());
+  const date = `Today is ${fmtDate(today, { weekday: 'long', month: 'long', day: 'numeric' })}.`;
+  if (!R.terms.length && !R.courses.length && !R.accounts.length) return { title: 'Welcome to Student Tracker', sub: '' };
+  const open = R.tasks.filter((t) => !t.fm.done && t.fm.date && taskInActiveTerm(plugin, t)).map((t) => ({ t, d: taskDate(t) })).filter((o) => o.d).sort((a, b) => a.d - b.d);
+  const late = open.filter((o) => o.d < today), next = open.filter((o) => o.d >= today);
+  const days = (d) => Math.round((d - today) / DAY_MS);
+  const when = (d) => { const n = days(d); return n === 0 ? 'today' : n === 1 ? 'tomorrow' : n < 7 ? `on ${fmtDate(d, { weekday: 'long' })}` : `on ${fmtDate(d, { month: 'long', day: 'numeric' })}`; };
+  const due = (o) => `${titleOf(o.t)} is ${taskKind(plugin, o.t) === 'exam' ? '' : 'due '}${when(o.d)}`;
+  if (late.length) return { title: late.length === 1 ? `${titleOf(late[0].t)} is overdue` : `${plural(late.length, 'class task')} are overdue`, sub: `${next.length ? due(next[0]) + '. ' : ''}${date}` };
+  if (!next.length) return { title: 'No class deadlines ahead', sub: date };
+  if (days(next[0].d) > 7) return { title: 'No class deadlines this week', sub: `${due(next[0])}. ${date}` };
+  const more = next.slice(1).filter((o) => days(o.d) <= 7), last = more.length && more[more.length - 1].d;
+  const count = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'][more.length] || more.length;
+  const by = more.length && (days(last) === 0 ? 'today' : days(last) === 1 ? 'by tomorrow' : days(last) === 7 ? `by next ${fmtDate(last, { weekday: 'long' })}` : `by ${fmtDate(last, { weekday: 'long' })}`);
+  return { title: due(next[0]), sub: more.length ? `${count} more ${by}. ${date}` : date };
 }
 // Where the term stands: the term, how far through it, and how long is left
 function termClock(plugin, today) {
@@ -48,142 +49,188 @@ function avgSource(plugin, t) {
   const off = cs.filter((c) => !blank(c.fm.official_grade)).length;
   return off === 0 ? 'Calculated' : off === cs.length ? 'Official' : 'Partly official';
 }
-// Open Review items that undercut a figure, by figure
-function figureFlags(plugin, res) {
-  const out = { avg: [], free: [], budget: [] };
-  for (const it of reviewState(plugin, res).shown) if (it.affects && out[it.affects]) out[it.affects].push(it);
-  return out;
+// How much of the course grade one task carries, as a number of percent, or null when it is not known
+function gradeShare(res, t) { const w = parseFloat((res.fields.get(t.path) || {}).weighting); return isFinite(w) && w > 0 ? w : null; }
+const shareText = (w) => `${Math.round(w * 10) / 10}%`;
+
+// The term on one line: every graded item where it falls, taller when it is worth more, and today.
+function termRuler(plugin, res, parent, today) {
+  const c = termClock(plugin, today); if (!c) return;
+  if (!c.start || !c.end || !(c.end > c.start)) {
+    const q = parent.createDiv({ cls: 'hq-quiet hq-ruler-none' });
+    const b = q.createEl('button', { cls: 'hq-link-btn', text: 'Add the term’s start and end dates' });
+    b.addEventListener('click', () => new TermModal(plugin, activeTermRec(plugin).rec).open());
+    q.appendText(' to see your whole term here.'); return;
+  }
+  const span = (c.end - c.start) / DAY_MS + 1, at = (d) => (Math.round((d - c.start) / DAY_MS) + 0.5) / span * 100;
+  const items = plugin.records.tasks.filter((t) => t.fm.date && isGradedWork(t) && taskInActiveTerm(plugin, t)).map((t) => ({ t, d: taskDate(t), w: gradeShare(res, t) }))
+    .filter((o) => o.d && o.d >= c.start && o.d <= c.end).sort((a, b) => a.d - b.d);
+  const ahead = items.filter((o) => o.d >= today && !o.t.fm.done);
+  const max = Math.max(40, ...items.map((o) => o.w || 0)), weeks = Math.ceil(span / 7);
+  const el = parent.createDiv({ cls: 'hq-ruler' });
+  const plot = el.createDiv({ cls: 'hq-ruler-plot', attr: { role: 'img', 'aria-label': `Your term: ${plural(items.length, 'graded item')} over ${plural(weeks, 'week')}, ${ahead.length} still ahead${ahead.length ? `. Next: ${ahead.slice(0, 3).map((o) => `${titleOf(o.t)}, ${fmtDate(o.d, { month: 'short', day: 'numeric' })}`).join('; ')}` : ''}` } });
+  const onDay = new Map();
+  for (const o of items) {
+    o.x = at(o.d); o.h = o.w === null ? 5 : Math.max(6, o.w / max * 68);
+    const n = onDay.get(+o.d) || 0; onDay.set(+o.d, n + 1);
+    const b = plot.createSpan({ cls: 'hq-ruler-bar' + (o.d < today || o.t.fm.done ? ' is-past' : ''), attr: { title: `${taskLabel(o.t)}, ${fmtDate(o.d, { month: 'short', day: 'numeric' })}${o.w === null ? '' : `, ${shareText(o.w)} of the grade`}` } });
+    tint(b, courseCode(o.t), first(o.t.fm.course));
+    b.style.left = `calc(${o.x.toFixed(2)}% + ${n * 11}px)`; b.style.height = `${o.h.toFixed(1)}%`;
+  }
+  const now = today >= c.start && today <= c.end ? at(today) : null;
+  // Names for the biggest work ahead, where there is room for them
+  const placed = [];
+  for (const o of ahead.filter((x) => x.w !== null && x.w >= 15).sort((a, b) => b.w - a.w)) {
+    const name = titleOf(o.t), half = Math.min(name.length, 18) * 0.36 + 1;
+    if (placed.length >= 4 || placed.some((q) => Math.abs(q.x - o.x) < q.half + half) || o.x + half > 101 || (now !== null && o.x - half < now + 0.5)) continue;
+    placed.push({ x: o.x, half });
+    const l = plot.createSpan({ cls: 'hq-ruler-label' + (placed.length > 1 ? ' is-extra' : ''), text: name.length > 18 ? name.slice(0, 17) + '…' : name });
+    l.style.left = `${o.x.toFixed(2)}%`; l.style.bottom = `calc(${o.h.toFixed(1)}% + 4px)`;
+  }
+  if (now !== null) { const n = plot.createDiv({ cls: 'hq-ruler-now' + (now < 14 ? ' is-early' : '') }); n.style.left = `${now.toFixed(2)}%`; n.createEl('b', { text: `Week ${c.week}` }); }
+  const wk = el.createDiv({ cls: 'hq-ruler-weeks', attr: { 'aria-hidden': 'true' } });
+  const step = Math.ceil(weeks / 20);
+  for (let w = 1; w <= weeks; w += step) { const mid = ((w - 0.5) * 7) / span * 100; if (mid > 100) break; wk.createSpan({ cls: Math.floor((w - 1) / step) % 2 ? 'is-odd' : '', text: String(w) }).style.left = `${mid.toFixed(2)}%`; }
+  const left = c.left > 1 ? `${c.left} days left.` : c.left === 1 ? 'The last day of term is tomorrow.' : c.left === 0 ? 'Last day of term.' : 'The term has ended.';
+  const wait = Math.round((c.start - today) / DAY_MS);
+  el.createDiv({ cls: 'hq-cap', text: `${items.length ? 'Taller is worth more of the grade. ' : 'Dated class work will appear here. '}${wait > 0 ? `Classes start in ${plural(wait, 'day')}.` : left}` });
 }
-function flagFigure(plugin, w, items) {
-  if (!items.length) return;
-  const shorts = items.map((x) => x.short || x.title);
-  const a = w.createEl('a', { cls: 'hq-f-flag' + (items.some((x) => x.sev === 'error') ? ' is-error' : ''), href: '#', attr: { title: 'This figure may be off until these are fixed. Opens Review.' } });
-  a.createSpan({ cls: 'hq-f-flag-dot', attr: { 'aria-hidden': 'true' } });
-  a.appendText(shorts.slice(0, 2).join(' · ') + (shorts.length > 2 ? ` · +${shorts.length - 2} more` : ''));
-  openLink(plugin, a, 'Review.md');
+
+// Classes on today, kept current every minute while the page is open
+function todayClasses(plugin, side) {
+  const R = plugin.records, mine = R.courses.filter((c) => inActiveTerm(plugin, c) && c.fm.status !== 'Withdrawn');
+  if (!mine.length) return;
+  const sec = side.createEl('section', { cls: 'hq-group' });
+  if (!mine.some((c) => HQCore.parseMeetings(c.fm.class_times).meetings.length)) {
+    const b = sec.createEl('button', { cls: 'hq-link-btn', text: 'Add class times' });
+    b.addEventListener('click', () => plugin.open('Academics/Courses.md')); return;
+  }
+  const draw = () => {
+    sec.empty();
+    head(sec, 'Today’s classes', { link: ['Week', 'Academics/Courses.md'], plugin });
+    const now = new Date(), m = now.getHours() * 60 + now.getMinutes(), list = HQCore.classesOn(mine, now, R.terms);
+    const next = list.find((c) => c.start > m);
+    for (const c of list) {
+      const over = c.end <= m, on = c.start <= m && !over;
+      const r = sec.createDiv({ cls: 'hq-class' + (over ? ' is-past' : '') });
+      r.createSpan({ cls: 'hq-class-at', text: clockShort(c.start) });
+      const d = r.createDiv(), a = d.createEl('a', { href: '#' }); courseDot(a, c.code, c.path);
+      a.addEventListener('click', (e) => { e.preventDefault(); openCourse(plugin, c.path); });
+      const wait = c.start - m;
+      if (on || c === next) d.createSpan({ cls: 'hq-class-next', text: on ? 'now' : wait < 60 ? `in ${plural(wait, 'minute')}` : wait < 120 ? 'in about an hour' : `in ${Math.round(wait / 60)} hours` });
+      d.createDiv({ cls: 'hq-quiet', text: [roomText(c.room), over ? 'ended' : `until ${clockShort(c.end)}`].filter(Boolean).join(', ') });
+    }
+    if (!list.length) {
+      const n = HQCore.nextClass(mine, now, R.terms);
+      sec.createDiv({ cls: 'hq-quiet', text: `No classes today.${n ? ` Next is ${n.code}, ${fmtDate(n.date, { weekday: 'long' })} at ${clock(n.start)}.` : ''}` });
+    }
+  };
+  draw();
+  plugin.onMinute = () => { if (sec.isConnected && !sec.contains(activeDocument.activeElement)) draw(); };
+}
+
+// The term average and each course's grade
+function termStanding(plugin, res, side) {
+  const t = activeTerm(plugin, res); if (!t) return;
+  const cs = coursesIn(plugin, t.path).filter((c) => c.fm.status !== 'Withdrawn'); if (!cs.length) return;
+  const sec = side.createEl('section', { cls: 'hq-group' });
+  const honors = honorsOn() && t.average !== null ? t.honors || null : null;
+  const h = head(sec, t.average === null ? `Term ${avgName()}` : `Term ${avgName()} ${fmtAvg(t.average)}`);
+  h.createSpan({ cls: 'hq-h-note hq-h-end', text: t.average === null ? 'no grades yet' : [honors, avgSource(plugin, t).toLowerCase()].filter(Boolean).join(', ') });
+  for (const c of cs) {
+    const f = res.fields.get(c.path) || {}, r = sec.createEl('a', { cls: 'hq-std', href: '#' });
+    courseDot(r, c.fm.course_code || baseName(c.path), c.path);
+    r.createEl('b', { cls: isFail(f.final_grade) ? 'hq-bad' : '', text: fmtGrade(f.final_grade) || '–' });
+    r.addEventListener('click', (e) => { e.preventDefault(); openCourse(plugin, c.path); });
+  }
 }
 
 RENDER.home = function (el, plugin, res) {
-  const d = res.dashboard, t = activeTerm(plugin, res), R = plugin.records;
-  const today = HQCore.parseDate(todayStr());
-  el.addClass('hq-home2');
+  const R = plugin.records, today = HQCore.parseDate(todayStr());
   // A new, empty vault: one way forward instead of a page of zeros
   if (!R.terms.length && !R.courses.length && !R.accounts.length) {
-    emptyState(el, 'Nothing here yet. Setup picks your grading system and currency, then creates your first term, course and account.', ['Open setup', () => new SetupModal(plugin).open()]);
+    emptyState(el, 'Setup picks your grading system and currency, then creates your first term, course and account.', ['Open setup', () => new SetupModal(plugin).open()]);
     const alt = el.createDiv({ cls: 'hq-setup-alt' }); alt.appendText('Or look around first: ');
     const b = alt.createEl('button', { cls: 'hq-link-btn', text: 'load sample data' }); b.addEventListener('click', () => loadSample(plugin));
-    return;
+    pageEnd(plugin, el); return;
   }
-  const clock = termClock(plugin, today);
-  const crunch = clock && clock.left !== undefined && clock.left >= 0 && clock.left <= 14;
-  if (crunch) el.addClass('is-crunch');
+  termRuler(plugin, res, el, today);
+  urgentLines(plugin, el, res, null);
+  const cols = el.createDiv({ cls: 'hq-cols' });
+  const main = cols.createDiv({ cls: 'hq-col-main' }), side = cols.createDiv({ cls: 'hq-col-side' });
+  dueNext(plugin, res, main, today);
+  reviewPointer(plugin, main, res);
+  todayClasses(plugin, side);
+  if (R.accounts.length) { const m = side.createEl('section', { cls: 'hq-group' }); head(m, 'Money', { link: ['Details', 'Finance/Finance Overview.md'], plugin }); moneyToday(plugin, res, m); }
+  termStanding(plugin, res, side);
+  pageEnd(plugin, el);
+};
+// Phone: the pages the five tabs leave out
+function pageEnd(plugin, el) {
+  const n = el.createEl('nav', { cls: 'hq-end', attr: { 'aria-label': 'More' } });
+  for (const [t, p] of [['Guide', 'Guide.md'], ['Inbox', 'Inbox.md']]) openLink(plugin, n.createEl('a', { cls: 'hq-plain-link', text: t, href: '#' }), p);
+}
 
-  // Date and term, under the status heading
-  const c = el.createDiv({ cls: 'hq-clock' });
-  c.createSpan({ text: fmtDate(today, { weekday: 'long', month: 'long', day: 'numeric' }) });
-  if (CFG.schoolName) { c.createSpan({ cls: 'hq-sep', text: ' · ' }); c.createSpan({ text: CFG.schoolName }); }
-  if (clock) {
-    c.createSpan({ cls: 'hq-sep', text: ' · ' });
-    const tl = c.createEl('a', { cls: 'hq-clock-term', text: clock.code, href: '#' }); openLink(plugin, tl, clock.path);
-    if (clock.week) c.appendText(`, week ${clock.week}`);
-    if (clock.left !== undefined) {
-      c.createSpan({ cls: 'hq-sep', text: ' · ' });
-      c.createSpan({ cls: crunch ? 'hq-clock-left is-crunch' : 'hq-clock-left', text: clock.left > 1 ? `${clock.left} days left in the term` : clock.left === 1 ? 'Last day of term tomorrow' : clock.left === 0 ? 'Last day of term' : 'Term has ended' });
-    } else {
-      c.createSpan({ cls: 'hq-sep', text: ' · ' });
-      const a = c.createEl('a', { cls: 'hq-clock-set', text: 'Set the term’s end date', href: '#', attr: { title: 'Add start and end dates to the term so Home can count down to finals' } });
-      openLink(plugin, a, clock.path);
-    }
-  }
-
-  // Standing: three figures, each a link to its page; open problems that undercut one sit under it
-  const flags = figureFlags(plugin, res);
-  const s = el.createDiv({ cls: 'hq-figs' });
-  const slot = () => s.createDiv({ cls: 'hq-fw' });
-  if (t) {
-    const w = slot();
-    if (t.average === null) figure(w, `Term ${avgName()}`, '–', { sub: 'No graded courses yet', plugin, path: 'Academics/Academics.md' });
-    else figure(w, `Term ${avgName()}`, fmtAvg(t.average), { sub: [avgSource(plugin, t), honorsOn() ? t.honors || null : null, honorsOn() && t.next_name ? `${t.gap} to ${t.next_name}` : null].filter(Boolean).join(' · '), plugin, path: 'Academics/Academics.md' });
-    flagFigure(plugin, w, flags.avg);
-  }
-  { const w = slot();
-    figure(w, 'Free to spend', money(d.free_to_spend), { tone: d.free_to_spend < 0 ? 'bad' : null, sub: `${money(d.total_position - d.receivables)} in accounts`, plugin, path: 'Finance/Finance Overview.md' });
-    flagFigure(plugin, w, flags.free); }
-  if (d.budget_limit > 0) { const w = slot();
-    figure(w, 'Budget left', d.budget_remaining < 0 ? `${money(-d.budget_remaining)} over` : money(d.budget_remaining), { tone: d.budget_remaining < 0 ? 'bad' : null, sub: `of ${money(d.budget_limit)} this month`, plugin, path: 'Finance/Budget.md' });
-    flagFigure(plugin, w, flags.budget); }
-  const defs = el.createEl('details', { cls: 'hq-defs' });
-  defs.createEl('summary', { text: 'How these are counted' });
-  const dl = defs.createEl('dl');
-  const def = (k, v) => { dl.createEl('dt', { text: k }); dl.createEl('dd', { text: v }); };
-  if (t) def(`Term ${avgName()}`, `Grade points × units, divided by graded units, for ${t.term || 'this term'}. Each course uses its official grade if you have entered one, otherwise the grade calculated from the scores so far.`);
-  def('Free to spend', 'Money in your accounts minus what is set aside in savings goals. Money owed to you is not included.');
-  if (d.budget_limit > 0) def('Budget left', 'Your monthly category limits added together, minus what you have spent this month. Transfers between your own accounts are not spending.');
-
-  // Urgent money problems not already shown under a figure get one line
-  urgentLines(plugin, el, res, null, (x) => !x.affects);
-
-  // The week, overdue first, one line per item
-  const wk = el.createEl('section', { cls: 'hq-col-main hq-solo hq-week' });
-  head(wk, crunch ? 'This week · end of term' : 'This week', { link: ['Calendar', 'Academics/Calendar.md'], plugin });
+// The next seven days with a date gutter, overdue first. A quiet week shows the next few deadlines instead.
+function dueNext(plugin, res, main, today) {
+  const R = plugin.records, wk = main.createEl('section', { cls: 'hq-group' });
+  head(wk, 'Due next', { link: ['Calendar', 'Academics/Calendar.md'], plugin });
   const items = homeWeek(plugin, res, today);
-  if (!items.some((i) => i.task)) {
-    const open = R.tasks.filter((x) => !x.fm.done && taskInActiveTerm(plugin, x)).length;
-    const q = wk.createDiv({ cls: 'hq-quiet hq-week-note' });
-    q.appendText('No class deadlines in the next 7 days');
-    if (!open && clock) q.appendText(`, and no open work is recorded for ${clock.code}`);
-    q.appendText('.');
-  }
+  if (!items.some((i) => i.task)) for (const x of R.tasks.filter((t) => !t.fm.done && t.fm.date && taskInActiveTerm(plugin, t)).sort((a, b) => String(a.fm.date).localeCompare(String(b.fm.date))).slice(0, 3)) items.push({ d: taskDate(x), task: x });
+  items.sort((a, b) => a.d - b.d);
+  const undated = (plugin.personal || []).filter((p) => !p.done && !p.date);
+  if (!items.length && !undated.length) { wk.createDiv({ cls: 'hq-quiet', text: R.tasks.length ? 'Nothing is due. Finished work stays on Tasks.' : 'Nothing is due yet. Add a task to see it here.' }); return; }
   let key = null, list = null;
-  const group = (k, name, cls) => {
+  const group = (k, small, big, cls, title) => {
     if (k === key) return; key = k;
-    const g = wk.createDiv({ cls: 'hq-day2' + (cls ? ' ' + cls : '') });
-    g.createDiv({ cls: 'hq-day2-name', text: name });
-    list = g.createDiv({ cls: 'hq-day2-items' });
+    const g = wk.createDiv({ cls: 'hq-day' + (cls ? ' ' + cls : '') }), d = g.createDiv({ cls: 'hq-day-date', attr: { title: title || null } });
+    d.createSpan({ text: small }); d.createEl('b', { text: big });
+    list = g.createDiv({ cls: 'hq-day-items' });
   };
-  for (const it of items) {
-    const late = it.d < today;
-    group(late ? 'late' : String(it.d.getTime()), late ? 'Overdue' : weekdayDate(it.d, today), late ? 'is-late' : it.d.getTime() === today.getTime() ? 'is-today' : '');
-    if (it.task) workRow(plugin, list, it.task, today, { hideComponent: false });
+  const MAXIMUM = 14;
+  for (const it of items.slice(0, MAXIMUM)) {
+    const n = Math.round((it.d - today) / DAY_MS);
+    group(String(+it.d), n === 0 ? 'Today' : n < 0 || n > 7 ? fmtDate(it.d, { month: 'short' }) : fmtDate(it.d, { weekday: 'short' }), String(it.d.getDate()), n < 0 ? 'is-late' : '', fmtDate(it.d, { weekday: 'long', month: 'long', day: 'numeric' }));
+    if (it.task) dueRow(plugin, res, list, it.task, n);
     else if (it.bill) billRow(plugin, res, list, it.bill, today);
     else if (it.todo) todoRow(plugin, list, it.todo);
-    else {
-      const r = list.createDiv({ cls: 'hq-wr is-event' }); r.createSpan({ cls: 'hq-wr-mark', text: '' }); r.createSpan({ cls: 'hq-wr-when', text: it.ev.time || '' });
-      const m = r.createDiv({ cls: 'hq-wr-main' }); m.createSpan({ cls: 'hq-wr-title', text: it.ev.title }); m.createSpan({ cls: 'hq-wr-kind', text: it.ev.cal });
-    }
+    else { const r = dueLine(list, 'is-event'); r.main.createSpan({ cls: 'hq-wr-title', text: it.ev.title }); r.right.setText([it.ev.time, it.ev.cal].filter(Boolean).join(', ')); }
   }
-  // Inbox to-dos with no date: shown after the week, hidden when there are none
-  const undated = (plugin.personal || []).filter((p) => !p.done && !p.date);
+  if (items.length > MAXIMUM) noteLink(plugin, wk.createDiv({ cls: 'hq-quiet hq-cap' }), `${items.length - MAXIMUM} more on Tasks`, 'Academics/Tasks.md');
   if (undated.length) {
-    group('nodate', 'No date', 'is-nodate');
-    for (const p of undated.slice(0, 8)) todoRow(plugin, list, p);
-    if (undated.length > 8) { const m = list.createDiv({ cls: 'hq-quiet' }); noteLink(plugin, m, `${undated.length - 8} more in Inbox`, 'Inbox.md'); }
+    group('nodate', 'Any', 'day', 'is-nodate');
+    for (const p of undated.slice(0, 5)) todoRow(plugin, list, p);
+    if (undated.length > 5) noteLink(plugin, list.createDiv({ cls: 'hq-quiet' }), `${undated.length - 5} more in Inbox`, 'Inbox.md');
   }
-
-  // Phone: logging money stays one thumb-tap away
-  const lb = el.createDiv({ cls: 'hq-logbar' });
-  const tb = lb.createEl('button', { cls: 'hq-logbar-task', text: 'Add task' }); tb.addEventListener('click', () => ACTIONS.task[2](plugin));
-  const b = lb.createEl('button', { cls: 'hq-logbar-btn mod-cta', attr: { 'aria-label': 'Add expense' } });
-  const ic = b.createSpan({ cls: 'hq-logbar-icon' }); setIcon(ic, 'plus'); b.createSpan({ text: 'Add expense' });
-  b.addEventListener('click', () => ACTIONS.expense[2](plugin));
-};
+}
+// One line of the list: a mark (check or space), what it is, and a short note at the right
+function dueLine(list, cls) {
+  const row = list.createDiv({ cls: 'hq-due' + (cls ? ' ' + cls : '') });
+  const mark = row.createSpan({ cls: 'hq-due-mark' }), main = row.createDiv({ cls: 'hq-due-main' }), right = row.createDiv({ cls: 'hq-due-right' });
+  return { row, mark, main, right };
+}
+function dueRow(plugin, res, list, t, n) {
+  const { row, mark, main, right } = dueLine(list), name = t.fm.title || 'task';
+  const ck = mark.createEl('button', { cls: 'hq-check', attr: { role: 'checkbox', 'aria-checked': 'false', 'aria-label': `Mark done: ${name}` } });
+  ck.addEventListener('click', async () => { ck.disabled = true; row.addClass('is-saving'); await toggleDone(plugin, t); });
+  if (courseCode(t)) courseDot(main, courseCode(t), first(t.fm.course));
+  const a = main.createEl('a', { cls: 'hq-wr-title', text: titleOf(t), href: '#', attr: { title: 'Edit (⌘-click opens the note)' } });
+  editLink(plugin, a, t.path, () => new AssessmentModal(plugin, { rec: t }).open());
+  const w = gradeShare(res, t);
+  if (isHigh(t)) right.createSpan({ cls: 'hq-wr-prio', text: 'High' });
+  if (n < 0) right.createSpan({ cls: 'hq-bad', text: `${plural(-n, 'day')} late` });
+  else right.createSpan({ text: w !== null ? `${shareText(w)} of grade` : isGradedWork(t) ? '' : 'not graded' });
+  moreButton(right, `More for ${name}`, (m) => taskMenu(plugin, t, m));
+  rowMenu(row, (m) => taskMenu(plugin, t, m));
+}
 function billRow(plugin, res, list, b, today) {
-  const r = list.createDiv({ cls: 'hq-wr is-bill' });
-  r.createSpan({ cls: 'hq-wr-mark', attr: { 'aria-hidden': 'true' } });
-  r.createSpan({ cls: 'hq-wr-when', text: '' });
-  const m = r.createDiv({ cls: 'hq-wr-main' });
-  const a = m.createEl('a', { cls: 'hq-wr-title', text: billName(b), href: '#', attr: { title: 'Edit bill (⌘-click opens the note)' } }); editLink(plugin, a, b.path, () => new BillModal(plugin, b).open());
-  m.createSpan({ cls: 'hq-wr-kind', text: 'Bill' });
-  const st = billState(plugin, res, b, today), tr = r.createDiv({ cls: 'hq-wr-trail' });
-  if (st.paid) { r.addClass('is-paid'); tr.createSpan({ cls: 'hq-wr-comp', text: st.text }); }
-  else { const pb = tr.createEl('button', { cls: 'hq-textbtn hq-pay' + (st.cls ? ' ' + st.cls : ''), text: 'Pay', attr: { title: `Log a ${money(b.fm.amount)} expense for ${billName(b)}` } }); pb.addEventListener('click', (e) => { e.stopPropagation(); payBill(plugin, b); }); }
-  tr.createSpan({ cls: 'hq-num hq-wr-amt', text: money(b.fm.amount) });
-  moreButton(tr, `More for ${billName(b)}`, (mm) => billMenu(plugin, res, b, mm));
-  rowMenu(r, (mm) => billMenu(plugin, res, b, mm));
+  const { row, main, right } = dueLine(list, 'is-bill'), st = billState(plugin, res, b, today);
+  const a = main.createEl('a', { cls: 'hq-wr-title', text: billName(b), href: '#', attr: { title: 'Edit bill (⌘-click opens the note)' } }); editLink(plugin, a, b.path, () => new BillModal(plugin, b).open());
+  right.createSpan({ text: `${money(b.fm.amount)} ${st.paid ? 'bill, paid' : 'bill'}` });
+  if (!st.paid) { const pb = right.createEl('button', { cls: 'hq-textbtn', text: 'Pay', attr: { title: `Log a ${money(b.fm.amount)} expense for ${billName(b)}` } }); pb.addEventListener('click', (e) => { e.stopPropagation(); payBill(plugin, b); }); }
+  rowMenu(row, (mm) => billMenu(plugin, res, b, mm));
 }
 function todoRow(plugin, list, p) {
-  const r = list.createDiv({ cls: 'hq-wr is-todo' });
-  r.createSpan({ cls: 'hq-wr-mark', attr: { 'aria-hidden': 'true' } });
-  r.createSpan({ cls: 'hq-wr-when', text: '' });
-  const m = r.createDiv({ cls: 'hq-wr-main' }); noteLink(plugin, m, p.text, 'Inbox.md').addClass('hq-wr-title'); m.createSpan({ cls: 'hq-wr-kind', text: 'To-do' });
+  const { main, right } = dueLine(list, 'is-todo');
+  noteLink(plugin, main, p.text, 'Inbox.md').addClass('hq-wr-title'); right.setText('to-do');
 }

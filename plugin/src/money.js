@@ -37,6 +37,20 @@ async function setReportMonth(plugin, ym) {
 // =====================================================================
 // Finance overview: what you can spend leads; what is owed to you is apart
 // =====================================================================
+// ---------- the Money block on Home ----------
+// Draws inside a section that already has its "Money" heading and Details link. Simple version: what is
+// free to spend. TO COMPLETE (money pages): when an allowance date is set, lead with HQCore.dailyMoney
+// ("55.77" + "a day until Jan 17", then the sum in a caption); add HQCore.repeatExpenses as buttons in a
+// .hq-again row (each .hq-textbtn with the amount in <b>), and HQCore.lastLogged in the caption below.
+// The classes hq-big, hq-big-unit, hq-cap and hq-again are already styled.
+function moneyToday(plugin, res, parent) {
+  const d = res.dashboard;
+  const p = parent.createDiv({ cls: 'hq-big' + (d.free_to_spend < 0 ? ' hq-bad' : ''), text: money(d.free_to_spend) });
+  p.createSpan({ cls: 'hq-big-unit', text: ' free to spend' });
+  if (d.budget_limit > 0) parent.createDiv({ cls: 'hq-cap' + (d.budget_remaining < 0 ? ' hq-bad' : ''), text: d.budget_remaining < 0 ? `${money(-d.budget_remaining)} over this month’s budget of ${money(d.budget_limit)}` : `${money(d.budget_remaining)} left of this month’s ${money(d.budget_limit)} budget` });
+  else parent.createDiv({ cls: 'hq-cap', text: 'What is in your accounts, minus what is set aside in goals.' });
+}
+
 RENDER.wallet = function (el, plugin, res) {
   const d = res.dashboard, F0 = res.fields;
   const liquid = d.total_position - d.receivables;

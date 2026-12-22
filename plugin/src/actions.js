@@ -63,7 +63,7 @@ class DateModal extends Modal {
     // The first day of next week, by the week start chosen in Settings
     const nextWeek = (() => { const d = today.getDay(); return plus(((7 + (CFG.weekStart || 0) - d) % 7) || 7); })();
     const seen = new Set();
-    for (const [l, v] of [['Today', todayStr()], ['Tomorrow', plus(1)], [`Next ${fmtDate(HQCore.parseDate(nextWeek), { weekday: 'long' })}`, nextWeek], ['In a week', plus(7)]]) {
+    for (const [l, v] of o.past ? [['Today', todayStr()], ['Yesterday', plus(-1)], ['2 days ago', plus(-2)], ['A week ago', plus(-7)]] : [['Today', todayStr()], ['Tomorrow', plus(1)], [`Next ${fmtDate(HQCore.parseDate(nextWeek), { weekday: 'long' })}`, nextWeek], ['In a week', plus(7)]]) {
       if (seen.has(v)) continue; seen.add(v);
       const b = quick.createEl('button', { cls: 'hq-textbtn hq-date-chip' }); b.createSpan({ text: l });
       b.createSpan({ cls: 'hq-date-sub', text: fmtDate(HQCore.parseDate(v), { weekday: 'short', month: 'short', day: 'numeric' }) });

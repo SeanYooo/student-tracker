@@ -110,7 +110,7 @@ class TermModal extends Modal {
     if (this.rec) {
       const t = termInfo(this.plugin, this.rec);
       c.createDiv({ cls: 'hq-form-hint', text: [t.period, t.year].filter(Boolean).join(' · ') });
-      new Setting(c).setName('Status').setDesc('Home and Overview follow the active term. Archived terms keep every record and grade.').addDropdown((d) => { TERM_STATUS.forEach((s) => d.addOption(s, s)); d.setValue(v.status).onChange((s) => (v.status = s)); });
+      new Setting(c).setName('Status').setDesc('Home and Courses follow the active term. Archived terms keep every record and grade.').addDropdown((d) => { TERM_STATUS.forEach((s) => d.addOption(s, s)); d.setValue(v.status).onChange((s) => (v.status = s)); });
     } else {
       new Setting(c).setName('School year').setDesc(CFG.yearSpans ? `The year it starts, e.g. ${new Date().getFullYear()} for ${schoolYearText(new Date().getFullYear())}` : 'The year').addText((x) => { x.inputEl.type = 'number'; x.setValue(String(v.start)).onChange((s) => { v.start = s; this.preview(); }); window.setTimeout(() => x.inputEl.focus(), 30); });
       new Setting(c).setName('Period').addDropdown((d) => { CFG.termPeriods.forEach((p, i) => d.addOption(String(i), p)); if (CFG.termPeriods.length > 1) d.addOption('year', 'Every period in that school year'); d.setValue(v.key).onChange((s) => { v.key = s; this.preview(); }); });
@@ -172,13 +172,20 @@ async function setActiveTerm(plugin, path) { await demoteActive(plugin, path); a
 // =====================================================================
 class CourseModal extends Modal {
   constructor(plugin, o = {}) {
-    super(plugin.app); this.plugin = plugin; this.rec = o.rec || null;
-    const f = this.rec ? this.rec.fm : {};
+    super(plugin.app); this.plugin = plugin; this.rec = o.rec || null; this.focus = o.focus || null;
+    const f = this.rec ? this.rec.fm : {}, lines = [].concat(blank(f.class_times) ? [] : f.class_times).map(String);
+    // Class times as rows: one row can cover several days. A line that cannot be read is kept as it is.
+    const times = []; this.oddTimes = lines.filter((x) => HQCore.parseMeetings(x).problems.length);
+    for (const m of HQCore.parseMeetings(lines.filter((x) => !this.oddTimes.includes(x))).meetings) {
+      const start = HQCore.clockText(m.start), end = HQCore.clockText(m.end), row = times.find((r) => r.start === start && r.end === end && r.room === m.room);
+      if (row) row.days.push(m.day); else times.push({ days: [m.day], start, end, room: m.room });
+    }
     this.v = {
       course_code: f.course_code || '', course_title: f.course_title || '', units: blank(f.units) ? '' : String(f.units),
       term: this.rec ? courseTerm(this.rec) : o.term || viewedTermPath(plugin), status: f.status || 'In progress', official_grade: blank(f.official_grade) ? '' : String(f.official_grade),
       section: f.section || '', room: f.room || '', schedule: f.schedule || '', instructor: f.instructor || '', contact: f.contact || '', consultation: f.consultation || '', meeting_space: f.meeting_space || '', syllabus: f.syllabus || '',
       cut: HQCore.parseCutoffs(f.cutoffs),
+      times, absence_limit: blank(f.absence_limit) ? '' : String(f.absence_limit),
       comps: [{ name: '', weight: '' }], copyFrom: '',
     };
   }
@@ -194,9 +201,10 @@ class CourseModal extends Modal {
     new Setting(c).setName('Term').addDropdown((d) => { for (const t of sortedTerms(P).reverse()) d.addOption(t.path, `${t.code} · ${t.period}`); d.setValue(v.term || '').onChange((s) => (v.term = s)); });
     new Setting(c).setName('Status').addDropdown((d) => { COURSE_STATUS.forEach((s) => d.addOption(s, s)); d.setValue(v.status).onChange((s) => (v.status = s)); });
 
-    const det = c.createEl('details', { cls: 'hq-form-sec' }); if (this.rec) det.open = true;
+    this.drawTimes(c, firstDraw);
+    const det = c.createEl('details', { cls: 'hq-form-sec' }); if (this.rec && !this.focus) det.open = true;
     det.createEl('summary', { text: 'Class details' });
-    text(det, 'Section', 'section'); text(det, 'Room', 'room'); text(det, 'Schedule', 'schedule', { ph: 'e.g. Tue/Thu 9:30–11:00' });
+    text(det, 'Section', 'section'); text(det, 'Room', 'room'); if (v.schedule) text(det, 'Schedule note', 'schedule', { desc: 'Shown when no class times are set' });
     text(det, 'Instructor', 'instructor'); text(det, 'Contact', 'contact'); text(det, 'Consultation', 'consultation');
     text(det, 'Meeting space', 'meeting_space', { ph: 'Link' }); text(det, 'Syllabus', 'syllabus', { ph: 'Link' });
 
@@ -220,6 +228,45 @@ class CourseModal extends Modal {
     else c.createDiv({ cls: 'hq-form-hint', text: 'Grade components and assessments are edited in the course\'s grading table.' });
     formFoot(this, c, this.rec ? 'Save course' : 'Add course', this.rec ? { del: () => deleteCourse(P, this.rec, () => this.close()), delLabel: 'Delete course' } : {});
   }
+  // Class times and the absence limit
+  drawTimes(c, firstDraw) {
+    const v = this.v, sec = c.createEl('details', { cls: 'hq-form-sec' }); sec.open = this.timesOpen === undefined ? !!(v.times.length || this.focus) : this.timesOpen;
+    sec.addEventListener('toggle', () => { this.timesOpen = sec.open; });
+    sec.createEl('summary', { text: 'Class times and absences' });
+    if (this.focus === 'times' && !v.times.length) v.times.push({ days: [], start: '', end: '', room: '' });
+    const order = (CFG.weekStart || 0) === 0 ? [0, 1, 2, 3, 4, 5, 6] : [1, 2, 3, 4, 5, 6, 0];
+    v.times.forEach((t, i) => {
+      const r = sec.createDiv({ cls: 'hq-time-row' }), days = r.createDiv({ cls: 'hq-days', attr: { role: 'group', 'aria-label': 'Days' } });
+      for (const d of order) {
+        const b = days.createEl('button', { text: dayName(d, 'short').slice(0, 2), attr: { type: 'button', 'aria-label': dayName(d, 'long'), 'aria-pressed': String(t.days.includes(d)) } });
+        b.addEventListener('click', () => { t.days = t.days.includes(d) ? t.days.filter((x) => x !== d) : [...t.days, d]; b.setAttr('aria-pressed', String(t.days.includes(d))); });
+      }
+      const line = r.createDiv({ cls: 'hq-time-line' });
+      const time = (k, label) => { const x = line.createEl('input', { type: 'time', attr: { 'aria-label': label } }); x.value = t[k]; x.addEventListener('input', () => { t[k] = x.value; }); };
+      time('start', 'Starts'); line.createSpan({ text: 'to' }); time('end', 'Ends');
+      const room = line.createEl('input', { type: 'text', attr: { placeholder: 'Room', 'aria-label': 'Room' } }); room.value = t.room; room.addEventListener('input', () => { t.room = room.value; });
+      iconBtn(line, 'x', 'Remove this class time', () => { v.times.splice(i, 1); this.timesOpen = true; this.draw(); });
+    });
+    for (const x of this.oddTimes) sec.createDiv({ cls: 'hq-form-hint', text: `Not understood, kept as it is: ${HQCore.parseMeetings(x).problems[0]}` });
+    const add = sec.createEl('button', { cls: 'hq-link-btn', text: v.times.length ? 'Add another time' : 'Add a class time' });
+    add.addEventListener('click', () => { v.times.push({ days: [], start: '', end: '', room: '' }); this.timesOpen = true; this.draw(); });
+    new Setting(sec).setName('Absence limit').setDesc('The most absences your school allows for this course. Leave blank if you do not track it.').addText((x) => { x.inputEl.type = 'number'; x.inputEl.min = '0'; x.setPlaceholder('e.g. 6').setValue(v.absence_limit).onChange((s) => (v.absence_limit = s)); if (this.focus === 'limit' && firstDraw) window.setTimeout(() => { sec.scrollIntoView(); x.inputEl.focus(); }, 30); });
+    if (this.focus === 'times' && firstDraw) window.setTimeout(() => sec.scrollIntoView(), 30);
+  }
+  // The rows as the strings saved in class_times, or a message about what is wrong
+  timeLines() {
+    const out = [], mins = (s) => { const m = /^(\d{1,2}):(\d{2})/.exec(s || ''); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
+    for (const t of this.v.times) {
+      const start = mins(t.start), end = mins(t.end), room = t.room.trim().replace(/\s+/g, ' ');
+      if (!t.days.length && start === null && end === null && !room) continue;
+      if (!t.days.length) return { error: 'Pick at least one day for each class time.' };
+      if (start === null || end === null) return { error: 'Enter when each class starts and ends.' };
+      if (end <= start) return { error: 'A class has to end after it starts.' };
+      for (const day of t.days) out.push({ day, start, end, room });
+    }
+    out.sort((a, b) => ((a.day + 6) % 7) - ((b.day + 6) % 7) || a.start - b.start);
+    return { lines: [...new Set(out.map(HQCore.formatMeeting)), ...this.oddTimes] };
+  }
   drawComponents(c) {
     const v = this.v, P = this.plugin;
     const sec = c.createEl('details', { cls: 'hq-form-sec' }); sec.open = true;
@@ -233,7 +280,7 @@ class CourseModal extends Modal {
     const box = sec.createDiv({ cls: 'hq-comp-rows' });
     const head = box.createDiv({ cls: 'hq-comp-row is-head' }); head.createSpan({ text: 'Component' }); head.createSpan({ text: 'Weight %' }); head.createSpan();
     const total = sec.createDiv({ cls: 'hq-form-hint' });
-    const sumUp = () => { const s = v.comps.reduce((a, x) => a + (Number(x.weight) || 0), 0); total.setText(v.comps.some((x) => x.name.trim()) ? `Weights add up to ${Math.round(s * 1000) / 1000}%` + (Math.abs(s - 100) > 0.001 ? ', not 100%. That is fine while the syllabus is incomplete.' : '.') : 'Add the components from the syllabus, e.g. Quizzes 20, Midterms 25, Finals 30. You can also add them later.'); };
+    const sumUp = () => { const s = v.comps.reduce((a, x) => a + (Number(x.weight) || 0), 0); total.setText('Each item in a component counts equally. ' + (v.comps.some((x) => x.name.trim()) ? `Weights add up to ${Math.round(s * 1000) / 1000}%` + (Math.abs(s - 100) > 0.001 ? ', not 100%. That is fine while the syllabus is incomplete.' : '.') : 'Add the components from the syllabus, e.g. Quizzes 20, Midterms 25, Finals 30. You can also add them later.')); };
     v.comps.forEach((row, idx) => {
       const r = box.createDiv({ cls: 'hq-comp-row' });
       const n = r.createEl('input', { type: 'text', attr: { placeholder: 'e.g. Quizzes', 'aria-label': 'Component name' } }); n.value = row.name;
@@ -261,6 +308,8 @@ class CourseModal extends Modal {
     for (const x of comps) if (x.weight !== '' && !(Number(x.weight) >= 0)) { this.msg.setText(`Weight for ${x.name} must be a number.`); return; }
     const names = comps.map((x) => x.name.trim().toUpperCase());
     if (new Set(names).size !== names.length) { this.msg.setText('Two components have the same name.'); return; }
+    const times = this.timeLines(); if (times.error) { this.msg.setText(times.error); return; }
+    if (v.absence_limit !== '' && !(Number(v.absence_limit) >= 0)) { this.msg.setText('The absence limit must be a number.'); return; }
     const order = (k) => { const i = grading().scale.findIndex((r) => r.label === k); return i < 0 ? 999 : i; };
     const cutText = Object.keys(v.cut).filter((k) => isFinite(v.cut[k])).sort((a, b) => order(a) - order(b)).map((k) => `${k} ${v.cut[k]}`).join(', ');
     const fields = [
@@ -268,6 +317,9 @@ class CourseModal extends Modal {
       ['section', v.section.trim() || null], ['room', v.room.trim() || null], ['instructor', v.instructor.trim() || null], ['contact', v.contact.trim() || null], ['consultation', v.consultation.trim() || null],
       ['schedule', v.schedule.trim() || null], ['syllabus', v.syllabus.trim() || null], ['meeting_space', v.meeting_space.trim() || null],
     ];
+    // Only written when used, so courses without them keep the properties they have
+    if (times.lines.length || (this.rec && 'class_times' in this.rec.fm)) fields.push(['class_times', times.lines.length ? times.lines : null]);
+    if (v.absence_limit !== '' || (this.rec && 'absence_limit' in this.rec.fm)) fields.push(['absence_limit', numOrNull(v.absence_limit)]);
     if (this.rec) {
       const old = this.rec, oldCode = old.fm.course_code;
       await setFm(P, old.path, Object.fromEntries(fields));

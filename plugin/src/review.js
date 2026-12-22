@@ -58,13 +58,12 @@ function urgentLines(plugin, parent, res, scope, keep, opt = {}) {
 }
 // A quiet pointer for pages that used to list problems inline
 function reviewPointer(plugin, parent, res, scope) {
-  const shown = reviewState(plugin, res).shown.filter((x) => x.scope === scope);
+  const shown = reviewState(plugin, res).shown.filter((x) => !scope || x.scope === scope);
   const n = shown.filter((x) => !x.urgent).length, more = shown.some((x) => x.urgent) ? 'more ' : '';
   if (!n) return false;
   const p = parent.createDiv({ cls: 'hq-reviewptr' });
   const a = p.createEl('a', { href: '#', text: `${n} ${more}${n === 1 ? 'thing' : 'things'} to review` });
   openLink(plugin, a, 'Review.md');
-  p.appendText(' when you have a moment');
   return true;
 }
 
@@ -108,7 +107,7 @@ RENDER.review = function (el, plugin, res) {
   if (!st.shown.length) el.createDiv({ cls: 'hq-quiet', text: st.hidden.length ? 'Nothing else to review. Hidden items come back here if they change.' : 'Nothing to review. Items appear here when something needs a decision.' });
   const areas = [['Academics', 'acad'], ['Finance', 'fin']];
   for (const [label, scope] of areas) {
-    const items = st.shown.filter((x) => x.scope === scope);
+    const items = st.shown.filter((x) => !scope || x.scope === scope);
     if (!items.length) continue;
     const s = el.createEl('section', { cls: 'hq-group' });
     head(s, label, { count: items.length });

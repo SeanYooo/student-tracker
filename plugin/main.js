@@ -1183,6 +1183,8 @@ const RENDER = {
     if (subtitle && subtitle !== title) txt.createDiv({ cls: 'hq-subtitle', text: subtitle });
     // At most two buttons, the last one the usual next step
     let acts = (opts.actions || '').split(',').map((x) => x.trim()).filter((a) => ACTIONS[a]);
+    const R = plugin.records;
+    if (path === 'Home.md' && !R.terms.length && !R.courses.length && !R.accounts.length) acts = []; // setup is the one next step
     if (path === 'Home.md') acts = acts.slice().reverse().sort((a, b) => (a === 'task') - (b === 'task'));
     if (path === 'Academics/Courses.md' && plugin.records.courses.length && !acts.includes('assessment')) acts.push('assessment');
     else if (acts.length === 2 && path !== 'Home.md') acts.reverse();
@@ -1872,15 +1874,6 @@ function registerSettings(plugin) {
 // Used by every page file; nothing here belongs to one page.
 // =====================================================================
 
-function panel(parent, title, opt = {}) {
-  const p = parent.createEl('section', { cls: 'hq-panel' + (opt.cls ? ' ' + opt.cls : '') });
-  const h = p.createDiv({ cls: 'hq-panel-head' });
-  if (opt.icon) { const i = h.createSpan({ cls: 'hq-panel-icon' }); setIcon(i, opt.icon); }
-  h.createEl('h3', { cls: 'hq-panel-title', text: title });
-  if (opt.count !== undefined) h.createSpan({ cls: 'hq-count', text: String(opt.count) });
-  if (opt.link) { const a = h.createEl('a', { cls: 'hq-panel-link', text: opt.link[0], href: '#' }); openLink(opt.plugin, a, opt.link[1]); }
-  return p.createDiv({ cls: 'hq-panel-body' });
-}
 function linkLabel(v) {
   const x = Array.isArray(v) ? v[0] : v; if (typeof x !== 'string') return '';
   const m = /\|([^\]]+)\]\]/.exec(x); if (m) return m[1];
@@ -1888,15 +1881,6 @@ function linkLabel(v) {
 }
 
 // ---------- small DOM helpers ----------
-function figures(parent) { return parent.createDiv({ cls: 'hq-figures' }); }
-function fig(grid, label, value, sub, opt = {}) {
-  const t = grid.createDiv({ cls: 'hq-fig' + (opt.domain ? ' ' + opt.domain : '') });
-  t.createDiv({ cls: 'hq-fig-label', text: label });
-  t.createDiv({ cls: 'hq-fig-value' + (opt.tone ? ' hq-' + opt.tone : ''), text: value });
-  if (sub) t.createDiv({ cls: 'hq-fig-sub', text: sub });
-  if (opt.path) openLink(opt.plugin, t, opt.path);
-  return t;
-}
 function openLink(plugin, el, path) {
   el.addClass('hq-clickable');
   // Rows and spans that open a note are reachable by Tab and open with Enter, like a link
@@ -1952,7 +1936,7 @@ function componentName(plugin, t) {
   return c ? String(c.fm.component || '').replace(/^.*·\s*/, '') : '';
 }
 // Course colours. A course keeps the colour its code hashes to; if two courses in one term land on
-// the same colour, the later code takes the next free one. Nine colours (--hq-c1 to --hq-c9), so up
+// the same colour, the one added later takes the next free one, so adding a course never recolours the others. Nine colours (--hq-c1 to --hq-c9), so up
 // to nine courses in a term are all different. Nothing is stored in the notes.
 const COURSE_COLOURS = 9;
 const TONES = { rec: null, path: new Map(), code: new Map() };
@@ -1963,10 +1947,10 @@ function refreshTones(plugin) {
   TONES.rec = R; TONES.path = new Map(); TONES.code = new Map();
   const terms = new Map();
   for (const c of R.courses) { const k = courseTerm(c) || ''; if (!terms.has(k)) terms.set(k, []); terms.get(k).push(c); }
-  const active = (activeTermRec(plugin) || {}).path || '';
+  const active = (activeTermRec(plugin) || {}).path || '', made = (c) => (c.file && c.file.stat && c.file.stat.ctime) || 0;
   for (const [term, list] of terms) {
     const used = new Set();
-    for (const c of list.sort((a, b) => codeKey(a.fm.course_code).localeCompare(codeKey(b.fm.course_code)) || a.path.localeCompare(b.path))) {
+    for (const c of list.sort((a, b) => made(a) - made(b) || a.path.localeCompare(b.path))) {
       let n = codeHash(codeKey(c.fm.course_code || baseName(c.path)));
       if (used.size < COURSE_COLOURS) while (used.has(n)) n = (n + 1) % COURSE_COLOURS;
       used.add(n);

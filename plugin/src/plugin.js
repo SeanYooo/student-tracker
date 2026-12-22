@@ -458,6 +458,8 @@ const RENDER = {
     if (subtitle && subtitle !== title) txt.createDiv({ cls: 'hq-subtitle', text: subtitle });
     // At most two buttons, the last one the usual next step
     let acts = (opts.actions || '').split(',').map((x) => x.trim()).filter((a) => ACTIONS[a]);
+    const R = plugin.records;
+    if (path === 'Home.md' && !R.terms.length && !R.courses.length && !R.accounts.length) acts = []; // setup is the one next step
     if (path === 'Home.md') acts = acts.slice().reverse().sort((a, b) => (a === 'task') - (b === 'task'));
     if (path === 'Academics/Courses.md' && plugin.records.courses.length && !acts.includes('assessment')) acts.push('assessment');
     else if (acts.length === 2 && path !== 'Home.md') acts.reverse();

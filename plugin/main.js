@@ -484,7 +484,112 @@ function computeAll(R, now, cfg) {
 // Date-relative values: recalculated on every render, never written into notes
 const VOLATILE = { tasks: ['days_left', 'days_until'], bills: ['days_until_due', 'due_status', 'due_within_7_days'] };
 
+// =====================================================================
+// SETTINGS NOTE
+// The settings every device must share live in one readable note in the vault.
+// noteFromSettings writes it, settingsFromNote reads it back strictly: anything
+// unclear is reported as a problem and nothing is guessed.
+// =====================================================================
+const NOTE_VERSION = 1;
+const WEEKDAYS = ['Sunday', 'Monday'];
+const PRESET_KEYS = ['gpa4', 'gwa', 'percentage', 'qpi', 'custom'];
+const TERM_KEYS = ['semesters', 'trimesters', 'quarters', 'custom'];
+const realNum = (v) => v !== null && v !== '' && v !== undefined && typeof v !== 'boolean' && isFinite(Number(v));
+const listOf = (v) => (Array.isArray(v) ? v : isBlank(v) ? [] : [v]).map((x) => String(x).trim()).filter(Boolean);
+
+// The part of the settings that decides grades, in a fixed order, and a short check value for it.
+// The plugin stamps the check when it saves; a note edited by hand no longer matches, so the change is confirmed first.
+function gradingKey(s) {
+  const g = s.grading;
+  return JSON.stringify([s.gradingPreset, g.kind, g.averageName || '', g.higherIsBetter !== false, Number.isInteger(g.decimals) ? g.decimals : 2,
+    g.kind === 'percentage' ? [] : (g.scale || []).filter((r) => r.label).map((r) => [r.label, Number(r.points) || 0, realNum(r.min) ? Number(r.min) : null]),
+    g.dropped || [], (g.honors || []).filter((h) => h && h.name).map((h) => [String(h.name), realNum(h.threshold) ? Number(h.threshold) : null]),
+    g.kind === 'percentage' && realNum(g.passMark) ? Number(g.passMark) : null]);
+}
+function gradingCheck(s) {
+  let h = 5381; const t = gradingKey(s);
+  for (let i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0;
+  return 'v1-' + h.toString(36);
+}
+function noteFromSettings(s) {
+  const g = s.grading, pct = g.kind === 'percentage';
+  const out = {
+    tracker_settings: NOTE_VERSION, school: s.schoolName || null,
+    grading_system: s.gradingPreset, grading_kind: g.kind, average_name: g.averageName || 'Average',
+    higher_is_better: g.higherIsBetter !== false, decimals: Number.isInteger(g.decimals) ? g.decimals : 2,
+  };
+  if (pct) out.pass_mark = realNum(g.passMark) ? Number(g.passMark) : null;
+  else out.grade_scale = (g.scale || []).filter((r) => r.label).map((r) => `${r.label} = ${Number(r.points) || 0}${realNum(r.min) ? `, from ${Number(r.min)}` : ''}`);
+  out.withdrawal_grades = (g.dropped || []).slice();
+  out.honors = (g.honors || []).filter((h) => h && h.name).map((h) => (realNum(h.threshold) ? `${h.name} = ${Number(h.threshold)}` : String(h.name)));
+  Object.assign(out, {
+    term_structure: s.termPreset, terms: s.termPeriods.slice(), term_name: s.termName, year_spans_two: s.yearSpans !== false,
+    currency: s.currency || null, region: s.locale || null, week_starts_on: WEEKDAYS[s.weekStart] || WEEKDAYS[0], pasted_dates: s.datePaste === 'DMY' ? 'DMY' : 'MDY',
+    submission_types: s.submissionTypes.slice(), grading_check: gradingCheck(s),
+  });
+  return out;
+}
+// Returns { settings, problems, checked }. With any problem, settings is null: the caller keeps what it had.
+function settingsFromNote(fm) {
+  const bad = [], no = (t) => { bad.push(t); };
+  if (!fm || typeof fm !== 'object' || Array.isArray(fm)) return { settings: null, problems: ['The settings at the top of the note are missing or cannot be read.'], checked: false };
+  if (!realNum(fm.tracker_settings)) no('"tracker_settings" is missing.');
+  else if (Number(fm.tracker_settings) > NOTE_VERSION) no('This note was saved by a newer version of Student Tracker. Update the plugin on this device.');
+  if (!PRESET_KEYS.includes(fm.grading_system)) no('"grading_system" should be one of: ' + PRESET_KEYS.join(', ') + '.');
+  if (!['letter', 'percentage'].includes(fm.grading_kind)) no('"grading_kind" should be letter or percentage.');
+  const bool = (k) => { if (typeof fm[k] !== 'boolean') no(`"${k}" should be true or false.`); return fm[k]; };
+  const oneOf = (k, list) => { if (!list.includes(fm[k])) no(`"${k}" should be one of: ${list.join(', ')}.`); return fm[k]; };
+  const higher = bool('higher_is_better'), spans = bool('year_spans_two');
+  const dec = fm.decimals; if (!realNum(dec) || !Number.isInteger(Number(dec)) || dec < 0 || dec > 3) no('"decimals" should be 0, 1, 2 or 3.');
+  const g = { kind: fm.grading_kind, averageName: String(fm.average_name || 'Average'), higherIsBetter: higher, decimals: Number(dec), scale: [], dropped: listOf(fm.withdrawal_grades), honors: [], passMark: null };
+  g.name = (GRADING_PRESETS[fm.grading_system] || { name: 'Custom' }).name;
+  if (fm.grading_kind === 'percentage') { if (!isBlank(fm.pass_mark)) { if (realNum(fm.pass_mark)) g.passMark = Number(fm.pass_mark); else no('"pass_mark" should be a number or blank.'); } }
+  else {
+    for (const line of listOf(fm.grade_scale)) {
+      const m = /^(.+?)\s*=\s*(-?\d+(?:\.\d+)?)(?:\s*,\s*from\s+(-?\d+(?:\.\d+)?)\s*%?)?$/.exec(line);
+      if (!m) { no(`Grade scale line "${line}" should look like "A = 4" or "A = 4, from 93".`); continue; }
+      if (g.scale.some((r) => r.label.toUpperCase() === m[1].toUpperCase())) no(`Grade "${m[1]}" is listed twice.`);
+      const r = { label: m[1], points: Number(m[2]) }; if (m[3] !== undefined) r.min = Number(m[3]);
+      g.scale.push(r);
+    }
+    if (g.scale.length < 2) no('"grade_scale" needs at least two grades.');
+  }
+  for (const line of listOf(fm.honors)) {
+    const m = /^(.+?)\s*=\s*(-?\d+(?:\.\d+)?)$/.exec(line);
+    if (m) g.honors.push({ name: m[1], threshold: Number(m[2]) }); else if (!line.includes('=')) g.honors.push({ name: line, threshold: null }); else no(`Honors line "${line}" should look like "Dean's list = 3.5".`);
+  }
+  const terms = listOf(fm.terms); if (!terms.length) no('"terms" needs at least one period.');
+  const cur = isBlank(fm.currency) ? '' : String(fm.currency).trim().toUpperCase(); if (cur && !/^[A-Z]{3}$/.test(cur)) no('"currency" should be a three-letter code such as PHP, or blank.');
+  const region = isBlank(fm.region) ? '' : String(fm.region).trim();
+  if (region) { try { new Intl.NumberFormat(region); } catch (e) { no('"region" should look like en-PH or en-US, or be blank.'); } }
+  const settings = {
+    schoolName: isBlank(fm.school) ? '' : String(fm.school), gradingPreset: fm.grading_system, grading: g,
+    termPreset: oneOf('term_structure', TERM_KEYS), termPeriods: terms, termName: isBlank(fm.term_name) ? '{period} {year}' : String(fm.term_name), yearSpans: spans,
+    currency: cur, locale: region, weekStart: Math.max(0, WEEKDAYS.indexOf(oneOf('week_starts_on', WEEKDAYS))), datePaste: oneOf('pasted_dates', ['MDY', 'DMY']), submissionTypes: listOf(fm.submission_types),
+  };
+  if (bad.length) return { settings: null, problems: bad, checked: false };
+  return { settings, problems: [], checked: fm.grading_check === gradingCheck(settings) };
+}
+// Do these settings agree with the grades already stored in the vault? Counts what agrees and what does not,
+// so settings from the wrong school are caught before they can change or blank a stored grade.
+function gradesFit(R, grading) {
+  let agree = 0; const clash = [];
+  for (const c of R.courses) {
+    const f = c.fm, name = f.course_code || c.path;
+    const label = isBlank(f.final_grade) ? '' : String(f.final_grade), gp = f.grade_points;
+    if (label && realNum(gp)) { const v = gradeValue(label, grading); if (v.counts && Math.abs(v.points - Number(gp)) < 0.005) agree++; else { clash.push(name); continue; } }
+    if (!isBlank(f.calc_grade)) {
+      const ok = grading.kind === 'percentage' ? realNum(f.live_pct) && Math.abs(Number(f.calc_grade) - Number(f.live_pct) * 100) < 0.011 : gradeValue(f.calc_grade, grading).counts;
+      if (ok) agree++; else clash.push(name);
+    }
+  }
+  return { agree, clash };
+}
+// Sync tools leave copies such as "Lunch (Conflicted copy MacBook 202612231030).md". Counting one would double its amount.
+const isConflictCopy = (path) => /\([^(]*conflicted copy\b.*\)(?: \d+)?\.[a-z0-9]+$/i.test(String(path)) || /\.sync-conflict-\d{8}-\d{6}/.test(String(path));
+
 const HQCore = {
+  NOTE_VERSION, noteFromSettings, settingsFromNote, gradingKey, gradingCheck, gradesFit, isConflictCopy,
   computeAll, defaultConfig, GRADING_PRESETS, parseCutoffs, formatCutoffs, cutoffsFor, gradeFor, gradeValue, hasCutoffs, isFailing, honorsFor,
   parseDate, ymd, ym, daysBetween, dayDiff, addMonths, monthsBetween, nextDue, txnDerived, plainMoney,
   BUDGET, GOAL, BILL, FIX, VOLATILE,
@@ -497,7 +602,7 @@ return module.exports; })();
  * settings, formatting and first-run setup live in settings.js.
  */
 'use strict';
-const { Plugin, Modal, Menu, Notice, Setting, MarkdownRenderChild, MarkdownView, TFile, normalizePath, debounce, setIcon } = require('obsidian');
+const { Plugin, Modal, Menu, Notice, Setting, MarkdownRenderChild, MarkdownView, TFile, normalizePath, debounce, setIcon, parseYaml } = require('obsidian');
 
 const DB = {
   tasks: 'Academics/Data/Tasks', courses: 'Academics/Data/Courses', components: 'Academics/Data/Grade Components',
@@ -505,6 +610,13 @@ const DB = {
   categories: 'Finance/Data/Categories', goals: 'Finance/Data/Savings Goals', bills: 'Finance/Data/Bills',
 };
 const DASHBOARD = 'Finance/Data/Dashboard.md';
+// A note counts as a record only if it has at least one of these properties
+const RECORD_KEYS = {
+  tasks: ['title', 'course', 'component', 'raw_score', 'total_score', 'done'], courses: ['course_code', 'course_title', 'units', 'term'],
+  components: ['component', 'weight', 'course'], terms: ['term', 'period', 'start', 'end', 'status'], transactions: ['type', 'amount', 'category', 'account'],
+  accounts: ['account', 'kind', 'starting_balance'], categories: ['category', 'kind', 'monthly_limit'], goals: ['goal', 'target', 'deadline'],
+  bills: ['bill', 'amount', 'frequency', 'first_due'],
+};
 const RELATIONS = {
   tasks: ['course', 'component'], courses: ['term'], components: ['course'],
   transactions: ['category', 'account', 'to_account', 'savings_goal'], bills: ['pay_from', 'budget_category'],
@@ -526,8 +638,11 @@ module.exports = class StudentTrackerPlugin extends Plugin {
     this.writing = false;
     this.lastDay = todayStr();
     this.queue = debounce(() => this.recompute(), 600, true);
-    this.hqData = normalizeSettings(await this.loadData());
+    this.savedRaw = await this.loadData();
+    this.hqData = normalizeSettings(this.savedRaw);
     CFG = this.hqData;
+    this.share = { state: 'starting', problems: [], pending: null, text: null };
+    this.conflicts = [];
     this.MenuClass = Menu; // for the test scripts, which check menu contents without showing them
     await whatIfInit(this);
 
@@ -543,6 +658,7 @@ module.exports = class StudentTrackerPlugin extends Plugin {
     this.addCommand({ id: 'add-task', name: 'Add academic task', callback: () => new TaskModal(this).open() });
     this.addCommand({ id: 'recompute', name: 'Recalculate all formulas now', callback: async () => { await this.recompute(); new Notice('Recalculated'); } });
     this.addCommand({ id: 'open-home', name: 'Open Home', callback: () => this.open('Home.md') });
+    this.addCommand({ id: 'create-pages', name: 'Create missing tracker pages', callback: () => offerPages(this, true) });
     this.addCommand({ id: 'open-academics', name: 'Open Academics', callback: () => this.open('Academics/Academics.md') });
     this.addCommand({ id: 'open-finance', name: 'Open Finance Overview', callback: () => this.open('Finance/Finance Overview.md') });
     this.addRibbonIcon('wallet', 'Add transaction', () => new TransactionModal(this).open());
@@ -576,11 +692,16 @@ module.exports = class StudentTrackerPlugin extends Plugin {
       this.addCommand({ id: 'calendar-done-check', name: 'Check calendar completion marks', callback: () => { const r = markCalendarDone(this, document.body); new Notice(`Calendar: ${r.events} events on screen, ${r.mapped} linked to notes`); } });
       toReading(this.app.workspace.getActiveFile());
       calendarMenus(this);
+      this.records = this.collect();
+      await shareStart(this);
       await this.recompute();
-      // First run in an empty vault: offer setup once
-      if (!CFG.onboarded && !this.records.terms.length && !this.records.courses.length && !this.records.accounts.length) new SetupModal(this).open();
-      const relevant = (f) => f && f.path && (Object.values(DB).some((d) => f.path.startsWith(d + '/')) || f.path === DASHBOARD || f.path === 'Inbox.md');
-      this.registerEvent(this.app.metadataCache.on('changed', (f) => { if (!this.writing && relevant(f)) this.queue(); }));
+      // First run with no records: offer setup once. "Later" is remembered; Home still offers it.
+      if (this.share.state === 'new' && !CFG.setupLater) new SetupModal(this).open();
+      const relevant = (f) => f && f.path && (Object.values(DB).some((d) => f.path.startsWith(d + '/')) || f.path === DASHBOARD || f.path === pagePath(this, 'Inbox.md'));
+      const shared = (f) => { if (f && f.path === SHARED_PATH) shareChanged(this); };
+      for (const ev of ['create', 'modify', 'delete']) this.registerEvent(this.app.vault.on(ev, shared));
+      this.registerEvent(this.app.vault.on('rename', (f, old) => { if (old === SHARED_PATH || (f && f.path === SHARED_PATH)) shareChanged(this); }));
+      this.registerEvent(this.app.metadataCache.on('changed', (f) => { if (!relevant(f)) return; if (this.writing) this.missed = true; else this.queue(); }));
       this.registerEvent(this.app.vault.on('delete', (f) => { if (relevant(f)) this.queue(); }));
       this.registerEvent(this.app.vault.on('rename', (f, old) => { if (relevant(f) || Object.values(DB).some((d) => old.startsWith(d + '/'))) this.queue(); }));
       // Date-dependent values (Days Left, Next Due, This Month...) roll over at midnight.
@@ -591,7 +712,7 @@ module.exports = class StudentTrackerPlugin extends Plugin {
   // Personal to-dos (Tasks-plugin lines in Inbox.md), read only, for the calendar and agenda
   async readInbox() {
     try {
-      const f = this.app.vault.getAbstractFileByPath('Inbox.md'); if (!(f instanceof TFile)) return [];
+      const f = this.app.vault.getAbstractFileByPath(pagePath(this, 'Inbox.md')); if (!(f instanceof TFile)) return [];
       const out = [];
       for (const line of (await this.app.vault.cachedRead(f)).split('\n')) {
         const m = /^\s*[-*] \[(.)\] (.*)$/.exec(line); if (!m) continue;
@@ -604,18 +725,25 @@ module.exports = class StudentTrackerPlugin extends Plugin {
     } catch (e) { return []; }
   }
 
-  open(path) { const f = this.app.vault.getAbstractFileByPath(path); if (f instanceof TFile) this.app.workspace.getLeaf(false).openFile(f); }
+  open(path) {
+    const f = this.app.vault.getAbstractFileByPath(pagePath(this, path));
+    if (f instanceof TFile) this.app.workspace.getLeaf(false).openFile(f); else if (path in PAGES) offerPages(this, true, path);
+  }
 
   // ---------- read the vault into the core's input format ----------
   collect() {
     const R = { tasks: [], courses: [], components: [], terms: [], transactions: [], accounts: [], categories: [], goals: [], bills: [], dashboard: [] };
     const mc = this.app.metadataCache;
+    this.conflicts = [];
     for (const f of this.app.vault.getMarkdownFiles()) {
       let key = null;
       for (const [k, dir] of Object.entries(DB)) if (f.path.startsWith(dir + '/')) key = k;
       if (f.path === DASHBOARD) key = 'dashboard';
       if (!key) continue;
+      if (HQCore.isConflictCopy(f.path)) { this.conflicts.push(f.path); continue; }
       const fm = Object.assign({}, (mc.getFileCache(f) || {}).frontmatter || {});
+      // A note of the user's own that happens to sit in this folder is left alone
+      if (key !== 'dashboard' && !RECORD_KEYS[key].some((k) => k in fm)) continue;
       for (const rel of RELATIONS[key] || []) {
         const vals = Array.isArray(fm[rel]) ? fm[rel] : fm[rel] ? [fm[rel]] : [];
         fm[rel] = vals.map((v) => { const t = linkTarget(v); const dest = t && mc.getFirstLinkpathDest(t, f.path); return dest ? dest.path : null; }).filter(Boolean);
@@ -631,9 +759,14 @@ module.exports = class StudentTrackerPlugin extends Plugin {
     try {
       const R = this.collect();
       this.records = R;
+      // Records arrived (typed or synced) before any settings did: work out where this device stands first
+      if (this.share.state === 'new' && hasRecords(R)) await shareStart(this);
       this.personal = await this.readInbox();
       const res = HQCore.computeAll(R, new Date(), { grading: CFG.grading, fmtMoney });
       this.result = res;
+      if (this.share.state === 'clash') await shareRecheck(this);
+      // Until the shared settings are certain, figures are only shown: nothing is written into notes
+      if (!shareReady(this)) return;
       const files = new Map(Object.entries(R).flatMap(([db, list]) => list.map((r) => [r.path, { rec: r, db }])));
       this.writing = true;
       let n = 0;
@@ -650,12 +783,11 @@ module.exports = class StudentTrackerPlugin extends Plugin {
         n++;
         await this.app.fileManager.processFrontMatter(rec.file, (fm) => { for (const [k, v] of changed) fm[k] = v; for (const k of stale) delete fm[k]; });
       }
-      if (n) console.log(`Student Tracker: updated ${n} notes`);
     } catch (e) {
       console.error('Student Tracker: calculation error', e);
       new Notice('Student Tracker: calculation error, see the developer console');
     } finally {
-      window.setTimeout(() => { this.writing = false; }, 400);
+      window.setTimeout(() => { this.writing = false; if (this.missed) { this.missed = false; this.queue(); } }, 400);
       this.running = false;
       for (const v of this.views) v.render();
       if (this.tickDecor) this.tickDecor();
@@ -664,7 +796,8 @@ module.exports = class StudentTrackerPlugin extends Plugin {
   }
 
   // ---------- record creation ----------
-  async saveSettings() { await this.saveData(this.hqData); FMT_CACHE.clear(); await this.recompute(); }
+  // Saves on this device and in the shared settings note, then recalculates
+  async saveSettings() { FMT_CACHE.clear(); await shareSave(this); await this.recompute(); }
   async createRecord(dir, base, lines) {
     // The folder may not exist yet in a new vault
     let folder = '';
@@ -708,8 +841,10 @@ class HQBlock extends MarkdownRenderChild {
     el.empty(); el.addClass('hq-block');
     const res = this.plugin.result;
     if (!res) { el.createDiv({ cls: 'hq-muted', text: 'Working out the figures…' }); return; }
+    if (this.kind === 'header') { try { shareBanner(el, this.plugin); } catch (e) { console.error(e); } }
+    else if (shareBlind(this.plugin)) return; // no known grading scale: show the banner, not a guess
     const fn = RENDER[this.kind];
-    if (!fn) { el.createDiv({ cls: 'hq-failed', text: `There is no "${this.kind}" section. Check the name after hq in this code block.` }); return; }
+    if (!fn) { el.createDiv({ cls: 'hq-failed', text: `There is no "${this.kind}" section. Check the name after tracker in this code block.` }); return; }
     try { fn(el, this.plugin, res, this.opts, this.ctx); } catch (e) {
       // A plain sentence and a way out; the technical message stays in the tooltip and the console
       console.error(e); el.empty();
@@ -798,11 +933,11 @@ function openLink(plugin, el, path) {
   if (!/^(A|BUTTON|INPUT|SELECT|TEXTAREA)$/.test(el.tagName)) {
     if (!el.hasAttribute('tabindex')) el.setAttr('tabindex', '0');
     if (!el.hasAttribute('role')) el.setAttr('role', 'link');
-    el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target === el) { e.preventDefault(); plugin.app.workspace.openLinkText(path, '', !!(e.metaKey || e.ctrlKey)); } });
+    el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target === el) { e.preventDefault(); openPath(plugin, path, !!(e.metaKey || e.ctrlKey)); } });
   }
   // Cmd/Ctrl-click or middle-click opens a new tab, as everywhere else in Obsidian
-  el.addEventListener('click', (e) => { e.preventDefault(); plugin.app.workspace.openLinkText(path, '', !!(e.metaKey || e.ctrlKey)); });
-  el.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); plugin.app.workspace.openLinkText(path, '', true); } });
+  el.addEventListener('click', (e) => { e.preventDefault(); openPath(plugin, path, !!(e.metaKey || e.ctrlKey)); });
+  el.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); openPath(plugin, path, true); } });
 }
 function noteLink(plugin, parent, text, path) {
   const a = parent.createEl('a', { text, href: '#', cls: 'hq-item-text' });
@@ -977,7 +1112,7 @@ const RENDER = {
   // Application shell: top navigation + page header (+ section tabs)
   // =================================================================
   header(el, plugin, res, opts, ctx) {
-    const path = (ctx && ctx.sourcePath) || '';
+    const path = pageOf((ctx && ctx.sourcePath) || '');
     const section = sectionOf(path);
     el.addClass('hq-shell');
     const nav = el.createEl('nav', { cls: 'hq-nav', attr: { 'aria-label': 'Student Tracker' } });
@@ -1150,6 +1285,7 @@ const RENDER = {
 
 async function setReportMonth(plugin, ym) {
   const f = plugin.app.vault.getAbstractFileByPath(DASHBOARD);
+  if (!f) { offerPages(plugin, true); return; }
   if (!(f instanceof TFile)) return;
   await plugin.app.fileManager.processFrontMatter(f, (fm) => { fm.report_month = ym ? ym + '-01' : null; });
   plugin.queue();
@@ -1248,6 +1384,201 @@ class TaskModal extends Modal {
     if (again) { this.v = Object.assign({}, v, { title: '', date: '', raw: '', total: '', done: false }); this.draw(); } else this.close();
   }
 }
+const PAGES = {
+ "Academics/Academics.md": "---\ncssclasses: [hq-page, hq-acad, wide]\n---\n```tracker\nheader\ntitle: Academics\nsubtitle: {term}\nactions: task\n```\n\n```tracker\nacad-strip\n```\n\n```tracker\nacad-overview\ndays: 14\n```\n\n> [!summary]- Work by month\n> ```tracker\n> acad-trend\n> ```\n\n> [!summary]- All records as tables\n> ![[Tasks.base#Do next: overdue and next 7 days]]\n> ![[Courses.base#All Courses]]\n> ![[Terms.base#All Terms]]\n> ![[Grade Components.base#All Components]]\n",
+ "Academics/Calendar.md": "---\ncssclasses: [hq-page, hq-acad, wide]\n---\n```tracker\nheader\ntitle: Calendar\nsubtitle: Class work, exams, bills and to-dos\nactions: task\n```\n\n```tracker\nmonth\n```\n",
+ "Academics/Courses.md": "---\ncssclasses: [hq-page, hq-acad, wide]\n---\n```tracker\nheader\ntitle: Courses\nsubtitle: Terms, courses, grading and assessments\nactions: course\n```\n\n```tracker\nacad-manager\n```\n\n> [!summary]- Every course, component and term as a table\n> ![[Courses.base#Courses]]\n> ![[Grade Components.base#All Components]]\n> ![[Terms.base#All Terms]]\n",
+ "Academics/Data/Courses.base": "filters:\n  and:\n    - file.inFolder(\"Academics/Data/Courses\")\n    - file.ext == \"md\"\nproperties:\n  file.name:\n    displayName: Course Code\n  note.term:\n    displayName: Term\n  note.units:\n    displayName: Units\n  note.final_grade:\n    displayName: Final Grade\n  note.official_grade:\n    displayName: Official Grade\n  note.calc_grade:\n    displayName: Calculated Grade\n  note.live_grade:\n    displayName: Projected Grade (live)\n  note.course_grade:\n    displayName: Earned So Far\n  note.weighted_so_far:\n    displayName: Weighted So Far\n  note.weighted_points:\n    displayName: Weighted Points\n  note.completed:\n    displayName: Completed\n  note.pending:\n    displayName: Pending\n  note.instructor:\n    displayName: Instructor\n  note.section:\n    displayName: Section\n  note.room:\n    displayName: Room\n  note.grade_points:\n    displayName: Grade Points\n  note.live_pct:\n    displayName: Live %\nviews:\n  - type: table\n    name: Courses\n    order:\n      - file.name\n      - final_grade\n      - live_grade\n      - weighted_so_far\n      - units\n      - completed\n      - pending\n      - official_grade\n      - instructor\n    columnSize:\n      file.name: 190\n      note.weighted_so_far: 160\n      note.instructor: 220\n  - type: table\n    name: All Courses\n    order:\n      - file.name\n      - term\n      - units\n      - live_grade\n      - course_grade\n      - final_grade\n      - official_grade\n      - weighted_points\n      - completed\n      - pending\n    sort:\n      - property: file.name\n        direction: ASC\n    summaries:\n      units: Sum\n      weighted_points: Sum\n    columnSize:\n      file.name: 190\n  - type: table\n    name: By grade points\n    filters:\n      and:\n        - note.units\n    order:\n      - file.name\n      - final_grade\n      - live_grade\n      - weighted_so_far\n      - pending\n      - completed\n    sort:\n      - property: grade_points\n        direction: ASC\n      - property: live_pct\n        direction: ASC\n    columnSize:\n      file.name: 190\n  - type: table\n    name: This term\n    filters:\n      and:\n        - note.term == this\n    order:\n      - file.name\n      - units\n      - final_grade\n      - official_grade\n      - live_grade\n      - weighted_points\n    sort:\n      - property: file.name\n        direction: ASC\n    summaries:\n      units: Sum\n      weighted_points: Sum\n    columnSize:\n      file.name: 190\n",
+ "Academics/Data/Grade Components.base": "filters:\n  and:\n    - 'file.inFolder(\"Academics/Data/Grade Components\")'\n    - 'file.ext == \"md\"'\nformulas:\n  weight_pct: 'if(note.weight, (note.weight * 100).round(2) + \"%\", \"\")'\nproperties:\n  file.name:\n    displayName: 'Component'\n  note.course:\n    displayName: 'Course'\n  note.weight:\n    displayName: 'Weight'\n  note.task_count:\n    displayName: 'Task Count'\n  note.graded_count:\n    displayName: 'Graded Count'\n  note.avg_score:\n    displayName: 'Avg Score'\n  note.weighted_pts:\n    displayName: 'Weighted Pts'\n  note.actual_pts:\n    displayName: 'Actual Pts'\n  formula.weight_pct:\n    displayName: 'Weight'\nviews:\n  - type: table\n    name: 'All Components'\n    groupBy:\n      property: note.course\n      direction: ASC\n    order:\n      - file.name\n      - note.course\n      - formula.weight_pct\n      - note.task_count\n      - note.graded_count\n      - note.avg_score\n      - note.weighted_pts\n      - note.actual_pts\n    columnSize:\n      file.name: 190\n      note.course: 130\n    summaries:\n      note.weight: Sum\n  - type: table\n    name: 'This course'\n    filters:\n      and:\n        - 'note.course == this'\n    order:\n      - file.name\n      - formula.weight_pct\n      - note.weight\n      - note.task_count\n      - note.graded_count\n      - note.avg_score\n      - note.weighted_pts\n      - note.actual_pts\n    columnSize:\n      file.name: 190\n    summaries:\n      note.weight: Sum\n",
+ "Academics/Data/Tasks.base": "filters:\n  and:\n    - 'file.inFolder(\"Academics/Data/Tasks\")'\n    - 'file.ext == \"md\"'\nformulas:\n  days_left: 'if(note.done == true, \"Done\", if(!note.date, \"No date\", if(((number(note.date) - number(today())) / 86400000).round() < 0, \"Overdue\", if(((number(note.date) - number(today())) / 86400000).round() == 0, \"Due today\", if(((number(note.date) - number(today())) / 86400000).round() == 1, \"Due tomorrow\", ((number(note.date) - number(today())) / 86400000).round() + \" days\")))))'\n  task: 'file.asLink(note.title)'\nproperties:\n  formula.task:\n    displayName: 'Task'\n  note.title:\n    displayName: 'Task (title)'\n  note.date:\n    displayName: 'Date'\n  note.course:\n    displayName: 'Course'\n  note.component:\n    displayName: 'Component'\n  note.submission:\n    displayName: 'Submission'\n  note.done:\n    displayName: 'Done'\n  note.raw_score:\n    displayName: 'Raw Score'\n  note.total_score:\n    displayName: 'Total Score'\n  note.percentage:\n    displayName: 'Percentage'\n  note.task_grade:\n    displayName: 'Task Grade'\n  note.weighting:\n    displayName: 'Weighting'\n  note.actual:\n    displayName: 'Actual'\n  formula.days_left:\n    displayName: 'Days Left'\nviews:\n  - type: table\n    name: 'Do next: overdue and next 7 days'\n    filters:\n      and:\n        - 'note.done != true'\n        - 'note.date'\n        - 'note.date <= today() + \"7d\"'\n    order:\n      - note.done\n      - formula.task\n      - note.date\n      - note.course\n      - formula.days_left\n    columnSize:\n      formula.task: 300\n      note.date: 130\n      note.course: 130\n      formula.days_left: 110\n    sort:\n      - property: note.date\n        direction: ASC\n  - type: table\n    name: 'All Tasks'\n    order:\n      - formula.task\n      - note.course\n      - note.component\n      - note.date\n      - note.done\n      - note.raw_score\n      - note.total_score\n      - note.percentage\n      - note.task_grade\n      - note.weighting\n      - note.actual\n      - formula.days_left\n    columnSize:\n      formula.task: 300\n      note.course: 130\n      note.component: 220\n      note.date: 130\n      formula.days_left: 110\n    sort:\n      - property: note.date\n        direction: ASC\n  - type: table\n    name: 'All tasks, newest first'\n    order:\n      - formula.task\n      - note.date\n      - note.course\n      - note.component\n      - note.submission\n      - note.done\n      - note.raw_score\n      - note.total_score\n      - note.task_grade\n    columnSize:\n      formula.task: 300\n      note.date: 130\n      note.course: 130\n      note.component: 220\n      note.submission: 140\n    sort:\n      - property: note.date\n        direction: DESC\n  - type: table\n    name: 'Open tasks by course'\n    filters:\n      and:\n        - 'note.done != true'\n    groupBy:\n      property: note.course\n      direction: ASC\n    order:\n      - note.done\n      - formula.task\n      - note.date\n      - note.component\n      - formula.days_left\n    columnSize:\n      formula.task: 300\n      note.date: 130\n      note.component: 220\n      formula.days_left: 110\n    sort:\n      - property: note.date\n        direction: ASC\n  - type: table\n    name: 'Completed tasks'\n    filters:\n      and:\n        - 'note.done == true'\n    order:\n      - formula.task\n      - note.course\n      - note.component\n      - note.date\n      - note.raw_score\n      - note.total_score\n      - note.percentage\n      - note.task_grade\n      - note.actual\n    columnSize:\n      formula.task: 300\n      note.course: 130\n      note.component: 220\n      note.date: 130\n    sort:\n      - property: note.date\n        direction: DESC\n  - type: table\n    name: 'This course'\n    filters:\n      and:\n        - 'note.course == this'\n    order:\n      - note.done\n      - formula.task\n      - note.date\n      - note.component\n      - note.raw_score\n      - note.total_score\n      - note.percentage\n      - note.task_grade\n      - note.weighting\n      - note.actual\n      - formula.days_left\n    columnSize:\n      formula.task: 300\n      note.date: 130\n      note.component: 220\n      formula.days_left: 110\n    sort:\n      - property: note.date\n        direction: ASC\n  - type: table\n    name: 'This component'\n    filters:\n      and:\n        - 'note.component == this'\n    order:\n      - note.done\n      - formula.task\n      - note.date\n      - note.raw_score\n      - note.total_score\n      - note.percentage\n      - note.task_grade\n      - note.actual\n    columnSize:\n      formula.task: 300\n      note.date: 130\n    sort:\n      - property: note.date\n        direction: ASC\n",
+ "Academics/Data/Terms.base": "filters:\n  and:\n    - 'file.inFolder(\"Academics/Data/Terms\")'\n    - 'file.ext == \"md\"'\nproperties:\n  file.name:\n    displayName: 'Term'\n  note.average:\n    displayName: 'Average'\n  note.total_points:\n    displayName: 'Total Points'\n  note.graded_units:\n    displayName: 'Graded Units'\n  note.total_units:\n    displayName: 'Total Units'\n  note.units_without_grade:\n    displayName: 'Units Without Grade'\n  note.honors:\n    displayName: 'Honors'\nviews:\n  - type: table\n    name: 'All Terms'\n    order:\n      - file.name\n      - note.average\n      - note.total_points\n      - note.graded_units\n      - note.total_units\n      - note.units_without_grade\n      - note.honors\n    columnSize:\n      file.name: 190\n      note.honors: 150\n    sort:\n      - property: file.name\n        direction: DESC\n",
+ "Academics/Tasks.md": "---\ncssclasses: [hq-page, hq-acad, wide]\n---\n```tracker\nheader\ntitle: Tasks\nsubtitle: Graded work and personal to-dos\nactions: task\n```\n\n```tracker\ntaskboard\n```\n\n```tracker\ntodos\n```\n\n> [!summary]- Every academic task as a table\n> ![[Tasks.base#All tasks, newest first]]\n",
+ "Finance/Accounts.md": "---\ncssclasses: [hq-page, hq-fin, wide]\n---\n```tracker\nheader\ntitle: Accounts\nsubtitle: Balances worked out from your transactions\nactions: account, transaction\n```\n\n```tracker\naccounts\n```\n",
+ "Finance/Bills & Recurring.md": "---\ncssclasses: [hq-page, hq-fin, wide]\n---\n```tracker\nheader\ntitle: Bills\nsubtitle: Recurring bills and subscriptions\nactions: bill, transaction\n```\n\n```tracker\nbills\n```\n",
+ "Finance/Budget.md": "---\ncssclasses: [hq-page, hq-fin, wide]\n---\n```tracker\nheader\ntitle: Budget\nsubtitle: Monthly limits per category\nactions: category, transaction\n```\n\n```tracker\nbudget\n```\n",
+ "Finance/Data/Accounts.base": "filters:\n  and:\n    - 'file.inFolder(\"Finance/Data/Accounts\")'\n    - 'file.ext == \"md\"'\nformulas:\n  start_fmt: 'if(note.starting_balance || note.starting_balance == 0, note.starting_balance.toFixed(2).replace(/\\B(?=(\\d{3})+(?!\\d))/g, \",\"), \"\")'\n  actual_fmt: 'if(note.actual_balance || note.actual_balance == 0, note.actual_balance.toFixed(2).replace(/\\B(?=(\\d{3})+(?!\\d))/g, \",\"), \"\")'\nproperties:\n  file.name:\n    displayName: 'Account'\n  note.kind:\n    displayName: 'Kind'\n  formula.start_fmt:\n    displayName: 'Starting Balance'\n  note.balance:\n    displayName: 'Balance'\n  note.in_goals:\n    displayName: 'In Goals'\n  note.free:\n    displayName: 'Free'\n  formula.actual_fmt:\n    displayName: 'Actual Balance'\n  note.actual_balance:\n    displayName: 'Actual Balance (type what your app shows)'\n  note.gap_vs_actual:\n    displayName: 'Gap vs Actual'\nviews:\n  - type: table\n    name: 'Account balances'\n    order:\n      - file.name\n      - note.balance\n      - note.free\n    columnSize:\n      file.name: 190\n    sort:\n      - property: note.kind\n        direction: ASC\n  - type: table\n    name: 'Accounts'\n    order:\n      - file.name\n      - note.kind\n      - note.balance\n      - note.in_goals\n      - note.free\n      - note.actual_balance\n      - note.gap_vs_actual\n    columnSize:\n      file.name: 190\n    sort:\n      - property: note.kind\n        direction: ASC\n  - type: table\n    name: 'Accounts with starting balances'\n    order:\n      - file.name\n      - note.kind\n      - formula.start_fmt\n      - note.balance\n      - note.in_goals\n      - note.free\n      - formula.actual_fmt\n      - note.gap_vs_actual\n    columnSize:\n      file.name: 190\n",
+ "Finance/Data/Bills.base": "filters:\n  and:\n    - 'file.inFolder(\"Finance/Data/Bills\")'\n    - 'file.ext == \"md\"'\nformulas:\n  days_until_due: 'if(!note.next_due, \"\", ((number(note.next_due) - number(today())) / 86400000).round())'\n  due_status: 'if(note.active != true, \"Paused\", if(!note.next_due, \"Upcoming\", if(((number(note.next_due) - number(today())) / 86400000).round() < 0, \"Overdue\", if(((number(note.next_due) - number(today())) / 86400000).round() <= 7, \"Due soon\", \"Upcoming\"))))'\n  amount_fmt: 'if(note.amount || note.amount == 0, note.amount.toFixed(2).replace(/\\B(?=(\\d{3})+(?!\\d))/g, \",\"), \"\")'\n  monthly_fmt: 'if(note.monthly_equivalent || note.monthly_equivalent == 0, note.monthly_equivalent.toFixed(2).replace(/\\B(?=(\\d{3})+(?!\\d))/g, \",\"), \"\")'\nproperties:\n  file.name:\n    displayName: 'Bill / Subscription'\n  formula.amount_fmt:\n    displayName: 'Amount'\n  note.amount:\n    displayName: 'Amount (editable)'\n  note.frequency:\n    displayName: 'Frequency'\n  note.first_due:\n    displayName: 'First / Next Due Date'\n  note.next_due:\n    displayName: 'Next Due'\n  formula.days_until_due:\n    displayName: 'Days Until Due'\n  formula.due_status:\n    displayName: 'Due Status'\n  note.pay_from:\n    displayName: 'Pay From'\n  note.budget_category:\n    displayName: 'Category'\n  formula.monthly_fmt:\n    displayName: 'Monthly Equivalent'\n  note.active:\n    displayName: 'Active'\nviews:\n  - type: table\n    name: 'Bills and subscriptions'\n    order:\n      - file.name\n      - note.amount\n      - note.frequency\n      - note.first_due\n      - note.next_due\n      - formula.days_until_due\n      - formula.due_status\n      - note.pay_from\n      - note.budget_category\n      - formula.monthly_fmt\n      - note.active\n    columnSize:\n      file.name: 190\n      note.amount: 160\n      note.frequency: 110\n      note.next_due: 130\n    sort:\n      - property: note.first_due\n        direction: ASC\n    summaries:\n      note.monthly_equivalent: Sum\n  - type: table\n    name: 'Bills due within 7 days'\n    filters:\n      and:\n        - 'note.active == true && note.next_due >= today() && note.next_due <= today() + \"7d\"'\n    order:\n      - file.name\n      - formula.amount_fmt\n      - note.next_due\n      - formula.days_until_due\n      - note.pay_from\n    columnSize:\n      file.name: 190\n      formula.amount_fmt: 120\n      note.next_due: 130\n    sort:\n      - property: note.next_due\n        direction: ASC\n",
+ "Finance/Data/Categories.base": "filters:\n  and:\n    - 'file.inFolder(\"Finance/Data/Categories\")'\n    - 'file.ext == \"md\"'\nformulas:\n  limit_fmt: 'if(note.monthly_limit || note.monthly_limit == 0, note.monthly_limit.toFixed(2).replace(/\\B(?=(\\d{3})+(?!\\d))/g, \",\"), \"\")'\nproperties:\n  note.category:\n    displayName: 'Category'\n  file.name:\n    displayName: 'Category'\n  note.kind:\n    displayName: 'Kind'\n  formula.limit_fmt:\n    displayName: 'Monthly Limit'\n  note.monthly_limit:\n    displayName: 'Monthly Limit (editable)'\n  note.spent:\n    displayName: 'Spent'\n  note.left:\n    displayName: 'Left'\n  note.pct_used:\n    displayName: '% Used'\n  note.status:\n    displayName: 'Status'\nviews:\n  - type: table\n    name: 'Budget this month'\n    filters:\n      and:\n        - 'note.kind == \"Expense\"'\n    order:\n      - file.name\n      - formula.limit_fmt\n      - note.spent\n      - note.left\n      - note.pct_used\n      - note.status\n    columnSize:\n      file.name: 190\n      note.status: 130\n    sort:\n      - property: note.monthly_limit\n        direction: DESC\n  - type: table\n    name: 'Monthly budgets'\n    order:\n      - file.name\n      - note.kind\n      - note.monthly_limit\n      - note.spent\n      - note.left\n      - note.pct_used\n      - note.status\n    columnSize:\n      file.name: 190\n      note.status: 130\n    sort:\n      - property: note.kind\n        direction: ASC\n      - property: note.monthly_limit\n        direction: DESC\n    summaries:\n      note.monthly_limit: Sum\n  - type: table\n    name: 'Over budget or near limit'\n    filters:\n      or:\n        - 'note.status == \"OVER BUDGET\"'\n        - 'note.status == \"Near limit\"'\n    order:\n      - file.name\n      - formula.limit_fmt\n      - note.spent\n      - note.left\n      - note.pct_used\n      - note.status\n    columnSize:\n      file.name: 190\n      note.status: 130\n",
+ "Finance/Data/Dashboard.md": "---\nreport_month:\n---\nThe month the finance pages show. Leave `report_month` blank for the current month; the month picker on Finance and Budget sets it for you.\n",
+ "Finance/Data/Savings Goals.base": "filters:\n  and:\n    - 'file.inFolder(\"Finance/Data/Savings Goals\")'\n    - 'file.ext == \"md\"'\nformulas:\n  target_fmt: 'if(note.target || note.target == 0, note.target.toFixed(2).replace(/\\B(?=(\\d{3})+(?!\\d))/g, \",\"), \"\")'\n  bar: 'if(note.target, \"▓\".repeat(min(max((note.progress_pct / 10).floor(), 0), 10)) + \"░\".repeat(10 - min(max((note.progress_pct / 10).floor(), 0), 10)), \"\")'\nproperties:\n  file.name:\n    displayName: 'Goal'\n  note.goal:\n    displayName: 'Goal'\n  formula.target_fmt:\n    displayName: 'Target'\n  note.target:\n    displayName: 'Target (editable)'\n  note.deadline:\n    displayName: 'Deadline'\n  note.saved:\n    displayName: 'Saved'\n  note.left_to_save:\n    displayName: 'Left to Save'\n  note.progress:\n    displayName: 'Progress'\n  note.months_left:\n    displayName: 'Months Left'\n  note.monthly_saving_needed:\n    displayName: 'Monthly Saving Needed'\n  note.goal_status:\n    displayName: 'Goal Status'\n  note.this_month:\n    displayName: 'This Month'\n  formula.bar:\n    displayName: 'Progress bar'\nviews:\n  - type: table\n    name: 'Savings goals'\n    filters:\n      and:\n        - 'note.goal'\n    order:\n      - file.name\n      - note.saved\n      - formula.target_fmt\n      - note.progress\n      - note.goal_status\n    columnSize:\n      file.name: 190\n      note.goal_status: 130\n  - type: table\n    name: 'All goal details'\n    filters:\n      and:\n        - 'note.goal'\n    order:\n      - file.name\n      - note.target\n      - note.deadline\n      - note.saved\n      - note.left_to_save\n      - note.progress\n      - formula.bar\n      - note.months_left\n      - note.monthly_saving_needed\n      - note.goal_status\n      - note.this_month\n    columnSize:\n      file.name: 190\n      note.goal_status: 130\n",
+ "Finance/Data/Transactions.base": "filters:\n  and:\n    - 'file.inFolder(\"Finance/Data/Transactions\")'\n    - 'file.ext == \"md\"'\nformulas:\n  txn: 'file.asLink(if(note.description, note.description, file.name))'\n  amount_fmt: 'if(note.amount || note.amount == 0, note.amount.toFixed(2).replace(/\\B(?=(\\d{3})+(?!\\d))/g, \",\"), \"\")'\nproperties:\n  formula.txn:\n    displayName: 'Description'\n  note.date:\n    displayName: 'Date'\n  note.type:\n    displayName: 'Type'\n  formula.amount_fmt:\n    displayName: 'Amount'\n  note.amount:\n    displayName: 'Amount (editable)'\n  note.category:\n    displayName: 'Category'\n  note.account:\n    displayName: 'Account (From)'\n  note.to_account:\n    displayName: 'To Account'\n  note.savings_goal:\n    displayName: 'Savings Goal'\n  note.fix_needed:\n    displayName: 'Fix Needed'\n  note.notes:\n    displayName: 'Notes'\n  note.month:\n    displayName: 'Month'\nviews:\n  - type: table\n    name: 'All transactions'\n    order:\n      - note.date\n      - formula.txn\n      - note.type\n      - note.amount\n      - note.category\n      - note.account\n      - note.to_account\n      - note.savings_goal\n      - note.fix_needed\n      - note.notes\n    columnSize:\n      note.date: 130\n      formula.txn: 250\n      note.type: 130\n      note.amount: 160\n      note.category: 170\n      note.account: 140\n      note.to_account: 140\n      note.fix_needed: 230\n    sort:\n      - property: note.date\n        direction: DESC\n  - type: table\n    name: 'Last 7 days'\n    filters:\n      and:\n        - 'note.date >= today() - \"7d\"'\n    order:\n      - note.date\n      - formula.txn\n      - note.type\n      - formula.amount_fmt\n      - note.category\n      - note.account\n      - note.to_account\n    columnSize:\n      note.date: 130\n      formula.txn: 250\n      note.type: 130\n      formula.amount_fmt: 120\n      note.category: 170\n      note.account: 140\n      note.to_account: 140\n    sort:\n      - property: note.date\n        direction: DESC\n  - type: table\n    name: 'Transactions needing fixes'\n    filters:\n      and:\n        - 'note.fix_needed != \"OK\"'\n    order:\n      - formula.txn\n      - note.date\n      - note.type\n      - formula.amount_fmt\n      - note.fix_needed\n    columnSize:\n      formula.txn: 250\n      note.date: 130\n      note.type: 130\n      formula.amount_fmt: 120\n      note.fix_needed: 230\n  - type: table\n    name: 'By month'\n    groupBy:\n      property: note.month\n      direction: ASC\n    order:\n      - note.date\n      - formula.txn\n      - note.type\n      - formula.amount_fmt\n      - note.category\n      - note.account\n      - note.to_account\n    columnSize:\n      note.date: 130\n      formula.txn: 250\n      note.type: 130\n      formula.amount_fmt: 120\n      note.category: 170\n      note.account: 140\n      note.to_account: 140\n    sort:\n      - property: note.date\n        direction: DESC\n  - type: table\n    name: 'This account'\n    filters:\n      or:\n        - 'note.account == this'\n        - 'note.to_account == this'\n    order:\n      - note.date\n      - formula.txn\n      - note.type\n      - formula.amount_fmt\n      - note.category\n      - note.account\n      - note.to_account\n      - note.savings_goal\n    columnSize:\n      note.date: 130\n      formula.txn: 250\n      note.type: 130\n      formula.amount_fmt: 120\n      note.category: 170\n      note.account: 140\n      note.to_account: 140\n    sort:\n      - property: note.date\n        direction: DESC\n  - type: table\n    name: 'This category'\n    filters:\n      and:\n        - 'note.category == this'\n    groupBy:\n      property: note.month\n      direction: ASC\n    order:\n      - note.date\n      - formula.txn\n      - note.type\n      - formula.amount_fmt\n      - note.category\n      - note.account\n      - note.to_account\n    columnSize:\n      note.date: 130\n      formula.txn: 250\n      note.type: 130\n      formula.amount_fmt: 120\n      note.category: 170\n      note.account: 140\n      note.to_account: 140\n    sort:\n      - property: note.date\n        direction: DESC\n  - type: table\n    name: 'This goal'\n    filters:\n      and:\n        - 'note.savings_goal == this'\n    order:\n      - note.date\n      - formula.txn\n      - note.type\n      - formula.amount_fmt\n      - note.category\n      - note.account\n      - note.to_account\n    columnSize:\n      note.date: 130\n      formula.txn: 250\n      note.type: 130\n      formula.amount_fmt: 120\n      note.category: 170\n      note.account: 140\n      note.to_account: 140\n    sort:\n      - property: note.date\n        direction: DESC\n",
+ "Finance/Finance Overview.md": "---\ncssclasses: [hq-page, hq-fin, wide]\n---\n```tracker\nheader\ntitle: Finance\nsubtitle: What you can spend, and where it went\nactions: transaction\n```\n\n```tracker\nwallet\n```\n\n```tracker\nfinance-checks\n```\n\n```tracker\nfinance-home\n```\n",
+ "Finance/Reports.md": "---\ncssclasses: [hq-page, hq-fin, wide]\n---\n```tracker\nheader\ntitle: Reports\nsubtitle: Month by month: what came in, what went out, and where it went\n```\n\n```tracker\nreport-summary\n```\n\n```tracker\ncashflow-chart\n```\n\n```tracker\ncategory-trend\n```\n\n```tracker\ncashflow\n```\n",
+ "Finance/Savings Goals.md": "---\ncssclasses: [hq-page, hq-fin, wide]\n---\n```tracker\nheader\ntitle: Savings goals\nsubtitle: Money set aside stays in its account but is not free to spend\nactions: goal, transaction\n```\n\n```tracker\ngoals\n```\n",
+ "Finance/Transactions.md": "---\ncssclasses: [hq-page, hq-fin, wide]\n---\n```tracker\nheader\ntitle: Transactions\nsubtitle: Search, filter, or click one to edit\nactions: transaction\n```\n\n```tracker\ntxn-history\n```\n\n> [!summary]- Every transaction as a table\n> ![[Transactions.base#All transactions]]\n",
+ "Guide.md": "---\ncssclasses: [hq-page]\n---\n```tracker\nheader\ntitle: Guide\n```\n\n## Getting started\n1. **Settings → Student Tracker** holds your grading system, term structure, currency, language and week start. The setup that opens in a new vault asks for the important ones.\n2. **Courses → New term**, then **Add course** for each class, with its grade components and weights from the syllabus.\n3. Add assessments under each component. Type scores in place as they come back.\n4. **Accounts → Add account** for each place your money is, and **Budget → Add category** for what you spend on.\n\nTo look around first, run **Student Tracker: Load sample data** from the command palette. **Remove sample data** moves only the sample notes to the trash.\n\n## How grades are worked out\n- **Earned so far:** points already secured. Unscored work adds nothing yet, and a blank score never counts as zero.\n- **Projected:** your average on scored work, weighted by component and scaled to 100%. It assumes the rest goes the same way.\n- **Official:** the grade your school records. It replaces the calculated one.\n- **Cutoffs:** each course can list the minimum percentage for each grade (Edit course). Courses without their own cutoffs use the defaults in Settings. No grade is calculated where the cutoffs can't decide it; nothing is assumed.\n- **Term average** (GPA, GWA, QPI or whatever you call it): grade points × units, divided by graded units. Withdrawals leave a course out entirely. Other non-grades, such as incomplete, count as units without a grade.\n- **Honors** are optional. Add bands in Settings; a term with no graded units has no average and no honors.\n- **Estimates** for work not yet returned live in `Academics/Grade estimates.json`. They're never copied into your notes, and they're ignored once a real score is recorded.\n\n## Money\n- **Balance:** starting balance + income + refunds − expenses + transfers in − transfers out.\n- **Free to spend:** balance minus money set aside in savings goals. Money owed to you is kept apart.\n- **Transfers** between your own accounts are never income or spending.\n- **Balance adjustments** (a category of kind Adjustment) correct an account to match its app. They're never income, spending or budget.\n- Type what your bank app shows into **App shows** on Accounts to see the gap. Don't store passwords, PINs or card numbers in this vault.\n- **Bills** roll their next due date forward from the first due date and how often they repeat. **Pay** logs a normal expense.\n\n## Dates and the calendar\n- Items with a date show on the Calendar: class work, exams, bills, and to-dos from the Inbox with a due date.\n- Days left and due status are worked out when a page is shown, so notes don't change just because a day passed.\n- Pasting assessment rows reads dates as set in Settings; `2030-03-04` always works.\n\n## Your data\nEvery record is a Markdown note with properties in `Academics/Data` and `Finance/Data`. The plugin writes calculated properties (grades, balances) and updates them when their inputs change; edit the inputs, not those. **Export all data as CSV** writes one file per table to `System/Exports`.\n",
+ "Home.md": "---\ncssclasses: [hq-page, wide, hq-home-page]\n---\n```tracker\nheader\ntitle: {status}\nactions: expense, task\nbuttons: split\n```\n\n```tracker\nhome\n```\n",
+ "Inbox.md": "---\ncssclasses: [hq-page, hq-editable]\n---\n```tracker\nheader\ntitle: Inbox\nsubtitle: Personal to-dos. Graded work goes in Add task\nactions: task\n```\nOne to-do per line, for example `- [ ] Buy printer ink due 2030-03-10`.\n\n\n",
+ "Review.md": "---\ncssclasses: [hq-page, wide]\n---\n```tracker\nheader\ntitle: Review\nsubtitle: Things that need a decision\n```\n\n```tracker\nreview\n```\n"
+};
+
+// =====================================================================
+// Shared settings and tracker pages.
+//
+// Grading, currency and region live in one note in the vault, so every device
+// that syncs it agrees. The last settings that worked are also kept in this
+// device's plugin data. Calculated values are written into notes only while
+// the shared settings are certain (state "ok"). Every other state shows a
+// banner, keeps the stored grades as they are, and offers a way out:
+//   new       no records and no settings yet: setup
+//   unknown   records exist, but this device was never told the settings
+//   missing   the note was here before and is gone (deleted, or not synced yet)
+//   broken    the note cannot be read, or a value in it makes no sense
+//   edited    the grading part was changed by hand: confirm before using it
+//   clash     the note does not match the grades stored in the vault
+// =====================================================================
+const SHARED_PATH = 'Student Tracker settings.md';
+const SHARED_BODY = `
+Student Tracker keeps the settings that all your devices share in this note. Change them in **Settings → Student Tracker**, not here.
+
+If this note is deleted or edited by mistake, your grades stay as they are. Open any tracker page and choose what to do.
+`;
+const shareReady = (P) => P.share.state === 'ok';
+const shareHeld = (P) => ['unknown', 'missing', 'broken', 'edited', 'clash'].includes(P.share.state);
+// Nothing on this device says how grades work here, so no figure can be trusted
+const shareBlind = (P) => shareHeld(P) && !P.hqData.noteSeen;
+const hasRecords = (R) => Object.entries(R).some(([k, l]) => k !== 'dashboard' && l.length);
+const systemRegion = () => { try { return new Intl.NumberFormat().resolvedOptions().locale; } catch (e) { return ''; } };
+
+function yamlBlock(o) {
+  const v = (x) => (x === null ? '' : typeof x === 'string' ? ' ' + JSON.stringify(x) : ' ' + String(x));
+  return ['---', ...Object.entries(o).flatMap(([k, x]) => (Array.isArray(x) ? (x.length ? [`${k}:`, ...x.map((i) => `  -${v(i)}`)] : [`${k}: []`]) : [`${k}:${v(x)}`])), '---', ''].join('\n');
+}
+const FM_RE = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
+async function shareRead(P) {
+  const f = P.app.vault.getAbstractFileByPath(SHARED_PATH);
+  if (!(f instanceof TFile)) return null;
+  const text = await P.app.vault.read(f), m = FM_RE.exec(text);
+  let fm = null; try { fm = m ? parseYaml(m[1]) : null; } catch (e) { fm = null; }
+  return Object.assign({ text }, HQCore.settingsFromNote(fm));
+}
+// Use settings on this device and remember them as the last ones that worked
+async function shareAdopt(P, s) {
+  Object.assign(CFG, s, { onboarded: true, noteSeen: true });
+  FMT_CACHE.clear(); P.share = { state: 'ok', problems: [], pending: null, text: P.share.text };
+  await P.saveData(P.hqData);
+}
+// Write the current settings to the note. Text you added below the settings is kept.
+async function shareSave(P) {
+  if (!CFG.locale) CFG.locale = systemRegion(); // a blank region means something different on each device
+  const block = yamlBlock(HQCore.noteFromSettings(CFG));
+  const f = P.app.vault.getAbstractFileByPath(SHARED_PATH);
+  const put = (old) => { const t = block + (FM_RE.test(old) ? old.replace(FM_RE, '') : old); P.share.text = t; return t; };
+  if (f instanceof TFile) await P.app.vault.process(f, put);
+  else await P.app.vault.create(SHARED_PATH, put(SHARED_BODY));
+  CFG.noteSeen = true;
+  P.share.state = 'ok'; P.share.problems = []; P.share.pending = null;
+  await P.saveData(P.hqData);
+}
+// Decide what a note that was just read means for this device
+async function shareJudge(P, got) {
+  const s = P.share, hold = (state, problems) => { s.state = state; s.problems = problems || []; s.pending = got.settings; };
+  s.text = got.text;
+  if (!got.settings) return hold('broken', got.problems);
+  if (!got.checked) return hold('edited');
+  const fit = HQCore.gradesFit(P.collect(), got.settings.grading);
+  const same = CFG.noteSeen && HQCore.gradingKey(got.settings) === HQCore.gradingKey(CFG);
+  if (fit.clash.length && !same) return hold('clash', fit.clash);
+  await shareAdopt(P, got.settings);
+}
+async function shareStart(P) {
+  try { await shareDecide(P); } catch (e) { console.error('Student Tracker: settings note', e); P.share.state = 'broken'; P.share.problems = ['The note could not be opened.']; }
+}
+async function shareDecide(P) {
+  const got = await shareRead(P);
+  if (got) return shareJudge(P, got);
+  const R = P.records, raw = P.savedRaw;
+  if (CFG.noteSeen) { P.share.state = 'missing'; return; }
+  if (!hasRecords(R)) { P.share.state = 'new'; return; }
+  // Upgrading from a version without the note: start it from this device's own settings, if they
+  // were really set here or already explain the stored grades, and nothing contradicts them
+  const fit = HQCore.gradesFit(R, CFG.grading);
+  if (raw && raw.grading && !fit.clash.length && (raw.onboarded === true || fit.agree > 0)) { await shareSave(P); return; }
+  P.share.state = 'unknown'; P.share.problems = raw && raw.onboarded ? fit.clash : [];
+}
+// The note was created, edited, synced, renamed or deleted
+function shareChanged(P) {
+  P.shareQ = (P.shareQ || Promise.resolve()).then(async () => {
+    const got = await shareRead(P);
+    if (got && got.text === P.share.text && shareReady(P)) return; // our own save
+    if (got) await shareJudge(P, got); else if (P.share.state !== 'new') { P.share.state = CFG.noteSeen ? 'missing' : 'unknown'; P.share.problems = []; P.share.pending = null; P.share.text = null; }
+    await P.recompute();
+  }).catch((e) => { console.error('Student Tracker: settings note', e); P.share.state = 'broken'; P.share.problems = ['The note could not be opened.']; });
+  return P.shareQ;
+}
+// A clash can settle itself: another device changed the scale, and its new grades have now synced too
+async function shareRecheck(P) {
+  if (P.share.pending && !HQCore.gradesFit(P.records, P.share.pending.grading).clash.length) { await shareAdopt(P, P.share.pending); P.again = true; }
+}
+
+const SHARE_TEXT = {
+  unknown: ['This device does not know your grading settings yet', 'Your grades are safe and nothing has been changed. If you use Student Tracker on another device, update it there, open it once, and let your vault sync. Otherwise choose your settings here.'],
+  missing: ['The settings note is missing', 'Your grades are safe. If your vault is still syncing, wait a moment. If the note was deleted, put it back.'],
+  broken: ['The settings note cannot be read', 'Your grades are safe and stay as they are until this is fixed.'],
+  edited: ['The grading settings were edited by hand', 'Your grades have not been recalculated. Was this change on purpose?'],
+  clash: ['The settings note does not match your stored grades', 'Two devices may have used different settings. Nothing has been changed. Choose which settings are right.'],
+};
+function shareBanner(el, P, after) {
+  const s = P.share, t = SHARE_TEXT[s.state]; if (!t) return;
+  const b = el.createDiv({ cls: 'hq-hold', attr: { role: 'alert' } });
+  b.createEl('strong', { text: t[0] }); b.createEl('p', { text: t[1] });
+  if (s.problems.length) b.createEl('p', { cls: 'hq-hold-why', text: s.state === 'broken' ? s.problems.slice(0, 3).join(' ') : `Grades that do not match: ${s.problems.slice(0, 5).join(', ')}${s.problems.length > 5 ? ` and ${s.problems.length - 5} more` : ''}.` });
+  const bar = b.createDiv({ cls: 'hq-hold-acts' });
+  const btn = (text, run, main) => { const x = bar.createEl('button', { cls: main ? 'mod-cta' : '', text }); x.addEventListener('click', async () => { x.disabled = true; try { await run(); } catch (e) { console.error(e); new Notice('Could not save the settings note'); } if (after) after(); }); };
+  const known = CFG.noteSeen || CFG.onboarded;
+  if (s.pending) btn(s.state === 'edited' ? 'Use the edited settings' : 'Use the settings in the note', async () => { await shareAdopt(P, s.pending); await P.saveSettings(); }, !known);
+  if (known) btn(s.state === 'missing' ? 'Put it back' : s.state === 'unknown' ? 'Use this device’s settings' : 'Keep the last working settings', () => P.saveSettings(), true);
+  if (!known || s.state === 'unknown') btn('Choose settings', async () => new SetupModal(P).open(), !known && !s.pending);
+}
+
+// ---------- pages ----------
+// PAGES is filled in by build.sh from vault/: the notes and tables that make up the tracker's screens.
+// If your vault already has a different note at one of these paths, ours goes in this folder instead.
+const ALT_ROOT = 'Student Tracker/';
+const pageOf = (path) => (path.startsWith(ALT_ROOT) && path.slice(ALT_ROOT.length) in PAGES ? path.slice(ALT_ROOT.length) : path);
+function pagePath(P, path) { return path in PAGES && P.app.vault.getAbstractFileByPath(ALT_ROOT + path) ? ALT_ROOT + path : path; }
+function openPath(P, path, newTab) {
+  const p = pagePath(P, path);
+  // Obsidian would create a blank note for a missing page; offer the real one instead
+  if (path in PAGES && !P.app.vault.getAbstractFileByPath(p)) { offerPages(P, true, path); return; }
+  P.app.workspace.openLinkText(p, '', newTab);
+}
+const missingPages = (P) => Object.keys(PAGES).filter((p) => !P.app.vault.getAbstractFileByPath(pagePath(P, p)));
+// What would be created, and where. A path already used by another note is never written to.
+async function planPages(P) {
+  const out = [];
+  for (const p of Object.keys(PAGES)) {
+    if (P.app.vault.getAbstractFileByPath(ALT_ROOT + p)) continue;
+    const f = P.app.vault.getAbstractFileByPath(p);
+    if (!f) { out.push({ page: p, path: p }); continue; }
+    if (!p.endsWith('.md') || p === DASHBOARD) continue; // tables and the month setting are only ever ours
+    const t = f instanceof TFile ? await P.app.vault.cachedRead(f) : '';
+    const css = [].concat(((P.app.metadataCache.getFileCache(f) || {}).frontmatter || {}).cssclasses || []);
+    if (!/```tracker/.test(t) && !css.includes('hq-page')) out.push({ page: p, path: ALT_ROOT + p, taken: true });
+  }
+  return out;
+}
+async function createPages(P, plan) {
+  let n = 0;
+  for (const x of plan) {
+    if (P.app.vault.getAbstractFileByPath(x.path)) continue;
+    let folder = '';
+    for (const part of x.path.split('/').slice(0, -1)) { folder = folder ? `${folder}/${part}` : part; if (!P.app.vault.getAbstractFileByPath(folder)) await P.app.vault.createFolder(folder); }
+    await P.app.vault.create(x.path, PAGES[x.page]); n++;
+  }
+  return n;
+}
+async function offerPages(P, asked, then) {
+  const plan = await planPages(P);
+  if (!plan.length) { if (then) P.open(then); else if (asked) new Notice('Every tracker page is already in this vault.'); return; }
+  const taken = plan.filter((x) => x.taken).length;
+  new ConfirmModal(P, {
+    title: `Create ${plan.length} tracker pages?`, confirm: 'Create pages',
+    body: ['These notes are the tracker’s screens. Nothing you already have is changed or replaced.', ...(taken ? [`${taken} of these names are already used by your own notes, so ours go in the "Student Tracker" folder.`] : [])],
+    list: plan.map((x) => x.path), note: 'You can delete them any time',
+    run: async () => { const n = await createPages(P, plan); new Notice(`Created ${n} pages`); P.open(then || 'Home.md'); },
+  }).open();
+}
 // =====================================================================
 // Settings: school, grading system, terms, money and dates; the settings
 // screen, first-run setup, account and category forms, and sample data.
@@ -1282,6 +1613,8 @@ const DEFAULT_SETTINGS = {
   datePaste: 'MDY', // how pasted dates like 03/04/2030 are read: MDY or DMY
   submissionTypes: ['In person', 'Online'],
   onboarded: false,
+  setupLater: false, // this device only: setup was put off
+  noteSeen: false, // this device only: the shared settings note has been read or written here
   dismissed: {},
 };
 // The live settings object (the plugin's saved data). Replaced on load.
@@ -1389,10 +1722,19 @@ function emptyState(parent, text, action) {
 // =====================================================================
 class TrackerSettingTab extends PluginSettingTab {
   constructor(app, plugin) { super(app, plugin); this.plugin = plugin; }
-  async save(redraw) { await this.plugin.saveSettings(); if (redraw) this.display(); }
+  // Typing saves once, shortly after the last key; buttons and menus save at once
+  async save(redraw) {
+    window.clearTimeout(this.saveT); this.saveT = 0;
+    if (redraw) { await this.plugin.saveSettings(); this.display(); return; }
+    this.saveT = window.setTimeout(() => { this.saveT = 0; this.plugin.saveSettings(); }, 600);
+  }
+  hide() { if (this.saveT) { window.clearTimeout(this.saveT); this.saveT = 0; this.plugin.saveSettings(); } super.hide && super.hide(); }
   display() {
     const c = this.containerEl; c.empty();
     const P = this.plugin;
+    // While the shared settings are in question, settle that first: a change here could overwrite the right ones
+    if (shareHeld(P)) { shareBanner(c, P, () => this.display()); return; }
+    c.createDiv({ cls: 'setting-item-description', text: `These settings are kept in the note "${SHARED_PATH}", so every device that syncs this vault uses the same ones.` });
 
     new Setting(c).setName('School').setDesc('Shown on Home. Optional.').addText((t) => t.setPlaceholder('School name').setValue(CFG.schoolName).onChange(async (v) => { CFG.schoolName = v.trim(); await this.save(); }));
 
@@ -1467,6 +1809,8 @@ class TrackerSettingTab extends PluginSettingTab {
     const n = sampleFiles(P).length;
     new Setting(c).setName('Sample data').setDesc(n ? `${n} sample notes are in the vault. Removing them moves only notes marked as sample to the trash.` : 'Made-up courses, scores and transactions to try things out. Every sample note is marked, so it can be removed in one step.')
       .addButton((b) => b.setButtonText(n ? 'Remove sample data' : 'Load sample data').onClick(() => (n ? clearSample(P, () => this.display()) : loadSample(P).then(() => this.display()))));
+    const miss = missingPages(P).length;
+    new Setting(c).setName('Pages').setDesc(miss ? `${miss} tracker pages are not in this vault.` : 'Every tracker page is in this vault.').addButton((b) => b.setButtonText('Create missing pages').onClick(() => offerPages(P, true)));
     new Setting(c).setName('Setup').setDesc('Walk through the first-run steps again.').addButton((b) => b.setButtonText('Open setup').onClick(() => new SetupModal(P).open()));
   }
 }
@@ -1494,7 +1838,7 @@ class SetupModal extends Modal {
       const s = c.createDiv({ cls: 'hq-setup-alt' });
       s.appendText('Just looking around? ');
       const b = s.createEl('button', { cls: 'hq-link-btn', text: 'Load sample data instead' });
-      b.addEventListener('click', async () => { await this.applyBasics(); CFG.onboarded = true; await P.saveSettings(); this.close(); await loadSample(P); });
+      b.addEventListener('click', async () => { if (!(await this.applyBasics())) return; CFG.onboarded = true; await P.saveSettings(); this.close(); await loadSample(P); offerPages(P, false, 'Home.md'); });
     } else if (this.step === 1) {
       new Setting(c).setName('Term structure').addDropdown((d) => { for (const [k, x] of Object.entries(TERM_PRESETS)) d.addOption(k, x.label); d.setValue(v.termPreset).onChange((s) => { v.termPreset = s; if (TERM_PRESETS[s].periods) v.periods = TERM_PRESETS[s].periods.join(', '); this.draw(); }); });
       if (v.termPreset === 'custom') text('Periods', 'periods', { desc: 'In order, separated by commas' });
@@ -1516,19 +1860,28 @@ class SetupModal extends Modal {
     this.msg = c.createDiv({ cls: 'hq-form-msg', attr: { role: 'alert' } });
     const foot = c.createDiv({ cls: 'hq-form-foot' });
     if (this.step > 0) foot.createEl('button', { text: 'Back' }).addEventListener('click', () => { this.step--; this.draw(); });
-    else foot.createEl('button', { text: 'Later' }).addEventListener('click', () => this.close());
+    else foot.createEl('button', { text: 'Later' }).addEventListener('click', async () => { CFG.setupLater = true; await P.saveData(P.hqData); this.close(); });
     const next = foot.createEl('button', { cls: 'mod-cta', text: this.step === steps.length - 1 ? 'Finish' : 'Next' });
     next.addEventListener('click', async () => { next.disabled = true; try { await this.next(); } catch (e) { console.error(e); this.msg.setText('Could not save: ' + e.message); } finally { next.disabled = false; } });
   }
   async applyBasics() {
     const v = this.v;
+    // Grades already stored here must match the chosen scale; the first press explains, a second press goes ahead
+    const pick = v.preset === CFG.gradingPreset ? CFG.grading : HQCore.GRADING_PRESETS[v.preset];
+    const fit = pick ? HQCore.gradesFit(this.plugin.collect(), pick) : { clash: [] };
+    if (fit.clash.length && this.sure !== v.preset) {
+      this.sure = v.preset;
+      this.msg.setText(`The grades stored in this vault do not match this system (${fit.clash.slice(0, 3).join(', ')}). Pick the one your other device uses, or press again to use this one and recalculate every grade.`);
+      return false;
+    }
     CFG.schoolName = v.school.trim();
     if (HQCore.GRADING_PRESETS[v.preset] && v.preset !== CFG.gradingPreset) { CFG.gradingPreset = v.preset; CFG.grading = deepCopy(HQCore.GRADING_PRESETS[v.preset]); }
     await this.plugin.saveSettings();
+    return true;
   }
   async next() {
     const v = this.v, P = this.plugin;
-    if (this.step === 0) { await this.applyBasics(); this.step++; this.draw(); return; }
+    if (this.step === 0) { if (!(await this.applyBasics())) return; this.step++; this.draw(); return; }
     if (this.step === 1) {
       const periods = v.periods.split(',').map((x) => x.trim()).filter(Boolean);
       const y = Number(v.year);
@@ -1555,7 +1908,8 @@ class SetupModal extends Modal {
     CFG.onboarded = true; await P.saveSettings();
     this.close();
     new Notice('All set. Add grade components on the Courses page.');
-    P.open(v.course.trim() ? 'Academics/Courses.md' : 'Home.md');
+    const go = v.course.trim() ? 'Academics/Courses.md' : 'Home.md';
+    if (missingPages(P).length) offerPages(P, false, go); else P.open(go);
   }
 }
 
@@ -1631,6 +1985,7 @@ function sampleFiles(plugin) {
 }
 async function loadSample(P) {
   if (sampleFiles(P).length) { new Notice('Sample data is already loaded.'); return; }
+  if (P.share.state === 'new') await shareSave(P); // an empty vault: start from the settings shown in setup
   const today = HQCore.parseDate(todayStr()), day = (n) => HQCore.ymd(new Date(today.getFullYear(), today.getMonth(), today.getDate() + n));
   const y = today.getMonth() < 6 ? today.getFullYear() - 1 : today.getFullYear();
   const sampleTag = { lines: SAMPLE };
@@ -1785,7 +2140,7 @@ function openCourse(plugin, path) {
   if (c && courseTerm(c)) store.set('view-term', courseTerm(c));
   store.set('view-course', path);
   const leaf = plugin.app.workspace.getActiveViewOfType(MarkdownView);
-  if (leaf && leaf.file && leaf.file.path === 'Academics/Courses.md') rerender(plugin); else plugin.open('Academics/Courses.md');
+  if (leaf && leaf.file && pageOf(leaf.file.path) === 'Academics/Courses.md') rerender(plugin); else plugin.open('Academics/Courses.md');
 }
 
 // ---------- small UI pieces ----------
@@ -2727,6 +3082,7 @@ function decisions(plugin, res, scope) {
     const wait = R.tasks.filter((t) => needsScore(plugin, t) && taskInActiveTerm(plugin, t)).sort((a, b) => String(a.fm.date || '').localeCompare(String(b.fm.date || '')));
     if (wait.length) out.push({ sev: 'warning', scope: 'acad', kind: 'awaiting', affects: 'avg', short: `${wait.length} ${wait.length === 1 ? 'score' : 'scores'} not entered`, title: `${wait.length} finished ${wait.length === 1 ? 'assessment is' : 'assessments are'} awaiting a score`, note: 'Done, but no score is recorded, so the grade does not count them yet.', links: wait.map((t) => [taskLabel(t), t.path]) });
   }
+  if (!scope && (plugin.conflicts || []).length) out.push({ sev: 'warning', scope: 'all', title: `${plugin.conflicts.length} synced ${plugin.conflicts.length === 1 ? 'copy is' : 'copies are'} not counted`, note: 'Your sync tool saved two versions of a note. Keep the right one and delete the other.', links: plugin.conflicts.map((p) => [p.split('/').pop().replace(/\.md$/, ''), p]) });
   if (scope !== 'acad') {
     for (const a of R.accounts) {
       const f = F.get(a.path) || {};
@@ -3887,8 +4243,8 @@ function menuItem(m, title, icon, fn, o = {}) {
 // Click opens the in-app editor; Cmd/Ctrl-click or middle-click still opens the note
 function editLink(plugin, el, path, edit) {
   el.addClass('hq-clickable');
-  el.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); if (e.metaKey || e.ctrlKey) plugin.app.workspace.openLinkText(path, '', true); else edit(); });
-  el.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); plugin.app.workspace.openLinkText(path, '', true); } });
+  el.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); if (e.metaKey || e.ctrlKey) openPath(plugin, path, true); else edit(); });
+  el.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); openPath(plugin, path, true); } });
 }
 // ---------- accounts ----------
 function showTxnsFor(plugin, acctPath) {

@@ -33,8 +33,8 @@ function menuItem(m, title, icon, fn, o = {}) {
 // Click opens the in-app editor; Cmd/Ctrl-click or middle-click still opens the note
 function editLink(plugin, el, path, edit) {
   el.addClass('hq-clickable');
-  el.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); if (e.metaKey || e.ctrlKey) plugin.app.workspace.openLinkText(path, '', true); else edit(); });
-  el.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); plugin.app.workspace.openLinkText(path, '', true); } });
+  el.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); if (e.metaKey || e.ctrlKey) openPath(plugin, path, true); else edit(); });
+  el.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); openPath(plugin, path, true); } });
 }
 // ---------- accounts ----------
 function showTxnsFor(plugin, acctPath) {

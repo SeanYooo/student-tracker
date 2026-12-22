@@ -103,6 +103,7 @@ function decisions(plugin, res, scope) {
     const wait = R.tasks.filter((t) => needsScore(plugin, t) && taskInActiveTerm(plugin, t)).sort((a, b) => String(a.fm.date || '').localeCompare(String(b.fm.date || '')));
     if (wait.length) out.push({ sev: 'warning', scope: 'acad', kind: 'awaiting', affects: 'avg', short: `${wait.length} ${wait.length === 1 ? 'score' : 'scores'} not entered`, title: `${wait.length} finished ${wait.length === 1 ? 'assessment is' : 'assessments are'} awaiting a score`, note: 'Done, but no score is recorded, so the grade does not count them yet.', links: wait.map((t) => [taskLabel(t), t.path]) });
   }
+  if (!scope && (plugin.conflicts || []).length) out.push({ sev: 'warning', scope: 'all', title: `${plugin.conflicts.length} synced ${plugin.conflicts.length === 1 ? 'copy is' : 'copies are'} not counted`, note: 'Your sync tool saved two versions of a note. Keep the right one and delete the other.', links: plugin.conflicts.map((p) => [p.split('/').pop().replace(/\.md$/, ''), p]) });
   if (scope !== 'acad') {
     for (const a of R.accounts) {
       const f = F.get(a.path) || {};

@@ -8,6 +8,8 @@ cd "$(dirname "$0")"
   cat src/core.js
   echo "return module.exports; })();"
   cat src/plugin.js
+  node src/pages.js
+  cat src/shared.js
   cat src/settings.js
   cat src/manage.js
   cat src/refine.js

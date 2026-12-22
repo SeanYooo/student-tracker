@@ -482,7 +482,112 @@ function computeAll(R, now, cfg) {
 // Date-relative values: recalculated on every render, never written into notes
 const VOLATILE = { tasks: ['days_left', 'days_until'], bills: ['days_until_due', 'due_status', 'due_within_7_days'] };
 
+// =====================================================================
+// SETTINGS NOTE
+// The settings every device must share live in one readable note in the vault.
+// noteFromSettings writes it, settingsFromNote reads it back strictly: anything
+// unclear is reported as a problem and nothing is guessed.
+// =====================================================================
+const NOTE_VERSION = 1;
+const WEEKDAYS = ['Sunday', 'Monday'];
+const PRESET_KEYS = ['gpa4', 'gwa', 'percentage', 'qpi', 'custom'];
+const TERM_KEYS = ['semesters', 'trimesters', 'quarters', 'custom'];
+const realNum = (v) => v !== null && v !== '' && v !== undefined && typeof v !== 'boolean' && isFinite(Number(v));
+const listOf = (v) => (Array.isArray(v) ? v : isBlank(v) ? [] : [v]).map((x) => String(x).trim()).filter(Boolean);
+
+// The part of the settings that decides grades, in a fixed order, and a short check value for it.
+// The plugin stamps the check when it saves; a note edited by hand no longer matches, so the change is confirmed first.
+function gradingKey(s) {
+  const g = s.grading;
+  return JSON.stringify([s.gradingPreset, g.kind, g.averageName || '', g.higherIsBetter !== false, Number.isInteger(g.decimals) ? g.decimals : 2,
+    g.kind === 'percentage' ? [] : (g.scale || []).filter((r) => r.label).map((r) => [r.label, Number(r.points) || 0, realNum(r.min) ? Number(r.min) : null]),
+    g.dropped || [], (g.honors || []).filter((h) => h && h.name).map((h) => [String(h.name), realNum(h.threshold) ? Number(h.threshold) : null]),
+    g.kind === 'percentage' && realNum(g.passMark) ? Number(g.passMark) : null]);
+}
+function gradingCheck(s) {
+  let h = 5381; const t = gradingKey(s);
+  for (let i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0;
+  return 'v1-' + h.toString(36);
+}
+function noteFromSettings(s) {
+  const g = s.grading, pct = g.kind === 'percentage';
+  const out = {
+    tracker_settings: NOTE_VERSION, school: s.schoolName || null,
+    grading_system: s.gradingPreset, grading_kind: g.kind, average_name: g.averageName || 'Average',
+    higher_is_better: g.higherIsBetter !== false, decimals: Number.isInteger(g.decimals) ? g.decimals : 2,
+  };
+  if (pct) out.pass_mark = realNum(g.passMark) ? Number(g.passMark) : null;
+  else out.grade_scale = (g.scale || []).filter((r) => r.label).map((r) => `${r.label} = ${Number(r.points) || 0}${realNum(r.min) ? `, from ${Number(r.min)}` : ''}`);
+  out.withdrawal_grades = (g.dropped || []).slice();
+  out.honors = (g.honors || []).filter((h) => h && h.name).map((h) => (realNum(h.threshold) ? `${h.name} = ${Number(h.threshold)}` : String(h.name)));
+  Object.assign(out, {
+    term_structure: s.termPreset, terms: s.termPeriods.slice(), term_name: s.termName, year_spans_two: s.yearSpans !== false,
+    currency: s.currency || null, region: s.locale || null, week_starts_on: WEEKDAYS[s.weekStart] || WEEKDAYS[0], pasted_dates: s.datePaste === 'DMY' ? 'DMY' : 'MDY',
+    submission_types: s.submissionTypes.slice(), grading_check: gradingCheck(s),
+  });
+  return out;
+}
+// Returns { settings, problems, checked }. With any problem, settings is null: the caller keeps what it had.
+function settingsFromNote(fm) {
+  const bad = [], no = (t) => { bad.push(t); };
+  if (!fm || typeof fm !== 'object' || Array.isArray(fm)) return { settings: null, problems: ['The settings at the top of the note are missing or cannot be read.'], checked: false };
+  if (!realNum(fm.tracker_settings)) no('"tracker_settings" is missing.');
+  else if (Number(fm.tracker_settings) > NOTE_VERSION) no('This note was saved by a newer version of Student Tracker. Update the plugin on this device.');
+  if (!PRESET_KEYS.includes(fm.grading_system)) no('"grading_system" should be one of: ' + PRESET_KEYS.join(', ') + '.');
+  if (!['letter', 'percentage'].includes(fm.grading_kind)) no('"grading_kind" should be letter or percentage.');
+  const bool = (k) => { if (typeof fm[k] !== 'boolean') no(`"${k}" should be true or false.`); return fm[k]; };
+  const oneOf = (k, list) => { if (!list.includes(fm[k])) no(`"${k}" should be one of: ${list.join(', ')}.`); return fm[k]; };
+  const higher = bool('higher_is_better'), spans = bool('year_spans_two');
+  const dec = fm.decimals; if (!realNum(dec) || !Number.isInteger(Number(dec)) || dec < 0 || dec > 3) no('"decimals" should be 0, 1, 2 or 3.');
+  const g = { kind: fm.grading_kind, averageName: String(fm.average_name || 'Average'), higherIsBetter: higher, decimals: Number(dec), scale: [], dropped: listOf(fm.withdrawal_grades), honors: [], passMark: null };
+  g.name = (GRADING_PRESETS[fm.grading_system] || { name: 'Custom' }).name;
+  if (fm.grading_kind === 'percentage') { if (!isBlank(fm.pass_mark)) { if (realNum(fm.pass_mark)) g.passMark = Number(fm.pass_mark); else no('"pass_mark" should be a number or blank.'); } }
+  else {
+    for (const line of listOf(fm.grade_scale)) {
+      const m = /^(.+?)\s*=\s*(-?\d+(?:\.\d+)?)(?:\s*,\s*from\s+(-?\d+(?:\.\d+)?)\s*%?)?$/.exec(line);
+      if (!m) { no(`Grade scale line "${line}" should look like "A = 4" or "A = 4, from 93".`); continue; }
+      if (g.scale.some((r) => r.label.toUpperCase() === m[1].toUpperCase())) no(`Grade "${m[1]}" is listed twice.`);
+      const r = { label: m[1], points: Number(m[2]) }; if (m[3] !== undefined) r.min = Number(m[3]);
+      g.scale.push(r);
+    }
+    if (g.scale.length < 2) no('"grade_scale" needs at least two grades.');
+  }
+  for (const line of listOf(fm.honors)) {
+    const m = /^(.+?)\s*=\s*(-?\d+(?:\.\d+)?)$/.exec(line);
+    if (m) g.honors.push({ name: m[1], threshold: Number(m[2]) }); else if (!line.includes('=')) g.honors.push({ name: line, threshold: null }); else no(`Honors line "${line}" should look like "Dean's list = 3.5".`);
+  }
+  const terms = listOf(fm.terms); if (!terms.length) no('"terms" needs at least one period.');
+  const cur = isBlank(fm.currency) ? '' : String(fm.currency).trim().toUpperCase(); if (cur && !/^[A-Z]{3}$/.test(cur)) no('"currency" should be a three-letter code such as PHP, or blank.');
+  const region = isBlank(fm.region) ? '' : String(fm.region).trim();
+  if (region) { try { new Intl.NumberFormat(region); } catch (e) { no('"region" should look like en-PH or en-US, or be blank.'); } }
+  const settings = {
+    schoolName: isBlank(fm.school) ? '' : String(fm.school), gradingPreset: fm.grading_system, grading: g,
+    termPreset: oneOf('term_structure', TERM_KEYS), termPeriods: terms, termName: isBlank(fm.term_name) ? '{period} {year}' : String(fm.term_name), yearSpans: spans,
+    currency: cur, locale: region, weekStart: Math.max(0, WEEKDAYS.indexOf(oneOf('week_starts_on', WEEKDAYS))), datePaste: oneOf('pasted_dates', ['MDY', 'DMY']), submissionTypes: listOf(fm.submission_types),
+  };
+  if (bad.length) return { settings: null, problems: bad, checked: false };
+  return { settings, problems: [], checked: fm.grading_check === gradingCheck(settings) };
+}
+// Do these settings agree with the grades already stored in the vault? Counts what agrees and what does not,
+// so settings from the wrong school are caught before they can change or blank a stored grade.
+function gradesFit(R, grading) {
+  let agree = 0; const clash = [];
+  for (const c of R.courses) {
+    const f = c.fm, name = f.course_code || c.path;
+    const label = isBlank(f.final_grade) ? '' : String(f.final_grade), gp = f.grade_points;
+    if (label && realNum(gp)) { const v = gradeValue(label, grading); if (v.counts && Math.abs(v.points - Number(gp)) < 0.005) agree++; else { clash.push(name); continue; } }
+    if (!isBlank(f.calc_grade)) {
+      const ok = grading.kind === 'percentage' ? realNum(f.live_pct) && Math.abs(Number(f.calc_grade) - Number(f.live_pct) * 100) < 0.011 : gradeValue(f.calc_grade, grading).counts;
+      if (ok) agree++; else clash.push(name);
+    }
+  }
+  return { agree, clash };
+}
+// Sync tools leave copies such as "Lunch (Conflicted copy MacBook 202612231030).md". Counting one would double its amount.
+const isConflictCopy = (path) => /\([^(]*conflicted copy\b.*\)(?: \d+)?\.[a-z0-9]+$/i.test(String(path)) || /\.sync-conflict-\d{8}-\d{6}/.test(String(path));
+
 const HQCore = {
+  NOTE_VERSION, noteFromSettings, settingsFromNote, gradingKey, gradingCheck, gradesFit, isConflictCopy,
   computeAll, defaultConfig, GRADING_PRESETS, parseCutoffs, formatCutoffs, cutoffsFor, gradeFor, gradeValue, hasCutoffs, isFailing, honorsFor,
   parseDate, ymd, ym, daysBetween, dayDiff, addMonths, monthsBetween, nextDue, txnDerived, plainMoney,
   BUDGET, GOAL, BILL, FIX, VOLATILE,

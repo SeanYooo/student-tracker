@@ -32,6 +32,8 @@ const DEFAULT_SETTINGS = {
   datePaste: 'MDY', // how pasted dates like 03/04/2030 are read: MDY or DMY
   submissionTypes: ['In person', 'Online'],
   onboarded: false,
+  setupLater: false, // this device only: setup was put off
+  noteSeen: false, // this device only: the shared settings note has been read or written here
   dismissed: {},
 };
 // The live settings object (the plugin's saved data). Replaced on load.
@@ -139,10 +141,19 @@ function emptyState(parent, text, action) {
 // =====================================================================
 class TrackerSettingTab extends PluginSettingTab {
   constructor(app, plugin) { super(app, plugin); this.plugin = plugin; }
-  async save(redraw) { await this.plugin.saveSettings(); if (redraw) this.display(); }
+  // Typing saves once, shortly after the last key; buttons and menus save at once
+  async save(redraw) {
+    window.clearTimeout(this.saveT); this.saveT = 0;
+    if (redraw) { await this.plugin.saveSettings(); this.display(); return; }
+    this.saveT = window.setTimeout(() => { this.saveT = 0; this.plugin.saveSettings(); }, 600);
+  }
+  hide() { if (this.saveT) { window.clearTimeout(this.saveT); this.saveT = 0; this.plugin.saveSettings(); } super.hide && super.hide(); }
   display() {
     const c = this.containerEl; c.empty();
     const P = this.plugin;
+    // While the shared settings are in question, settle that first: a change here could overwrite the right ones
+    if (shareHeld(P)) { shareBanner(c, P, () => this.display()); return; }
+    c.createDiv({ cls: 'setting-item-description', text: `These settings are kept in the note "${SHARED_PATH}", so every device that syncs this vault uses the same ones.` });
 
     new Setting(c).setName('School').setDesc('Shown on Home. Optional.').addText((t) => t.setPlaceholder('School name').setValue(CFG.schoolName).onChange(async (v) => { CFG.schoolName = v.trim(); await this.save(); }));
 
@@ -217,6 +228,8 @@ class TrackerSettingTab extends PluginSettingTab {
     const n = sampleFiles(P).length;
     new Setting(c).setName('Sample data').setDesc(n ? `${n} sample notes are in the vault. Removing them moves only notes marked as sample to the trash.` : 'Made-up courses, scores and transactions to try things out. Every sample note is marked, so it can be removed in one step.')
       .addButton((b) => b.setButtonText(n ? 'Remove sample data' : 'Load sample data').onClick(() => (n ? clearSample(P, () => this.display()) : loadSample(P).then(() => this.display()))));
+    const miss = missingPages(P).length;
+    new Setting(c).setName('Pages').setDesc(miss ? `${miss} tracker pages are not in this vault.` : 'Every tracker page is in this vault.').addButton((b) => b.setButtonText('Create missing pages').onClick(() => offerPages(P, true)));
     new Setting(c).setName('Setup').setDesc('Walk through the first-run steps again.').addButton((b) => b.setButtonText('Open setup').onClick(() => new SetupModal(P).open()));
   }
 }
@@ -244,7 +257,7 @@ class SetupModal extends Modal {
       const s = c.createDiv({ cls: 'hq-setup-alt' });
       s.appendText('Just looking around? ');
       const b = s.createEl('button', { cls: 'hq-link-btn', text: 'Load sample data instead' });
-      b.addEventListener('click', async () => { await this.applyBasics(); CFG.onboarded = true; await P.saveSettings(); this.close(); await loadSample(P); });
+      b.addEventListener('click', async () => { if (!(await this.applyBasics())) return; CFG.onboarded = true; await P.saveSettings(); this.close(); await loadSample(P); offerPages(P, false, 'Home.md'); });
     } else if (this.step === 1) {
       new Setting(c).setName('Term structure').addDropdown((d) => { for (const [k, x] of Object.entries(TERM_PRESETS)) d.addOption(k, x.label); d.setValue(v.termPreset).onChange((s) => { v.termPreset = s; if (TERM_PRESETS[s].periods) v.periods = TERM_PRESETS[s].periods.join(', '); this.draw(); }); });
       if (v.termPreset === 'custom') text('Periods', 'periods', { desc: 'In order, separated by commas' });
@@ -266,19 +279,28 @@ class SetupModal extends Modal {
     this.msg = c.createDiv({ cls: 'hq-form-msg', attr: { role: 'alert' } });
     const foot = c.createDiv({ cls: 'hq-form-foot' });
     if (this.step > 0) foot.createEl('button', { text: 'Back' }).addEventListener('click', () => { this.step--; this.draw(); });
-    else foot.createEl('button', { text: 'Later' }).addEventListener('click', () => this.close());
+    else foot.createEl('button', { text: 'Later' }).addEventListener('click', async () => { CFG.setupLater = true; await P.saveData(P.hqData); this.close(); });
     const next = foot.createEl('button', { cls: 'mod-cta', text: this.step === steps.length - 1 ? 'Finish' : 'Next' });
     next.addEventListener('click', async () => { next.disabled = true; try { await this.next(); } catch (e) { console.error(e); this.msg.setText('Could not save: ' + e.message); } finally { next.disabled = false; } });
   }
   async applyBasics() {
     const v = this.v;
+    // Grades already stored here must match the chosen scale; the first press explains, a second press goes ahead
+    const pick = v.preset === CFG.gradingPreset ? CFG.grading : HQCore.GRADING_PRESETS[v.preset];
+    const fit = pick ? HQCore.gradesFit(this.plugin.collect(), pick) : { clash: [] };
+    if (fit.clash.length && this.sure !== v.preset) {
+      this.sure = v.preset;
+      this.msg.setText(`The grades stored in this vault do not match this system (${fit.clash.slice(0, 3).join(', ')}). Pick the one your other device uses, or press again to use this one and recalculate every grade.`);
+      return false;
+    }
     CFG.schoolName = v.school.trim();
     if (HQCore.GRADING_PRESETS[v.preset] && v.preset !== CFG.gradingPreset) { CFG.gradingPreset = v.preset; CFG.grading = deepCopy(HQCore.GRADING_PRESETS[v.preset]); }
     await this.plugin.saveSettings();
+    return true;
   }
   async next() {
     const v = this.v, P = this.plugin;
-    if (this.step === 0) { await this.applyBasics(); this.step++; this.draw(); return; }
+    if (this.step === 0) { if (!(await this.applyBasics())) return; this.step++; this.draw(); return; }
     if (this.step === 1) {
       const periods = v.periods.split(',').map((x) => x.trim()).filter(Boolean);
       const y = Number(v.year);
@@ -305,7 +327,8 @@ class SetupModal extends Modal {
     CFG.onboarded = true; await P.saveSettings();
     this.close();
     new Notice('All set. Add grade components on the Courses page.');
-    P.open(v.course.trim() ? 'Academics/Courses.md' : 'Home.md');
+    const go = v.course.trim() ? 'Academics/Courses.md' : 'Home.md';
+    if (missingPages(P).length) offerPages(P, false, go); else P.open(go);
   }
 }
 
@@ -381,6 +404,7 @@ function sampleFiles(plugin) {
 }
 async function loadSample(P) {
   if (sampleFiles(P).length) { new Notice('Sample data is already loaded.'); return; }
+  if (P.share.state === 'new') await shareSave(P); // an empty vault: start from the settings shown in setup
   const today = HQCore.parseDate(todayStr()), day = (n) => HQCore.ymd(new Date(today.getFullYear(), today.getMonth(), today.getDate() + n));
   const y = today.getMonth() < 6 ? today.getFullYear() - 1 : today.getFullYear();
   const sampleTag = { lines: SAMPLE };

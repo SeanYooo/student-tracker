@@ -4,7 +4,7 @@
  * settings, formatting and first-run setup live in settings.js.
  */
 'use strict';
-const { Plugin, Modal, Menu, Notice, Setting, MarkdownRenderChild, MarkdownView, TFile, normalizePath, debounce, setIcon } = require('obsidian');
+const { Plugin, Modal, Menu, Notice, Setting, MarkdownRenderChild, MarkdownView, TFile, normalizePath, debounce, setIcon, parseYaml } = require('obsidian');
 
 const DB = {
   tasks: 'Academics/Data/Tasks', courses: 'Academics/Data/Courses', components: 'Academics/Data/Grade Components',
@@ -12,6 +12,13 @@ const DB = {
   categories: 'Finance/Data/Categories', goals: 'Finance/Data/Savings Goals', bills: 'Finance/Data/Bills',
 };
 const DASHBOARD = 'Finance/Data/Dashboard.md';
+// A note counts as a record only if it has at least one of these properties
+const RECORD_KEYS = {
+  tasks: ['title', 'course', 'component', 'raw_score', 'total_score', 'done'], courses: ['course_code', 'course_title', 'units', 'term'],
+  components: ['component', 'weight', 'course'], terms: ['term', 'period', 'start', 'end', 'status'], transactions: ['type', 'amount', 'category', 'account'],
+  accounts: ['account', 'kind', 'starting_balance'], categories: ['category', 'kind', 'monthly_limit'], goals: ['goal', 'target', 'deadline'],
+  bills: ['bill', 'amount', 'frequency', 'first_due'],
+};
 const RELATIONS = {
   tasks: ['course', 'component'], courses: ['term'], components: ['course'],
   transactions: ['category', 'account', 'to_account', 'savings_goal'], bills: ['pay_from', 'budget_category'],
@@ -33,8 +40,11 @@ module.exports = class StudentTrackerPlugin extends Plugin {
     this.writing = false;
     this.lastDay = todayStr();
     this.queue = debounce(() => this.recompute(), 600, true);
-    this.hqData = normalizeSettings(await this.loadData());
+    this.savedRaw = await this.loadData();
+    this.hqData = normalizeSettings(this.savedRaw);
     CFG = this.hqData;
+    this.share = { state: 'starting', problems: [], pending: null, text: null };
+    this.conflicts = [];
     this.MenuClass = Menu; // for the test scripts, which check menu contents without showing them
     await whatIfInit(this);
 
@@ -50,6 +60,7 @@ module.exports = class StudentTrackerPlugin extends Plugin {
     this.addCommand({ id: 'add-task', name: 'Add academic task', callback: () => new TaskModal(this).open() });
     this.addCommand({ id: 'recompute', name: 'Recalculate all formulas now', callback: async () => { await this.recompute(); new Notice('Recalculated'); } });
     this.addCommand({ id: 'open-home', name: 'Open Home', callback: () => this.open('Home.md') });
+    this.addCommand({ id: 'create-pages', name: 'Create missing tracker pages', callback: () => offerPages(this, true) });
     this.addCommand({ id: 'open-academics', name: 'Open Academics', callback: () => this.open('Academics/Academics.md') });
     this.addCommand({ id: 'open-finance', name: 'Open Finance Overview', callback: () => this.open('Finance/Finance Overview.md') });
     this.addRibbonIcon('wallet', 'Add transaction', () => new TransactionModal(this).open());
@@ -83,11 +94,16 @@ module.exports = class StudentTrackerPlugin extends Plugin {
       this.addCommand({ id: 'calendar-done-check', name: 'Check calendar completion marks', callback: () => { const r = markCalendarDone(this, document.body); new Notice(`Calendar: ${r.events} events on screen, ${r.mapped} linked to notes`); } });
       toReading(this.app.workspace.getActiveFile());
       calendarMenus(this);
+      this.records = this.collect();
+      await shareStart(this);
       await this.recompute();
-      // First run in an empty vault: offer setup once
-      if (!CFG.onboarded && !this.records.terms.length && !this.records.courses.length && !this.records.accounts.length) new SetupModal(this).open();
-      const relevant = (f) => f && f.path && (Object.values(DB).some((d) => f.path.startsWith(d + '/')) || f.path === DASHBOARD || f.path === 'Inbox.md');
-      this.registerEvent(this.app.metadataCache.on('changed', (f) => { if (!this.writing && relevant(f)) this.queue(); }));
+      // First run with no records: offer setup once. "Later" is remembered; Home still offers it.
+      if (this.share.state === 'new' && !CFG.setupLater) new SetupModal(this).open();
+      const relevant = (f) => f && f.path && (Object.values(DB).some((d) => f.path.startsWith(d + '/')) || f.path === DASHBOARD || f.path === pagePath(this, 'Inbox.md'));
+      const shared = (f) => { if (f && f.path === SHARED_PATH) shareChanged(this); };
+      for (const ev of ['create', 'modify', 'delete']) this.registerEvent(this.app.vault.on(ev, shared));
+      this.registerEvent(this.app.vault.on('rename', (f, old) => { if (old === SHARED_PATH || (f && f.path === SHARED_PATH)) shareChanged(this); }));
+      this.registerEvent(this.app.metadataCache.on('changed', (f) => { if (!relevant(f)) return; if (this.writing) this.missed = true; else this.queue(); }));
       this.registerEvent(this.app.vault.on('delete', (f) => { if (relevant(f)) this.queue(); }));
       this.registerEvent(this.app.vault.on('rename', (f, old) => { if (relevant(f) || Object.values(DB).some((d) => old.startsWith(d + '/'))) this.queue(); }));
       // Date-dependent values (Days Left, Next Due, This Month...) roll over at midnight.
@@ -98,7 +114,7 @@ module.exports = class StudentTrackerPlugin extends Plugin {
   // Personal to-dos (Tasks-plugin lines in Inbox.md), read only, for the calendar and agenda
   async readInbox() {
     try {
-      const f = this.app.vault.getAbstractFileByPath('Inbox.md'); if (!(f instanceof TFile)) return [];
+      const f = this.app.vault.getAbstractFileByPath(pagePath(this, 'Inbox.md')); if (!(f instanceof TFile)) return [];
       const out = [];
       for (const line of (await this.app.vault.cachedRead(f)).split('\n')) {
         const m = /^\s*[-*] \[(.)\] (.*)$/.exec(line); if (!m) continue;
@@ -111,18 +127,25 @@ module.exports = class StudentTrackerPlugin extends Plugin {
     } catch (e) { return []; }
   }
 
-  open(path) { const f = this.app.vault.getAbstractFileByPath(path); if (f instanceof TFile) this.app.workspace.getLeaf(false).openFile(f); }
+  open(path) {
+    const f = this.app.vault.getAbstractFileByPath(pagePath(this, path));
+    if (f instanceof TFile) this.app.workspace.getLeaf(false).openFile(f); else if (path in PAGES) offerPages(this, true, path);
+  }
 
   // ---------- read the vault into the core's input format ----------
   collect() {
     const R = { tasks: [], courses: [], components: [], terms: [], transactions: [], accounts: [], categories: [], goals: [], bills: [], dashboard: [] };
     const mc = this.app.metadataCache;
+    this.conflicts = [];
     for (const f of this.app.vault.getMarkdownFiles()) {
       let key = null;
       for (const [k, dir] of Object.entries(DB)) if (f.path.startsWith(dir + '/')) key = k;
       if (f.path === DASHBOARD) key = 'dashboard';
       if (!key) continue;
+      if (HQCore.isConflictCopy(f.path)) { this.conflicts.push(f.path); continue; }
       const fm = Object.assign({}, (mc.getFileCache(f) || {}).frontmatter || {});
+      // A note of the user's own that happens to sit in this folder is left alone
+      if (key !== 'dashboard' && !RECORD_KEYS[key].some((k) => k in fm)) continue;
       for (const rel of RELATIONS[key] || []) {
         const vals = Array.isArray(fm[rel]) ? fm[rel] : fm[rel] ? [fm[rel]] : [];
         fm[rel] = vals.map((v) => { const t = linkTarget(v); const dest = t && mc.getFirstLinkpathDest(t, f.path); return dest ? dest.path : null; }).filter(Boolean);
@@ -138,9 +161,14 @@ module.exports = class StudentTrackerPlugin extends Plugin {
     try {
       const R = this.collect();
       this.records = R;
+      // Records arrived (typed or synced) before any settings did: work out where this device stands first
+      if (this.share.state === 'new' && hasRecords(R)) await shareStart(this);
       this.personal = await this.readInbox();
       const res = HQCore.computeAll(R, new Date(), { grading: CFG.grading, fmtMoney });
       this.result = res;
+      if (this.share.state === 'clash') await shareRecheck(this);
+      // Until the shared settings are certain, figures are only shown: nothing is written into notes
+      if (!shareReady(this)) return;
       const files = new Map(Object.entries(R).flatMap(([db, list]) => list.map((r) => [r.path, { rec: r, db }])));
       this.writing = true;
       let n = 0;
@@ -157,12 +185,11 @@ module.exports = class StudentTrackerPlugin extends Plugin {
         n++;
         await this.app.fileManager.processFrontMatter(rec.file, (fm) => { for (const [k, v] of changed) fm[k] = v; for (const k of stale) delete fm[k]; });
       }
-      if (n) console.log(`Student Tracker: updated ${n} notes`);
     } catch (e) {
       console.error('Student Tracker: calculation error', e);
       new Notice('Student Tracker: calculation error, see the developer console');
     } finally {
-      window.setTimeout(() => { this.writing = false; }, 400);
+      window.setTimeout(() => { this.writing = false; if (this.missed) { this.missed = false; this.queue(); } }, 400);
       this.running = false;
       for (const v of this.views) v.render();
       if (this.tickDecor) this.tickDecor();
@@ -171,7 +198,8 @@ module.exports = class StudentTrackerPlugin extends Plugin {
   }
 
   // ---------- record creation ----------
-  async saveSettings() { await this.saveData(this.hqData); FMT_CACHE.clear(); await this.recompute(); }
+  // Saves on this device and in the shared settings note, then recalculates
+  async saveSettings() { FMT_CACHE.clear(); await shareSave(this); await this.recompute(); }
   async createRecord(dir, base, lines) {
     // The folder may not exist yet in a new vault
     let folder = '';
@@ -215,8 +243,10 @@ class HQBlock extends MarkdownRenderChild {
     el.empty(); el.addClass('hq-block');
     const res = this.plugin.result;
     if (!res) { el.createDiv({ cls: 'hq-muted', text: 'Working out the figures…' }); return; }
+    if (this.kind === 'header') { try { shareBanner(el, this.plugin); } catch (e) { console.error(e); } }
+    else if (shareBlind(this.plugin)) return; // no known grading scale: show the banner, not a guess
     const fn = RENDER[this.kind];
-    if (!fn) { el.createDiv({ cls: 'hq-failed', text: `There is no "${this.kind}" section. Check the name after hq in this code block.` }); return; }
+    if (!fn) { el.createDiv({ cls: 'hq-failed', text: `There is no "${this.kind}" section. Check the name after tracker in this code block.` }); return; }
     try { fn(el, this.plugin, res, this.opts, this.ctx); } catch (e) {
       // A plain sentence and a way out; the technical message stays in the tooltip and the console
       console.error(e); el.empty();
@@ -305,11 +335,11 @@ function openLink(plugin, el, path) {
   if (!/^(A|BUTTON|INPUT|SELECT|TEXTAREA)$/.test(el.tagName)) {
     if (!el.hasAttribute('tabindex')) el.setAttr('tabindex', '0');
     if (!el.hasAttribute('role')) el.setAttr('role', 'link');
-    el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target === el) { e.preventDefault(); plugin.app.workspace.openLinkText(path, '', !!(e.metaKey || e.ctrlKey)); } });
+    el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target === el) { e.preventDefault(); openPath(plugin, path, !!(e.metaKey || e.ctrlKey)); } });
   }
   // Cmd/Ctrl-click or middle-click opens a new tab, as everywhere else in Obsidian
-  el.addEventListener('click', (e) => { e.preventDefault(); plugin.app.workspace.openLinkText(path, '', !!(e.metaKey || e.ctrlKey)); });
-  el.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); plugin.app.workspace.openLinkText(path, '', true); } });
+  el.addEventListener('click', (e) => { e.preventDefault(); openPath(plugin, path, !!(e.metaKey || e.ctrlKey)); });
+  el.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); openPath(plugin, path, true); } });
 }
 function noteLink(plugin, parent, text, path) {
   const a = parent.createEl('a', { text, href: '#', cls: 'hq-item-text' });
@@ -484,7 +514,7 @@ const RENDER = {
   // Application shell: top navigation + page header (+ section tabs)
   // =================================================================
   header(el, plugin, res, opts, ctx) {
-    const path = (ctx && ctx.sourcePath) || '';
+    const path = pageOf((ctx && ctx.sourcePath) || '');
     const section = sectionOf(path);
     el.addClass('hq-shell');
     const nav = el.createEl('nav', { cls: 'hq-nav', attr: { 'aria-label': 'Student Tracker' } });
@@ -657,6 +687,7 @@ const RENDER = {
 
 async function setReportMonth(plugin, ym) {
   const f = plugin.app.vault.getAbstractFileByPath(DASHBOARD);
+  if (!f) { offerPages(plugin, true); return; }
   if (!(f instanceof TFile)) return;
   await plugin.app.fileManager.processFrontMatter(f, (fm) => { fm.report_month = ym ? ym + '-01' : null; });
   plugin.queue();

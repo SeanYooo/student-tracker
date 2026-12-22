@@ -1,0 +1,168 @@
+
+// =====================================================================
+// Shared settings and tracker pages.
+//
+// Grading, currency and region live in one note in the vault, so every device
+// that syncs it agrees. The last settings that worked are also kept in this
+// device's plugin data. Calculated values are written into notes only while
+// the shared settings are certain (state "ok"). Every other state shows a
+// banner, keeps the stored grades as they are, and offers a way out:
+//   new       no records and no settings yet: setup
+//   unknown   records exist, but this device was never told the settings
+//   missing   the note was here before and is gone (deleted, or not synced yet)
+//   broken    the note cannot be read, or a value in it makes no sense
+//   edited    the grading part was changed by hand: confirm before using it
+//   clash     the note does not match the grades stored in the vault
+// =====================================================================
+const SHARED_PATH = 'Student Tracker settings.md';
+const SHARED_BODY = `
+Student Tracker keeps the settings that all your devices share in this note. Change them in **Settings → Student Tracker**, not here.
+
+If this note is deleted or edited by mistake, your grades stay as they are. Open any tracker page and choose what to do.
+`;
+const shareReady = (P) => P.share.state === 'ok';
+const shareHeld = (P) => ['unknown', 'missing', 'broken', 'edited', 'clash'].includes(P.share.state);
+// Nothing on this device says how grades work here, so no figure can be trusted
+const shareBlind = (P) => shareHeld(P) && !P.hqData.noteSeen;
+const hasRecords = (R) => Object.entries(R).some(([k, l]) => k !== 'dashboard' && l.length);
+const systemRegion = () => { try { return new Intl.NumberFormat().resolvedOptions().locale; } catch (e) { return ''; } };
+
+function yamlBlock(o) {
+  const v = (x) => (x === null ? '' : typeof x === 'string' ? ' ' + JSON.stringify(x) : ' ' + String(x));
+  return ['---', ...Object.entries(o).flatMap(([k, x]) => (Array.isArray(x) ? (x.length ? [`${k}:`, ...x.map((i) => `  -${v(i)}`)] : [`${k}: []`]) : [`${k}:${v(x)}`])), '---', ''].join('\n');
+}
+const FM_RE = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
+async function shareRead(P) {
+  const f = P.app.vault.getAbstractFileByPath(SHARED_PATH);
+  if (!(f instanceof TFile)) return null;
+  const text = await P.app.vault.read(f), m = FM_RE.exec(text);
+  let fm = null; try { fm = m ? parseYaml(m[1]) : null; } catch (e) { fm = null; }
+  return Object.assign({ text }, HQCore.settingsFromNote(fm));
+}
+// Use settings on this device and remember them as the last ones that worked
+async function shareAdopt(P, s) {
+  Object.assign(CFG, s, { onboarded: true, noteSeen: true });
+  FMT_CACHE.clear(); P.share = { state: 'ok', problems: [], pending: null, text: P.share.text };
+  await P.saveData(P.hqData);
+}
+// Write the current settings to the note. Text you added below the settings is kept.
+async function shareSave(P) {
+  if (!CFG.locale) CFG.locale = systemRegion(); // a blank region means something different on each device
+  const block = yamlBlock(HQCore.noteFromSettings(CFG));
+  const f = P.app.vault.getAbstractFileByPath(SHARED_PATH);
+  const put = (old) => { const t = block + (FM_RE.test(old) ? old.replace(FM_RE, '') : old); P.share.text = t; return t; };
+  if (f instanceof TFile) await P.app.vault.process(f, put);
+  else await P.app.vault.create(SHARED_PATH, put(SHARED_BODY));
+  CFG.noteSeen = true;
+  P.share.state = 'ok'; P.share.problems = []; P.share.pending = null;
+  await P.saveData(P.hqData);
+}
+// Decide what a note that was just read means for this device
+async function shareJudge(P, got) {
+  const s = P.share, hold = (state, problems) => { s.state = state; s.problems = problems || []; s.pending = got.settings; };
+  s.text = got.text;
+  if (!got.settings) return hold('broken', got.problems);
+  if (!got.checked) return hold('edited');
+  const fit = HQCore.gradesFit(P.collect(), got.settings.grading);
+  const same = CFG.noteSeen && HQCore.gradingKey(got.settings) === HQCore.gradingKey(CFG);
+  if (fit.clash.length && !same) return hold('clash', fit.clash);
+  await shareAdopt(P, got.settings);
+}
+async function shareStart(P) {
+  try { await shareDecide(P); } catch (e) { console.error('Student Tracker: settings note', e); P.share.state = 'broken'; P.share.problems = ['The note could not be opened.']; }
+}
+async function shareDecide(P) {
+  const got = await shareRead(P);
+  if (got) return shareJudge(P, got);
+  const R = P.records, raw = P.savedRaw;
+  if (CFG.noteSeen) { P.share.state = 'missing'; return; }
+  if (!hasRecords(R)) { P.share.state = 'new'; return; }
+  // Upgrading from a version without the note: start it from this device's own settings, if they
+  // were really set here or already explain the stored grades, and nothing contradicts them
+  const fit = HQCore.gradesFit(R, CFG.grading);
+  if (raw && raw.grading && !fit.clash.length && (raw.onboarded === true || fit.agree > 0)) { await shareSave(P); return; }
+  P.share.state = 'unknown'; P.share.problems = raw && raw.onboarded ? fit.clash : [];
+}
+// The note was created, edited, synced, renamed or deleted
+function shareChanged(P) {
+  P.shareQ = (P.shareQ || Promise.resolve()).then(async () => {
+    const got = await shareRead(P);
+    if (got && got.text === P.share.text && shareReady(P)) return; // our own save
+    if (got) await shareJudge(P, got); else if (P.share.state !== 'new') { P.share.state = CFG.noteSeen ? 'missing' : 'unknown'; P.share.problems = []; P.share.pending = null; P.share.text = null; }
+    await P.recompute();
+  }).catch((e) => { console.error('Student Tracker: settings note', e); P.share.state = 'broken'; P.share.problems = ['The note could not be opened.']; });
+  return P.shareQ;
+}
+// A clash can settle itself: another device changed the scale, and its new grades have now synced too
+async function shareRecheck(P) {
+  if (P.share.pending && !HQCore.gradesFit(P.records, P.share.pending.grading).clash.length) { await shareAdopt(P, P.share.pending); P.again = true; }
+}
+
+const SHARE_TEXT = {
+  unknown: ['This device does not know your grading settings yet', 'Your grades are safe and nothing has been changed. If you use Student Tracker on another device, update it there, open it once, and let your vault sync. Otherwise choose your settings here.'],
+  missing: ['The settings note is missing', 'Your grades are safe. If your vault is still syncing, wait a moment. If the note was deleted, put it back.'],
+  broken: ['The settings note cannot be read', 'Your grades are safe and stay as they are until this is fixed.'],
+  edited: ['The grading settings were edited by hand', 'Your grades have not been recalculated. Was this change on purpose?'],
+  clash: ['The settings note does not match your stored grades', 'Two devices may have used different settings. Nothing has been changed. Choose which settings are right.'],
+};
+function shareBanner(el, P, after) {
+  const s = P.share, t = SHARE_TEXT[s.state]; if (!t) return;
+  const b = el.createDiv({ cls: 'hq-hold', attr: { role: 'alert' } });
+  b.createEl('strong', { text: t[0] }); b.createEl('p', { text: t[1] });
+  if (s.problems.length) b.createEl('p', { cls: 'hq-hold-why', text: s.state === 'broken' ? s.problems.slice(0, 3).join(' ') : `Grades that do not match: ${s.problems.slice(0, 5).join(', ')}${s.problems.length > 5 ? ` and ${s.problems.length - 5} more` : ''}.` });
+  const bar = b.createDiv({ cls: 'hq-hold-acts' });
+  const btn = (text, run, main) => { const x = bar.createEl('button', { cls: main ? 'mod-cta' : '', text }); x.addEventListener('click', async () => { x.disabled = true; try { await run(); } catch (e) { console.error(e); new Notice('Could not save the settings note'); } if (after) after(); }); };
+  const known = CFG.noteSeen || CFG.onboarded;
+  if (s.pending) btn(s.state === 'edited' ? 'Use the edited settings' : 'Use the settings in the note', async () => { await shareAdopt(P, s.pending); await P.saveSettings(); }, !known);
+  if (known) btn(s.state === 'missing' ? 'Put it back' : s.state === 'unknown' ? 'Use this device’s settings' : 'Keep the last working settings', () => P.saveSettings(), true);
+  if (!known || s.state === 'unknown') btn('Choose settings', async () => new SetupModal(P).open(), !known && !s.pending);
+}
+
+// ---------- pages ----------
+// PAGES is filled in by build.sh from vault/: the notes and tables that make up the tracker's screens.
+// If your vault already has a different note at one of these paths, ours goes in this folder instead.
+const ALT_ROOT = 'Student Tracker/';
+const pageOf = (path) => (path.startsWith(ALT_ROOT) && path.slice(ALT_ROOT.length) in PAGES ? path.slice(ALT_ROOT.length) : path);
+function pagePath(P, path) { return path in PAGES && P.app.vault.getAbstractFileByPath(ALT_ROOT + path) ? ALT_ROOT + path : path; }
+function openPath(P, path, newTab) {
+  const p = pagePath(P, path);
+  // Obsidian would create a blank note for a missing page; offer the real one instead
+  if (path in PAGES && !P.app.vault.getAbstractFileByPath(p)) { offerPages(P, true, path); return; }
+  P.app.workspace.openLinkText(p, '', newTab);
+}
+const missingPages = (P) => Object.keys(PAGES).filter((p) => !P.app.vault.getAbstractFileByPath(pagePath(P, p)));
+// What would be created, and where. A path already used by another note is never written to.
+async function planPages(P) {
+  const out = [];
+  for (const p of Object.keys(PAGES)) {
+    if (P.app.vault.getAbstractFileByPath(ALT_ROOT + p)) continue;
+    const f = P.app.vault.getAbstractFileByPath(p);
+    if (!f) { out.push({ page: p, path: p }); continue; }
+    if (!p.endsWith('.md') || p === DASHBOARD) continue; // tables and the month setting are only ever ours
+    const t = f instanceof TFile ? await P.app.vault.cachedRead(f) : '';
+    const css = [].concat(((P.app.metadataCache.getFileCache(f) || {}).frontmatter || {}).cssclasses || []);
+    if (!/```tracker/.test(t) && !css.includes('hq-page')) out.push({ page: p, path: ALT_ROOT + p, taken: true });
+  }
+  return out;
+}
+async function createPages(P, plan) {
+  let n = 0;
+  for (const x of plan) {
+    if (P.app.vault.getAbstractFileByPath(x.path)) continue;
+    let folder = '';
+    for (const part of x.path.split('/').slice(0, -1)) { folder = folder ? `${folder}/${part}` : part; if (!P.app.vault.getAbstractFileByPath(folder)) await P.app.vault.createFolder(folder); }
+    await P.app.vault.create(x.path, PAGES[x.page]); n++;
+  }
+  return n;
+}
+async function offerPages(P, asked, then) {
+  const plan = await planPages(P);
+  if (!plan.length) { if (then) P.open(then); else if (asked) new Notice('Every tracker page is already in this vault.'); return; }
+  const taken = plan.filter((x) => x.taken).length;
+  new ConfirmModal(P, {
+    title: `Create ${plan.length} tracker pages?`, confirm: 'Create pages',
+    body: ['These notes are the tracker’s screens. Nothing you already have is changed or replaced.', ...(taken ? [`${taken} of these names are already used by your own notes, so ours go in the "Student Tracker" folder.`] : [])],
+    list: plan.map((x) => x.path), note: 'You can delete them any time',
+    run: async () => { const n = await createPages(P, plan); new Notice(`Created ${n} pages`); P.open(then || 'Home.md'); },
+  }).open();
+}

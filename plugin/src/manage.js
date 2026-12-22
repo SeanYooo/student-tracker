@@ -85,7 +85,7 @@ function openCourse(plugin, path) {
   if (c && courseTerm(c)) store.set('view-term', courseTerm(c));
   store.set('view-course', path);
   const leaf = plugin.app.workspace.getActiveViewOfType(MarkdownView);
-  if (leaf && leaf.file && leaf.file.path === 'Academics/Courses.md') rerender(plugin); else plugin.open('Academics/Courses.md');
+  if (leaf && leaf.file && pageOf(leaf.file.path) === 'Academics/Courses.md') rerender(plugin); else plugin.open('Academics/Courses.md');
 }
 
 // ---------- small UI pieces ----------

@@ -80,10 +80,10 @@ function allowanceLink(plugin, parent, label) {
 // Draws the lead figure, the ways to log a usual expense, and when money was last logged
 function moneyLead(plugin, res, parent, opt = {}) {
   const st = moneyState(plugin, res);
-  bigFigure(parent, st.big, st.unit, st.sum, st.bad);
+  bigFigure(parent, st.big, st.unit, opt.full ? st.sum.replace(' free', ' free to spend') : st.sum, st.bad);
+  if (opt.under) parent.createDiv({ cls: 'hq-cap' + (opt.underBad ? ' hq-bad' : ''), text: opt.under });
   if (!st.dated) allowanceLink(plugin, parent, st.day.why === 'passed' ? 'Set the next date' : 'Set your next allowance');
-  else if (opt.change) allowanceLink(plugin, parent, 'Change allowance date');
-  if (opt.below) opt.below(st);
+  else if (opt.full) allowanceLink(plugin, parent, 'Change allowance date');
   const list = repeatChoices(plugin);
   if (list.length) {
     const row = parent.createDiv({ cls: 'hq-again', attr: { role: 'group', 'aria-label': 'Log a usual expense again' } });
@@ -181,12 +181,7 @@ RENDER.wallet = function (el, plugin, res) {
   const short = plugin.records.accounts.map((a) => { const f = F0.get(a.path) || {}; return [a, (Number(f.in_savings_goals) || 0) - (Number(f.current_balance) || 0)]; }).filter(([, v]) => v > 0.004);
   const from = short.length ? `Goals count ${money(short.reduce((a, [, v]) => a + v, 0))} that ${short.map(([a]) => a.fm.account || baseName(a.path)).join(' and ')} does not hold.`
     : `${money(d.total_position - d.receivables)} in your accounts, ${money(d.set_aside)} set aside in goals.`;
-  const top = el.createDiv({ cls: 'hq-wallet2' });
-  moneyLead(plugin, res, top, { change: true, below: (st) => {
-    const p = top.createDiv({ cls: 'hq-free' });
-    if (st.dated) p.createEl('b', { cls: d.free_to_spend < 0 ? 'hq-bad' : '', text: `${money(d.free_to_spend)} free to spend` });
-    p.createSpan({ cls: 'hq-quiet' + (short.length ? ' hq-bad' : ''), text: from });
-  } });
+  moneyLead(plugin, res, el, { full: true, under: from, underBad: short.length > 0 });
 };
 // Money problems show at the top. When every check passes, the Overview keeps that at the end of the page.
 function checksPass(el, plugin, res) {
@@ -270,7 +265,7 @@ function ledgerRow(plugin, res, parent, t, today, opt = {}) {
   const flow = ty === 'Income' || ty === 'Refund' ? 'in' : ty === 'Expense' ? 'out' : 'move';
   const fix = (res.fields.get(t.path) || {}).fix_needed;
   const row = parent.createDiv({ cls: 'hq-lr is-' + flow + (fix && fix !== 'OK' ? ' is-fix' : ''), attr: { role: 'button', tabindex: '0' } });
-  if (opt.date) row.createSpan({ cls: 'hq-lr-date', text: t.fm.date ? shortDate(HQCore.parseDate(t.fm.date), today, { plain: true }) : '—' });
+  if (opt.date) row.createSpan({ cls: 'hq-lr-date', text: t.fm.date ? shortDate(HQCore.parseDate(t.fm.date), today, { plain: true }) : 'No date' });
   row.createSpan({ cls: 'hq-lr-desc', text: t.fm.description || ty || 'Untitled transaction' });
   const cat = linkLabel(raw.category), a1 = linkLabel(raw.account), a2 = linkLabel(raw.to_account);
   row.createSpan({ cls: 'hq-lr-meta' + (fix && fix !== 'OK' ? ' hq-bad' : ''), text: fix && fix !== 'OK' ? txnProblem(t, fix) : ty === 'Transfer' ? (isOwed(plugin, t.fm.to_account) ? `Lent · from ${a1}` : isOwed(plugin, t.fm.account) ? `Paid back · to ${a2}` : `${a1} → ${a2}`) : ty.startsWith('Savings') ? `${ty === 'Savings Deposit' ? 'To' : 'From'} ${linkLabel(raw.savings_goal) || 'savings'} · ${a1}` : [ty === 'Refund' ? 'Refund' : cat, a1].filter(Boolean).join(' · ') });
@@ -448,7 +443,7 @@ RENDER['category-trend'] = function (el, plugin, res) {
     const a = td.createSpan({ text: r.name }); if (r.path) openLink(plugin, a, r.path);
     td.createDiv({ cls: 'hq-bar', attr: { 'aria-hidden': 'true' } }).createDiv({ cls: 'hq-bar-fill', attr: { style: `width:${Math.max(0, (r.total / most) * 100)}%` } });
     for (const m of months) num(tr, r.by[m] ? money(r.by[m]) : '–', label(m), r.by[m] ? '' : 'hq-dim');
-    if (avgOn) num(tr, money(avgOf(r)), 'A month');
+    if (avgOn) num(tr, avgOf(r) ? money(avgOf(r)) : '–', 'A month', avgOf(r) ? '' : 'hq-dim');
     num(tr, money(r.total), '', 'hq-strong is-total');
   }
   const ft = tb.createEl('tfoot').createEl('tr');
@@ -549,7 +544,7 @@ class TransactionModal extends Modal {
     new Setting(c).setName(amountLabel('Amount')).addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = '0.01'; x.setValue(String(v.amount)).onChange((s) => (v.amount = s)); window.setTimeout(() => x.inputEl.focus(), 30); });
     new Setting(c).setName('Description').addText((x) => x.setValue(v.description).onChange((s) => (v.description = s)));
     new Setting(c).setName('Date').addText((x) => { x.inputEl.type = 'date'; x.setValue(v.date).onChange((s) => (v.date = s)); });
-    const pick = (name, key, list, label) => new Setting(c).setName(name).addDropdown((dd) => { dd.addOption('', '—'); for (const [r, l] of list) dd.addOption(r.path, l); dd.setValue(v[key] || '').onChange((s) => (v[key] = s || null)); });
+    const pick = (name, key, list, label) => new Setting(c).setName(name).addDropdown((dd) => { dd.addOption('', 'Choose'); for (const [r, l] of list) dd.addOption(r.path, l); dd.setValue(v[key] || '').onChange((s) => (v[key] = s || null)); });
     const accts = options(R.accounts, 'account');
     pick(v.type === 'Transfer' ? 'From account' : 'Account', 'account', accts);
     if (v.type === 'Transfer') pick('To account', 'to_account', accts);
@@ -778,8 +773,8 @@ class BillModal extends Modal {
     new Setting(c).setName(amountLabel('Amount')).addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = '0.01'; x.setValue(v.amount).onChange((s) => (v.amount = s)); });
     new Setting(c).setName('Repeats').addDropdown((d) => { for (const f of FREQS) d.addOption(f, f); d.setValue(v.frequency).onChange((s) => (v.frequency = s)); });
     new Setting(c).setName(this.rec ? 'First due date' : 'Next due date').setDesc('Later due dates follow from this and how often it repeats').addText((x) => { x.inputEl.type = 'date'; x.setValue(v.first_due).onChange((s) => (v.first_due = s)); });
-    new Setting(c).setName('Pay from').addDropdown((d) => { d.addOption('', '—'); for (const [r, l] of options(R.accounts.filter((a) => a.fm.kind !== 'Receivable'), 'account')) d.addOption(r.path, l); d.setValue(v.pay_from || '').onChange((s) => (v.pay_from = s || null)); });
-    new Setting(c).setName('Budget category').addDropdown((d) => { d.addOption('', '—'); for (const [r, l] of options(R.categories.filter((k) => k.fm.kind !== 'Income'), 'category')) d.addOption(r.path, l); d.setValue(v.budget_category || '').onChange((s) => (v.budget_category = s || null)); });
+    new Setting(c).setName('Pay from').addDropdown((d) => { d.addOption('', 'Choose'); for (const [r, l] of options(R.accounts.filter((a) => a.fm.kind !== 'Receivable'), 'account')) d.addOption(r.path, l); d.setValue(v.pay_from || '').onChange((s) => (v.pay_from = s || null)); });
+    new Setting(c).setName('Budget category').addDropdown((d) => { d.addOption('', 'Choose'); for (const [r, l] of options(R.categories.filter((k) => k.fm.kind !== 'Income'), 'category')) d.addOption(r.path, l); d.setValue(v.budget_category || '').onChange((s) => (v.budget_category = s || null)); });
     new Setting(c).setName('Active').setDesc('Paused bills stay listed but leave the calendar and budget').addToggle((t) => t.setValue(v.active).onChange((b) => (v.active = b)));
     new Setting(c).setName('Notes').addText((x) => x.setValue(v.notes).onChange((s) => (v.notes = s)));
     formFoot(this, c, this.rec ? 'Save' : 'Add bill', this.rec ? { del: () => { this.close(); deleteBill(this.plugin, this.rec); } } : {}); labelFields(c);

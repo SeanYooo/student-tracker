@@ -480,8 +480,9 @@ body.is-mobile { --hq-hit: 44px; --hq-row: 56px; }
 .hq-cols { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr); gap: 0 56px; }
 .hq-col-main > .hq-group:first-child, .hq-col-side > .hq-group:first-child { margin-top: 0; }
 .hq-big { overflow-wrap: anywhere; }
+.hq-big-unit { margin-left: 4px; }
+.hq-cap + .hq-cap { margin-top: 0; }
 .hq-block .hq-allow { margin-top: 4px; }
-.hq-free { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-top: 16px; }
 .hq-again { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 .hq-block .hq-again button { max-width: 100%; }
 .hq-again-name { overflow: hidden; text-overflow: ellipsis; }
@@ -491,6 +492,7 @@ body.is-mobile { --hq-hit: 44px; --hq-row: 56px; }
 /* The month shown, as a heading you can step through */
 .hq-monthpick { display: flex; align-items: center; gap: 4px; margin: 0 0 8px -8px; }
 .hq-block .hq-monthpick input { width: auto; height: var(--hq-hit); padding: 0 4px; border: 0; background: none; font-family: inherit; font-size: var(--hq-fs-l); font-weight: 650; }
+.hq-block .hq-monthpick input::-webkit-calendar-picker-indicator { margin-inline-start: 4px; }
 .hq-h-month { flex-wrap: nowrap; align-items: center; margin-bottom: 0; }
 .hq-h-month .hq-monthpick { flex-wrap: wrap; margin-bottom: 0; }
 
@@ -528,7 +530,7 @@ body.is-mobile { --hq-hit: 44px; --hq-row: 56px; }
 .hq-search-icon svg { width: 16px; height: 16px; }
 .hq-block .hq-search input { width: 100%; height: var(--hq-hit); padding: 0 12px 0 34px; border: 1px solid var(--hq-line); font-size: var(--hq-fs-m); }
 .hq-filters { display: flex; gap: 8px; }
-.hq-block .hq-filter-btn { display: none; }
+.hq-block .hq-txn-bar .hq-filter-btn { display: none; }
 .hq-txn-sum2 { display: none; flex-wrap: wrap; align-items: center; gap: 0 16px; margin-bottom: 16px; }
 .hq-txn-sum2.is-on { display: flex; }
 .hq-txn-sum2 .hq-lede { margin: 0; }
@@ -565,13 +567,13 @@ body.is-mobile { --hq-hit: 44px; --hq-row: 56px; }
 :is(.hq-block, .hq-modal) .hq-seg button.is-active { border-color: var(--hq-ink); color: var(--hq-ink); font-weight: 650; }
 
 /* Reports: money in and out, each month. Every bar has its word and amount, and the two have different patterns */
-.hq-cash-row { display: grid; grid-template-columns: 152px minmax(0, 1fr) 176px; align-items: center; gap: 0 24px; padding: 12px 0; border-top: 1px solid var(--hq-line); }
+.hq-cash-row { display: grid; grid-template-columns: 184px minmax(0, 1fr) 176px; align-items: center; gap: 0 24px; padding: 12px 0; border-top: 1px solid var(--hq-line); }
 .hq-cash-month b { font-weight: 550; }
 .hq-cash-line { display: grid; grid-template-columns: 28px minmax(0, 1fr) minmax(80px, max-content); align-items: center; gap: 8px; min-height: 24px; font-size: var(--hq-fs-s); }
 .hq-cash-k { color: var(--hq-mute); }
 .hq-cash-v { text-align: right; }
 .hq-cash-bar { height: 12px; border: 1px solid var(--hq-ink); border-radius: 0 3px 3px 0; }
-.hq-cash-bar.s-inc { background: repeating-linear-gradient(135deg, var(--hq-ink) 0 1px, transparent 1px 5px); }
+.hq-cash-bar.s-inc { background: repeating-linear-gradient(135deg, var(--hq-ink) 0 2px, transparent 2px 7px); }
 .hq-cash-bar.s-exp { background: var(--hq-ink); }
 .hq-cash-bar.is-cut { -webkit-mask: linear-gradient(90deg, #000 0 82%, transparent 82% 85%, #000 85%); mask: linear-gradient(90deg, #000 0 82%, transparent 82% 85%, #000 85%); }
 .hq-cash-net { font-size: var(--hq-fs-s); font-weight: 550; text-align: right; }
@@ -584,29 +586,35 @@ body.is-mobile { --hq-hit: 44px; --hq-row: 56px; }
 .hq-legend-item { display: inline-flex; align-items: center; gap: 6px; }
 
 @container hq (max-width: 860px) {
-  .hq-mrow { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "main amt" "note acts" "bar bar"; }
+  .hq-mrow { display: flex; flex-wrap: wrap; }
+  .hq-mrow-main { flex: 1 1 calc(60% - 16px); }
+  .hq-mrow-note { flex: 1 1 40%; order: 1; }
+  .hq-mrow-acts { order: 1; margin-left: auto; }
+  .hq-mrow > .hq-bar { flex: 0 0 100%; order: 2; }
   .hq-cash-row { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 16px; }
   .hq-cash-bars { grid-column: 1 / -1; grid-row: 2; }
 }
 @container hq (max-width: 600px) {
   .hq-txn-bar { margin-bottom: 16px; }
   .hq-search { flex: 1 1 0; }
-  .hq-block .hq-filter-btn { display: inline-flex; }
+  .hq-block .hq-txn-bar .hq-filter-btn { display: inline-flex; }
   .hq-filters { display: none; flex-direction: column; width: 100%; }
   .hq-txn-bar.is-open .hq-filters { display: flex; }
   .hq-block .hq-filters .dropdown { width: 100%; }
   .hq-mlist { margin-top: 24px; }
+  .hq-monthpick { gap: 0; }
   .hq-mrow-amt { align-self: start; }
   .hq-lr > .hq-lr-date { align-self: center; }
 
   /* Spending by category: each row becomes a name with its total, then the months */
   .hq-block .hq-t-trend, .hq-t-trend :is(tbody, tfoot) { display: block; }
   .hq-t-trend thead { display: none; }
-  .hq-t-trend tr { display: flex; flex-wrap: wrap; gap: 0 16px; padding: 10px 0; border-top: 1px solid var(--hq-line); }
+  .hq-t-trend tr { position: relative; display: flex; flex-wrap: wrap; gap: 0 16px; padding: 10px 0; border-top: 1px solid var(--hq-line); }
   .hq-block table.hq-t-trend td { padding: 0; border: 0; color: var(--hq-mute); font-size: var(--hq-fs-s); font-weight: 400; }
-  .hq-block table.hq-t-trend td:first-child { position: static; flex: 1 1 60%; order: -2; color: var(--hq-ink); font-size: var(--hq-fs-m); font-weight: 550; }
-  .hq-block table.hq-t-trend td.is-total { order: -1; color: var(--hq-ink); font-size: var(--hq-fs-m); font-weight: 650; }
+  .hq-block table.hq-t-trend td:first-child { position: static; flex: 0 0 100%; color: var(--hq-ink); font-size: var(--hq-fs-m); font-weight: 550; }
+  .hq-block table.hq-t-trend td.is-total { position: absolute; top: 10px; right: 0; color: var(--hq-ink); font-size: var(--hq-fs-m); font-weight: 650; }
   .hq-t-trend td[data-l]:not(.is-total)::before { content: attr(data-l) " "; }
+  .hq-t-trend td:first-child > span { display: block; padding-right: 136px; }
   .hq-t-trend .hq-bar { width: 100%; margin: 6px 0; }
 }
 /* ---------- narrow panes and phones ---------- */

@@ -178,5 +178,76 @@ const termOf = (res) => res.terms[0];
   eq('money: default formatter has no symbol', C.plainMoney(-1234.5), '-1,234.50');
 }
 
+// ---------- parts of a grade ----------
+{
+  const R = empty(); R.courses.push({ path: 'C', fm: { units: 3 } });
+  const comp = (p, w) => R.components.push({ path: p, fm: { course: ['C'], weight: w } }), task = (c, raw, tot) => R.tasks.push({ path: 'T' + R.tasks.length, fm: { course: ['C'], component: [c], raw_score: raw, total_score: tot } });
+  const parts = () => C.computeAll(R, NOW).parts.get('C');
+  eq('parts: no components', parts().locked, null);
+  comp('E', 0.3); comp('M', 0.3); comp('F', 0.4);
+  for (const x of [18, 17, 19, null]) task('E', x, 20); task('M', 71, 100); task('F', null, 100);
+  eq('parts: worked example', parts(), { locked: 0.4155, open: 0.475, lost: 0.1095, best: 0.8905, note: '' });
+  task('E', 25, 20); eq('parts: a score over 100% loses nothing', parts().lost, 0.105); R.tasks.pop();
+  R.components.pop(); R.tasks = R.tasks.filter((t) => t.fm.component[0] !== 'F');
+  eq('parts: weight not entered yet is open', [parts().open, /40% of the grade/.test(parts().note)], [0.475, true]);
+  comp('X', 0.9); eq('parts: weights over 100% give nothing', [parts().locked, /more than 100%/.test(parts().note)], [null, true]);
+  const res = C.computeAll(R, NOW); eq('parts are never stored', ['locked', 'open', 'lost', 'best'].some((k) => k in res.fields.get('C')), false);
+}
+// ---------- class times ----------
+{
+  const P = (x) => C.parseMeetings(x), f = (x) => P(x).meetings.map(C.formatMeeting);
+  eq('class: saved form round-trips', f(['Tue 09:30-11:00, A102']), ['Tue 09:30-11:00, A102']);
+  eq('class: two days', f('Tue/Thu 9:30–11:00'), ['Tue 09:30-11:00', 'Thu 09:30-11:00']);
+  eq('class: pm covers both', f('Monday 1:00 - 2:30 PM, Lab, 2nd floor'), ['Mon 13:00-14:30, Lab, 2nd floor']);
+  eq('class: across noon', f('Wed 11:00 - 1:00 PM'), ['Wed 11:00-13:00']);
+  eq('class: 12 pm and 12 am', f(['Fri 12:00 PM-1:00 PM', 'Sat 12:00 AM-1:00 AM']), ['Fri 12:00-13:00', 'Sat 00:00-01:00']);
+  for (const bad of ['Tue 1:00-2:30', 'TBA', 'Tue 11:00-9:30', 'Tue 25:00-26:00', 'Tue 9:70-10:00', 'T 9:30-11:00', 'Foo 9:30-11:00', 'Tue 13:00 PM-14:00 PM']) eq('class: asks about ' + bad, [P(bad).meetings.length, P(bad).problems.length], [0, 1]);
+  eq('class: blank', P(null), { meetings: [], problems: [] });
+  eq('class: Monday first, then time', f(['Sun 10:00-11:00', 'Mon 13:00-14:00', 'Mon 08:00-09:00']), ['Mon 08:00-09:00', 'Mon 13:00-14:00', 'Sun 10:00-11:00']);
+  eq('clock', [C.clockText(780, true), C.clockText(780), C.clockText(0, true), C.clockText(720, true)], ['1:00 PM', '13:00', '12:00 AM', '12:00 PM']);
+  // 10 March 2030 is a Sunday; NOW is 15:00
+  const T = [{ path: 'T', fm: { start: '2030-01-07', end: '2030-03-17' } }], k = (x, o) => ({ path: x, fm: Object.assign({ course_code: x, term: ['T'], class_times: ['Mon 09:00-10:00', 'Sun 15:00-16:00'] }, o) });
+  const n = C.nextClass([k('A')], NOW, T); eq('next class: one starting now has begun, so tomorrow', [n.code, C.ymd(n.date), n.start], ['A', '2030-03-11', 540]);
+  eq('next class: withdrawn is skipped', C.nextClass([k('A', { status: 'Withdrawn' })], NOW, T), null);
+  eq('classes: none after the term ends', C.classesOn([k('A')], new Date(2030, 2, 18), T).length, 0);
+  eq('classes: last day counts', C.classesOn([k('A')], new Date(2030, 2, 17), T).length, 1);
+  eq('classes: no term still shows', C.classesOn([k('A', { term: [] })], new Date(2030, 2, 18), T).length, 1);
+  eq('next class: none', C.nextClass([], NOW, T), null);
+}
+// ---------- absences ----------
+{
+  const A = (absences, absence_limit) => { const x = C.absenceInfo({ absences, absence_limit }); return [x.used, x.limit, x.left, x.state]; };
+  eq('absences: nothing set', A(null, null), [0, null, null, 'none']); eq('absences: no limit', A(['2030-01-01'], ''), [1, null, null, 'none']);
+  eq('absences: ok', A(['2030-01-01', '2030-01-08'], 6), [2, 6, 4, 'ok']); eq('absences: one left', A(['2030-01-01'], 2), [1, 2, 1, 'near']);
+  eq('absences: at the limit', A(['2030-01-01', '2030-01-08'], 2), [2, 2, 0, 'near']); eq('absences: over', A(['2030-01-01', '2030-01-08', '2030-01-15'], 2), [3, 2, 0, 'over']);
+  eq('absences: same day once, bad dates out', A(['2030-01-01', '2030-01-01', 'soon'], 3), [1, 3, 2, 'ok']); eq('absences: none allowed, none used', A([], 0), [0, 0, 0, 'ok']); eq('absences: none allowed, one used', A('2030-01-01', 0), [1, 0, 0, 'over']);
+}
+// ---------- money per day ----------
+{
+  const D = (o) => C.dailyMoney(Object.assign({ free: 1471.05, now: new Date(2026, 11, 22, 12), nextAllowance: '2027-01-17', bills: [] }, o));
+  const b = (amount, first_due, frequency, o) => Object.assign({ amount, first_due, frequency, active: true }, o);
+  const x = D({ bills: [b(15, '2026-12-27', 'Monthly'), b(6, '2027-01-03', 'Monthly')] });
+  eq('per day: worked example', [x.perDay, x.billsDue, x.days, x.until], [55.77, 21, 26, '2027-01-17']);
+  eq('per day: no date, no number', [D({ nextAllowance: null }).perDay, D({ nextAllowance: null }).why], [null, 'no-date']);
+  eq('per day: a past one-time date, no number', D({ nextAllowance: '2026-12-20' }).why, 'passed'); eq('per day: today without a repeat, no number', D({ nextAllowance: '2026-12-22' }).why, 'passed');
+  eq('per day: weekly rolls on', D({ nextAllowance: '2026-12-15', every: 'Weekly' }).until, '2026-12-29'); eq('per day: allowance day starts a new week', D({ nextAllowance: '2026-12-22', every: 'Weekly' }).days, 7);
+  eq('per day: month end stays month end', C.dailyMoney({ free: 100, now: new Date(2027, 1, 1), nextAllowance: '2026-12-31', every: 'Monthly' }).until, '2027-02-28');
+  eq('per day: one day left', D({ free: 50, nextAllowance: '2026-12-23' }).perDay, 50);
+  eq('per day: weekly bill counts each time, not on the allowance day', D({ nextAllowance: '2027-01-05', bills: [b(10, '2026-12-22', 'Weekly')] }).billsDue, 20);
+  eq('per day: paid, paused and blank bills are left out', D({ bills: [b(15, '2026-12-27', 'Monthly', { paid: true }), b(9, '2026-12-27', 'Monthly', { active: false }), b(null, '2026-12-27', 'Monthly')] }).billsDue, 0);
+  eq('per day: an overdue one-time bill still counts once', D({ bills: [b(40, '2026-12-01', 'One-time')] }).billsDue, 40);
+  const s = D({ free: 10, bills: [b(15, '2026-12-27', 'Monthly')] }); eq('per day: bills bigger than money', [s.perDay, s.short], [0, 5]);
+  eq('per day: negative money', [D({ free: -20 }).perDay, D({ free: -20 }).short], [0, 20]); eq('per day: rounds down', D({ free: 100, nextAllowance: '2026-12-25' }).perDay, 33.33); eq('per day: exact cents stay', D({ free: 0.3, nextAllowance: '2026-12-25' }).perDay, 0.1);
+  eq('last logged', [C.lastLogged([{ fm: { date: '2030-03-08' } }, { fm: { date: '2030-04-01' } }, { fm: {} }], NOW), C.lastLogged([], NOW)], [{ date: '2030-03-08', days: 2 }, null]);
+}
+// ---------- repeat expenses ----------
+{
+  let n = 0; const t = (description, amount, date, o) => ({ path: 'X' + n++, fm: Object.assign({ description, amount, date, type: 'Expense', category: ['K'], account: ['W'] }, o) });
+  const list = [t('Lunch', 80, '2030-03-01'), t('lunch ', 95, '2030-03-08'), t('Jeep', 13, '2030-03-07'), t('Jeep', 13, '2030-03-08'), t('Jeep', 13, '2030-03-09'), t('Laptop', 40000, '2030-03-05'), t('Old', 5, '2029-12-01'), t('Old', 5, '2029-12-02'),
+    t('Internet', 500, '2030-02-10'), t('Internet', 500, '2030-03-09'), t('Bad', 5, '2030-03-01', { account: [] }), t('Bad', 5, '2030-03-02', { account: [] }), t('Pay', 5, '2030-03-01', { type: 'Income' }), t('Pay', 5, '2030-03-02', { type: 'Income' }), t('Soon', 5, '2030-03-20'), t('Soon', 5, '2030-03-21')];
+  eq('repeats: twice or more, latest amount, no bills', C.repeatExpenses(list, NOW, { skip: ['internet'] }).map((g) => [g.description, g.amount, g.count]), [['Jeep', 13, 3], ['lunch', 95, 2]]);
+  eq('repeats: another account is another button', C.repeatExpenses([t('A', 1, '2030-03-01'), t('A', 1, '2030-03-02', { account: ['Z'] })], NOW).length, 0); eq('repeats: none', C.repeatExpenses([], NOW), []);
+}
+
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

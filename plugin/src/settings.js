@@ -415,12 +415,12 @@ async function loadSample(P) {
   const g = grading();
   const cut = g.kind === 'percentage' ? null : g.scale.slice(0, -1).map((r, i, a) => `${r.label} ${Math.round(95 - i * (40 / Math.max(1, a.length - 1)))}`).join(', ');
   const courses = [
-    { code: 'SAMPLE 101', title: 'Introduction to Programming', units: 3, comps: [['Exercises', 0.3, [[18, 20, -40], [17, 20, -26], [19, 20, -12], [null, 20, 3]]], ['Midterm exam', 0.3, [[71, 100, -20]]], ['Final project', 0.4, [[null, 100, 20]]]] },
-    { code: 'SAMPLE 102', title: 'Calculus I', units: 4, comps: [['Problem sets', 0.25, [[9, 10, -35], [8, 10, -21], [null, 10, 1]]], ['Quizzes', 0.25, [[14, 20, -28], [16, 20, -7]]], ['Exams', 0.5, [[62, 100, -18], [null, 100, 30]]]] },
-    { code: 'SAMPLE 103', title: 'Academic Writing', units: 3, comps: [['Essays', 0.6, [[88, 100, -30], [null, 100, 6]]], ['Participation', 0.4, [[38, 40, -1]]]] },
+    { code: 'SAMPLE 101', title: 'Introduction to Programming', units: 3, times: ['Tue 09:30-11:00, A102', 'Thu 09:30-11:00, A102'], limit: 6, absent: [-28, -7], comps: [['Exercises', 0.3, [[18, 20, -40], [17, 20, -26], [19, 20, -12], [null, 20, 3]]], ['Midterm exam', 0.3, [[71, 100, -20]]], ['Final project', 0.4, [[null, 100, 20]]]] },
+    { code: 'SAMPLE 102', title: 'Calculus I', units: 4, times: ['Tue 13:00-14:30, B204', 'Thu 13:00-14:30, B204', 'Fri 10:00-11:00, B204'], comps: [['Problem sets', 0.25, [[9, 10, -35], [8, 10, -21], [null, 10, 1]]], ['Quizzes', 0.25, [[14, 20, -28], [16, 20, -7]]], ['Exams', 0.5, [[62, 100, -18], [null, 100, 30]]]] },
+    { code: 'SAMPLE 103', title: 'Academic Writing', units: 3, times: ['Mon 10:00-11:30, C310', 'Wed 10:00-11:30, C310'], comps: [['Essays', 0.6, [[88, 100, -30], [null, 100, 6]]], ['Participation', 0.4, [[38, 40, -1]]]] },
   ];
   for (const c of courses) {
-    const cf = await P.createRecord(DB.courses, c.code, [['course_code', c.code], ['course_title', c.title], ['term', termLink], ['units', c.units], ['status', 'In progress'], ['official_grade', null], ['cutoffs', cut], ['instructor', null], ...SAMPLE]);
+    const cf = await P.createRecord(DB.courses, c.code, [['course_code', c.code], ['course_title', c.title], ['term', termLink], ['units', c.units], ['status', 'In progress'], ['official_grade', null], ['cutoffs', cut], ['instructor', null], ['class_times', c.times], ['absences', (c.absent || []).map(day)], ['absence_limit', c.limit || null], ...SAMPLE]);
     await appendBody(P, cf, '\n## Grade components\n\n![[Grade Components.base#This course]]\n\n## Tasks\n\n![[Tasks.base#This course]]\n');
     for (const [name, w, items] of c.comps) {
       const label = `${c.code} · ${name}`;

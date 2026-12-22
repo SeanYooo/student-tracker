@@ -143,7 +143,8 @@ function absenceSection(plugin, ws, c) {
   const add = (d) => setAbsences(plugin, c, [...a.dates, d], `Absent from ${name} on ${fmtDate(HQCore.parseDate(d), { month: 'short', day: 'numeric' })}`);
   acts.createEl('button', { cls: 'hq-link-btn', text: 'Another date' }).addEventListener('click', () => new DateModal(plugin, { title: `Absent from ${name}`, value: '', allowClear: false, past: true, onPick: (d) => { if (!d) return; if (a.dates.includes(d)) new Notice('That date is already marked'); else add(d); } }).open());
   const b = acts.createEl('button', { cls: 'hq-action', text: a.dates.includes(today) ? 'Absent today' : 'Mark absent', attr: { title: 'Adds today', 'data-hq-key': 'absent' } });
-  b.disabled = a.dates.includes(today); b.addEventListener('click', () => { b.disabled = true; add(today); });
+  let sent = a.dates.includes(today); if (sent) b.setAttr('aria-disabled', 'true'); // stays focusable, so the keyboard keeps its place
+  b.addEventListener('click', () => { if (sent) return; sent = true; add(today); });
   if (a.used) {
     const d = sec.createEl('details', { cls: 'hq-abs-dates' }); d.createEl('summary', { text: 'Dates' });
     for (const x of a.dates) {
@@ -284,7 +285,7 @@ function asmtRow(plugin, list, t, tf, today) {
   // A gradebook is not a to-do list: scored work stays at full contrast; the check carries "done"
   const row = list.createDiv({ cls: 'hq-arow' + (t.fm.done ? ' is-done' : '') + (wait ? ' is-waiting' : '') });
   const box = row.createEl('button', { cls: 'hq-check', attr: { role: 'checkbox', 'aria-checked': String(!!t.fm.done), 'aria-label': (t.fm.done ? 'Mark not done: ' : 'Mark done: ') + (t.fm.title || '') } });
-  box.addEventListener('click', async () => { box.disabled = true; row.addClass('is-saving'); await toggleDone(plugin, t); });
+  box.addEventListener('click', async () => { if (row.hasClass('is-saving')) return; row.addClass('is-saving'); await toggleDone(plugin, t); });
   const name = row.createEl('button', { cls: 'hq-arow-name', attr: { title: 'Show details' } });
   chevron(name); name.createSpan({ cls: 'hq-title-text', text: t.fm.title || baseName(t.path) });
   const d = t.fm.date ? HQCore.parseDate(t.fm.date) : null;

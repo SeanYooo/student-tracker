@@ -73,7 +73,7 @@ class DateModal extends Modal {
     const i = row.createEl('input', { type: 'date', cls: 'hq-date-in', attr: { 'aria-label': 'Date' } }); i.value = o.value || '';
     const foot = c.createDiv({ cls: 'hq-form-foot' });
     if (o.allowClear !== false && o.value) foot.createEl('button', { cls: 'hq-danger-link', text: 'Remove date' }).addEventListener('click', () => pick(null));
-    foot.createSpan({ cls: 'hq-faint', text: '↵ to save' });
+    foot.createSpan({ cls: 'hq-faint hq-kbd', text: '↵ to save' });
     foot.createEl('button', { text: 'Cancel' }).addEventListener('click', () => this.close());
     const ok = foot.createEl('button', { text: 'Set date', cls: 'mod-cta' });
     const go = () => { if (!/^\d{4}-\d{2}-\d{2}$/.test(i.value)) { i.focus(); return; } pick(i.value); };

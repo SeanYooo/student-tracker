@@ -220,7 +220,7 @@ function workRow(plugin, parent, t, today, opt = {}) {
   if (wait) { const ck = row.createSpan({ cls: 'hq-donemark', attr: { role: 'img', 'aria-label': 'Done' } }); setIcon(ck, 'check'); }
   else {
     const box = row.createEl('button', { cls: 'hq-check', attr: { role: 'checkbox', 'aria-checked': String(done), 'aria-label': (done ? 'Mark not done: ' : 'Mark done: ') + (t.fm.title || '') } });
-    box.addEventListener('click', async (e) => { e.stopPropagation(); box.disabled = true; row.addClass('is-saving'); await toggleDone(plugin, t); });
+    box.addEventListener('click', async (e) => { e.stopPropagation(); if (row.hasClass('is-saving')) return; row.addClass('is-saving'); await toggleDone(plugin, t); });
   }
   const late = !done && d && d < today, soon = !done && d && !late && d - today <= DAY_MS;
   row.createSpan({ cls: 'hq-wr-when' + (late ? ' is-late' : soon ? ' is-soon' : ''), text: late ? (Math.round((today - d) / DAY_MS) === 1 ? 'Yesterday' : `${Math.round((today - d) / DAY_MS)}d late`) : opt.weekday && d ? weekdayDate(d, today) : shortDate(d, today) });
@@ -301,7 +301,7 @@ function formFoot(modal, c, saveLabel, opt = {}) {
   modal.msg = c.createDiv({ cls: 'hq-form-msg', attr: { role: 'alert' } });
   const foot = c.createDiv({ cls: 'hq-form-foot' });
   if (opt.del) { const d = foot.createEl('button', { text: opt.delLabel || 'Delete', cls: 'hq-danger-link' }); d.addEventListener('click', opt.del); }
-  foot.createSpan({ cls: 'hq-faint', text: '⌘↵ to save' });
+  foot.createSpan({ cls: 'hq-faint hq-kbd', text: '⌘↵ to save' });
   if (opt.again) foot.createEl('button', { text: 'Save and add another' }).addEventListener('click', () => modal.save(true));
   foot.createEl('button', { text: saveLabel, cls: 'mod-cta' }).addEventListener('click', () => modal.save(false));
 }

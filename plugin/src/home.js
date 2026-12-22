@@ -212,7 +212,7 @@ function dueLine(list, cls) {
 function dueRow(plugin, res, list, t, n) {
   const { row, mark, main, right } = dueLine(list), name = t.fm.title || 'task';
   const ck = mark.createEl('button', { cls: 'hq-check', attr: { role: 'checkbox', 'aria-checked': 'false', 'aria-label': `Mark done: ${name}` } });
-  ck.addEventListener('click', async () => { ck.disabled = true; row.addClass('is-saving'); await toggleDone(plugin, t); });
+  ck.addEventListener('click', async () => { if (row.hasClass('is-saving')) return; row.addClass('is-saving'); await toggleDone(plugin, t); });
   if (courseCode(t)) courseDot(main, courseCode(t), first(t.fm.course));
   const a = main.createEl('a', { cls: 'hq-wr-title', text: titleOf(t), href: '#', attr: { title: 'Edit (⌘-click opens the note)' } });
   editLink(plugin, a, t.path, () => new AssessmentModal(plugin, { rec: t }).open());

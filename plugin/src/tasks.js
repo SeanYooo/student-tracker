@@ -106,7 +106,7 @@ class TaskModal extends Modal {
     new Setting(c).setName('Done').addToggle((t) => t.setValue(v.done).onChange((b) => (v.done = b)));
     this.msg = c.createDiv({ cls: 'hq-form-msg' });
     const foot = c.createDiv({ cls: 'hq-form-foot' });
-    foot.createSpan({ cls: 'hq-faint', text: '⌘↵ to save' });
+    foot.createSpan({ cls: 'hq-faint hq-kbd', text: '⌘↵ to save' });
     const save = foot.createEl('button', { text: 'Save task', cls: 'mod-cta' }); save.addEventListener('click', () => this.save(false));
     const again = foot.createEl('button', { text: 'Save and add another' }); again.addEventListener('click', () => this.save(true));
   }

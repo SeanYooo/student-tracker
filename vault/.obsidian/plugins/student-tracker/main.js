@@ -2089,7 +2089,7 @@ function workRow(plugin, parent, t, today, opt = {}) {
   if (wait) { const ck = row.createSpan({ cls: 'hq-donemark', attr: { role: 'img', 'aria-label': 'Done' } }); setIcon(ck, 'check'); }
   else {
     const box = row.createEl('button', { cls: 'hq-check', attr: { role: 'checkbox', 'aria-checked': String(done), 'aria-label': (done ? 'Mark not done: ' : 'Mark done: ') + (t.fm.title || '') } });
-    box.addEventListener('click', async (e) => { e.stopPropagation(); box.disabled = true; row.addClass('is-saving'); await toggleDone(plugin, t); });
+    box.addEventListener('click', async (e) => { e.stopPropagation(); if (row.hasClass('is-saving')) return; row.addClass('is-saving'); await toggleDone(plugin, t); });
   }
   const late = !done && d && d < today, soon = !done && d && !late && d - today <= DAY_MS;
   row.createSpan({ cls: 'hq-wr-when' + (late ? ' is-late' : soon ? ' is-soon' : ''), text: late ? (Math.round((today - d) / DAY_MS) === 1 ? 'Yesterday' : `${Math.round((today - d) / DAY_MS)}d late`) : opt.weekday && d ? weekdayDate(d, today) : shortDate(d, today) });
@@ -2170,7 +2170,7 @@ function formFoot(modal, c, saveLabel, opt = {}) {
   modal.msg = c.createDiv({ cls: 'hq-form-msg', attr: { role: 'alert' } });
   const foot = c.createDiv({ cls: 'hq-form-foot' });
   if (opt.del) { const d = foot.createEl('button', { text: opt.delLabel || 'Delete', cls: 'hq-danger-link' }); d.addEventListener('click', opt.del); }
-  foot.createSpan({ cls: 'hq-faint', text: '⌘↵ to save' });
+  foot.createSpan({ cls: 'hq-faint hq-kbd', text: '⌘↵ to save' });
   if (opt.again) foot.createEl('button', { text: 'Save and add another' }).addEventListener('click', () => modal.save(true));
   foot.createEl('button', { text: saveLabel, cls: 'mod-cta' }).addEventListener('click', () => modal.save(false));
 }
@@ -2846,7 +2846,7 @@ function dueLine(list, cls) {
 function dueRow(plugin, res, list, t, n) {
   const { row, mark, main, right } = dueLine(list), name = t.fm.title || 'task';
   const ck = mark.createEl('button', { cls: 'hq-check', attr: { role: 'checkbox', 'aria-checked': 'false', 'aria-label': `Mark done: ${name}` } });
-  ck.addEventListener('click', async () => { ck.disabled = true; row.addClass('is-saving'); await toggleDone(plugin, t); });
+  ck.addEventListener('click', async () => { if (row.hasClass('is-saving')) return; row.addClass('is-saving'); await toggleDone(plugin, t); });
   if (courseCode(t)) courseDot(main, courseCode(t), first(t.fm.course));
   const a = main.createEl('a', { cls: 'hq-wr-title', text: titleOf(t), href: '#', attr: { title: 'Edit (⌘-click opens the note)' } });
   editLink(plugin, a, t.path, () => new AssessmentModal(plugin, { rec: t }).open());
@@ -2976,7 +2976,7 @@ class TaskModal extends Modal {
     new Setting(c).setName('Done').addToggle((t) => t.setValue(v.done).onChange((b) => (v.done = b)));
     this.msg = c.createDiv({ cls: 'hq-form-msg' });
     const foot = c.createDiv({ cls: 'hq-form-foot' });
-    foot.createSpan({ cls: 'hq-faint', text: '⌘↵ to save' });
+    foot.createSpan({ cls: 'hq-faint hq-kbd', text: '⌘↵ to save' });
     const save = foot.createEl('button', { text: 'Save task', cls: 'mod-cta' }); save.addEventListener('click', () => this.save(false));
     const again = foot.createEl('button', { text: 'Save and add another' }); again.addEventListener('click', () => this.save(true));
   }
@@ -3514,7 +3514,7 @@ class TransactionModal extends Modal {
     new Setting(c).setName('Notes').addText((x) => x.setValue(v.notes).onChange((s) => (v.notes = s)));
     this.msg = c.createDiv({ cls: 'hq-form-msg' });
     const foot = c.createDiv({ cls: 'hq-form-foot' });
-    foot.createSpan({ cls: 'hq-faint', text: '⌘↵ to save' });
+    foot.createSpan({ cls: 'hq-faint hq-kbd', text: '⌘↵ to save' });
     const save = foot.createEl('button', { text: 'Save transaction', cls: 'mod-cta' }); save.addEventListener('click', () => this.save(false));
     const again = foot.createEl('button', { text: 'Save and add another' }); again.addEventListener('click', () => this.save(true));
   }
@@ -3557,7 +3557,7 @@ class TxnEditModal extends TransactionModal {
     foot.empty();
     const del = foot.createEl('button', { text: 'Delete', cls: 'hq-danger-link' });
     del.addEventListener('click', () => { this.close(); new ConfirmModal(this.plugin, { title: 'Delete this transaction?', danger: true, confirm: 'Delete', body: `${this.rec.fm.type} ${fmtMoney(Number(this.rec.fm.amount) || 0)} on ${this.rec.fm.date}: ${this.rec.fm.description || ''}. Balances recalculate without it.`, note: 'Recoverable from the trash', run: async () => { await trash(this.plugin, [this.rec.path]); new Notice('Transaction moved to the trash'); } }).open(); });
-    foot.createSpan({ cls: 'hq-faint', text: '⌘↵ to save' });
+    foot.createSpan({ cls: 'hq-faint hq-kbd', text: '⌘↵ to save' });
     foot.createEl('button', { text: 'Open note' }).addEventListener('click', () => { this.close(); this.plugin.app.workspace.openLinkText(this.rec.path, '', false); });
     foot.createEl('button', { text: 'Save changes', cls: 'mod-cta' }).addEventListener('click', () => this.save(false));
   }
@@ -4002,7 +4002,8 @@ function absenceSection(plugin, ws, c) {
   const add = (d) => setAbsences(plugin, c, [...a.dates, d], `Absent from ${name} on ${fmtDate(HQCore.parseDate(d), { month: 'short', day: 'numeric' })}`);
   acts.createEl('button', { cls: 'hq-link-btn', text: 'Another date' }).addEventListener('click', () => new DateModal(plugin, { title: `Absent from ${name}`, value: '', allowClear: false, past: true, onPick: (d) => { if (!d) return; if (a.dates.includes(d)) new Notice('That date is already marked'); else add(d); } }).open());
   const b = acts.createEl('button', { cls: 'hq-action', text: a.dates.includes(today) ? 'Absent today' : 'Mark absent', attr: { title: 'Adds today', 'data-hq-key': 'absent' } });
-  b.disabled = a.dates.includes(today); b.addEventListener('click', () => { b.disabled = true; add(today); });
+  let sent = a.dates.includes(today); if (sent) b.setAttr('aria-disabled', 'true'); // stays focusable, so the keyboard keeps its place
+  b.addEventListener('click', () => { if (sent) return; sent = true; add(today); });
   if (a.used) {
     const d = sec.createEl('details', { cls: 'hq-abs-dates' }); d.createEl('summary', { text: 'Dates' });
     for (const x of a.dates) {
@@ -4143,7 +4144,7 @@ function asmtRow(plugin, list, t, tf, today) {
   // A gradebook is not a to-do list: scored work stays at full contrast; the check carries "done"
   const row = list.createDiv({ cls: 'hq-arow' + (t.fm.done ? ' is-done' : '') + (wait ? ' is-waiting' : '') });
   const box = row.createEl('button', { cls: 'hq-check', attr: { role: 'checkbox', 'aria-checked': String(!!t.fm.done), 'aria-label': (t.fm.done ? 'Mark not done: ' : 'Mark done: ') + (t.fm.title || '') } });
-  box.addEventListener('click', async () => { box.disabled = true; row.addClass('is-saving'); await toggleDone(plugin, t); });
+  box.addEventListener('click', async () => { if (row.hasClass('is-saving')) return; row.addClass('is-saving'); await toggleDone(plugin, t); });
   const name = row.createEl('button', { cls: 'hq-arow-name', attr: { title: 'Show details' } });
   chevron(name); name.createSpan({ cls: 'hq-title-text', text: t.fm.title || baseName(t.path) });
   const d = t.fm.date ? HQCore.parseDate(t.fm.date) : null;
@@ -4929,7 +4930,7 @@ class DateModal extends Modal {
     const i = row.createEl('input', { type: 'date', cls: 'hq-date-in', attr: { 'aria-label': 'Date' } }); i.value = o.value || '';
     const foot = c.createDiv({ cls: 'hq-form-foot' });
     if (o.allowClear !== false && o.value) foot.createEl('button', { cls: 'hq-danger-link', text: 'Remove date' }).addEventListener('click', () => pick(null));
-    foot.createSpan({ cls: 'hq-faint', text: '↵ to save' });
+    foot.createSpan({ cls: 'hq-faint hq-kbd', text: '↵ to save' });
     foot.createEl('button', { text: 'Cancel' }).addEventListener('click', () => this.close());
     const ok = foot.createEl('button', { text: 'Set date', cls: 'mod-cta' });
     const go = () => { if (!/^\d{4}-\d{2}-\d{2}$/.test(i.value)) { i.focus(); return; } pick(i.value); };

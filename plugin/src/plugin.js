@@ -35,6 +35,7 @@ const fileSafe = (s) => s.replace(/[\\/]/g, '-').replace(/[:*?"<>|#^[\]]/g, '').
 
 module.exports = class StudentTrackerPlugin extends Plugin {
   async onload() {
+    store.vault = this.app.appId || this.app.vault.getName();
     this.result = null;
     this.views = new Set();
     this.writing = false;

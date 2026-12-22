@@ -1,0 +1,52 @@
+/* ---------- work rows (Tasks, Academics) ---------- */
+.hq-wr { display: flex; align-items: center; gap: 12px; min-height: var(--hq-row); border-top: 1px solid var(--hq-line); }
+.hq-wr-mark { flex: none; width: 20px; }
+.hq-wr-when { flex: none; width: 88px; color: var(--hq-mute); font-size: var(--hq-fs-s); }
+.hq-wr-when.is-late, .hq-arow-when.is-late { color: var(--hq-bad); font-weight: 600; }
+.hq-wr-when.is-soon, .hq-arow-when.is-soon { color: var(--hq-ink); font-weight: 600; }
+.hq-wr-main { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; min-width: 0; flex: 1; padding: 8px 0; }
+.hq-wr-title { font-weight: 550; overflow-wrap: anywhere; }
+.hq-block a.hq-wr-title:hover, .hq-block .hq-item-text:hover { text-decoration: underline; text-underline-offset: 3px; }
+.hq-wr-kind, .hq-wr-prio, .hq-wr-comp { color: var(--hq-mute); font-size: var(--hq-fs-s); font-weight: 400; }
+.hq-wr-prio { color: var(--hq-ink); font-weight: 650; }
+.hq-wr-trail { display: flex; align-items: center; justify-content: flex-end; gap: 8px; color: var(--hq-mute); font-size: var(--hq-fs-s); text-align: right; }
+.hq-wr.is-done .hq-wr-title { color: var(--hq-mute); text-decoration: line-through; }
+.hq-score-in { display: flex; align-items: center; gap: 4px; }
+.hq-waitcourse { margin-bottom: 16px; }
+.hq-waitcourse-h { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+
+/* ---------- review ---------- */
+.hq-ritem { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 16px 0; border-top: 1px solid var(--hq-line); }
+.hq-ritem-main { min-width: 0; }
+.hq-ritem-title { display: flex; align-items: center; gap: 8px; font-weight: 550; }
+.hq-ritem-note, .hq-ritem-links { max-width: 70ch; color: var(--hq-mute); font-size: var(--hq-fs-s); }
+
+/* ---------- calendar ---------- */
+.hq-cal-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-bottom: 16px; }
+.hq-block .hq-cal-title { margin: 0; padding: 0; border: 0; font-size: var(--hq-fs-xl); font-weight: 700; letter-spacing: -.02em; }
+.hq-cal-nav { display: flex; align-items: center; gap: 4px; }
+.hq-cal-head .hq-legend { margin-left: auto; }
+.hq-dot { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--hq-course, var(--hq-mute)); }
+.hq-dot.k-exam { box-shadow: 0 0 0 2px var(--hq-paper), 0 0 0 3.5px var(--hq-course, var(--hq-mute)); margin: 0 3px; }
+.hq-dot.k-fin { border-radius: 2px; background: var(--hq-ink); }
+.hq-dot:is(.k-personal, .k-event) { background: none; border: 1.5px solid var(--hq-mute); }
+.hq-cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); border-bottom: 1px solid var(--hq-line); }
+.hq-cal-dow { padding-bottom: 8px; color: var(--hq-mute); font-size: var(--hq-fs-s); }
+.hq-dow-short { display: none; }
+.hq-cal-cell { min-height: 104px; padding: 4px 8px 8px 0; border-top: 1px solid var(--hq-line); }
+.hq-block .hq-cal-num { justify-content: center; min-width: var(--hq-hit); height: var(--hq-hit); padding: 0 4px; margin-left: -8px; border-radius: 16px; background: none; color: var(--hq-ink); font-size: var(--hq-fs-s); font-weight: 550; }
+.hq-block .hq-cal-num:hover { background: var(--hq-hover); }
+.hq-cal-cell.is-out .hq-cal-num { color: var(--hq-mute); font-weight: 400; }
+.hq-block .hq-cal-cell.is-selected .hq-cal-num { box-shadow: inset 0 0 0 1.5px var(--hq-ink); }
+.hq-block .hq-cal-cell.is-today .hq-cal-num { background: var(--hq-ink); color: var(--hq-paper); }
+.hq-cal-ev { display: flex; align-items: baseline; gap: 6px; min-height: 24px; font-size: var(--hq-fs-s); line-height: 24px; }
+.hq-cal-ev-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hq-block a.hq-cal-ev:hover .hq-cal-ev-text { text-decoration: underline; text-underline-offset: 3px; }
+.hq-cal-ev-code { color: var(--hq-course, var(--hq-mute)); font-weight: 600; }
+.is-done :is(.hq-cal-ev-title) { color: var(--hq-mute); text-decoration: line-through; }
+.hq-block .hq-cal-more { height: 24px; min-height: 0; padding: 0; background: none; color: var(--hq-mute); font-size: var(--hq-fs-s); }
+.hq-cal-day { margin-top: 32px; }
+.hq-cal-day-sub { margin-top: 8px; font-weight: 600; }
+.hq-block .hq-cal-dayrow { display: flex; align-items: center; gap: 12px; min-height: 44px; border-top: 1px solid var(--hq-line); }
+.hq-block .hq-cal-day-h { margin-bottom: 8px; }
+.hq-cal-dayrow-kind { margin-left: auto; color: var(--hq-mute); font-size: var(--hq-fs-s); }

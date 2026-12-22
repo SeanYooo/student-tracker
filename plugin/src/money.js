@@ -401,7 +401,7 @@ RENDER['cashflow-chart'] = function (el, plugin, res) {
 };
 
 class TransactionModal extends Modal {
-  constructor(plugin) { super(plugin.app); this.plugin = plugin; this.v = { type: 'Expense', date: todayStr(), amount: '', description: '', account: window.localStorage.getItem('hq-last-account') || null, to_account: null, category: null, savings_goal: null, notes: '' }; }
+  constructor(plugin) { super(plugin.app); this.plugin = plugin; this.v = { type: 'Expense', date: todayStr(), amount: '', description: '', account: store.get('last-account') || null, to_account: null, category: null, savings_goal: null, notes: '' }; }
   onOpen() { this.titleEl.setText('Add transaction'); this.modalEl.addClass('hq-modal'); this.modalEl.addClass('hq-modal-txn'); this.scope.register(['Mod'], 'Enter', (e) => { e.preventDefault(); if (!this.saving) this.save(false); return false; }); this.draw(); }
   draw() {
     const { contentEl: c } = this; c.empty();
@@ -444,7 +444,7 @@ class TransactionModal extends Modal {
       ['category', L(R.categories, v.category, 'category')], ['account', L(R.accounts, v.account, 'account')],
       ['to_account', L(R.accounts, v.to_account, 'account')], ['savings_goal', L(R.goals, v.savings_goal, 'goal')], ['notes', v.notes.trim() || null],
     ]);
-    if (v.account) window.localStorage.setItem('hq-last-account', v.account);
+    if (v.account) store.set('last-account', v.account);
     new Notice(`Saved: ${v.type} ${fmtMoney(fm.amount)}`);
     if (again) { this.v = Object.assign({}, v, { amount: '', description: '', notes: '' }); this.draw(); } else this.close();
   }
@@ -624,7 +624,7 @@ function payBill(plugin, b) {
 class BillModal extends Modal {
   constructor(plugin, rec) {
     super(plugin.app); this.plugin = plugin; this.rec = rec || null; const f = rec ? rec.fm : {};
-    this.v = { bill: f.bill || f.title || '', amount: blank(f.amount) ? '' : String(f.amount), frequency: f.frequency || 'Monthly', first_due: f.first_due || todayStr(), pay_from: first(f.pay_from) || window.localStorage.getItem('hq-last-account') || null, budget_category: first(f.budget_category), active: rec ? f.active === true : true, notes: f.notes || '' };
+    this.v = { bill: f.bill || f.title || '', amount: blank(f.amount) ? '' : String(f.amount), frequency: f.frequency || 'Monthly', first_due: f.first_due || todayStr(), pay_from: first(f.pay_from) || store.get('last-account') || null, budget_category: first(f.budget_category), active: rec ? f.active === true : true, notes: f.notes || '' };
   }
   onOpen() { modalBase(this, this.rec ? 'Edit bill' : 'Add bill'); this.draw(); }
   draw() {

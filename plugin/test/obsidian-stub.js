@@ -86,6 +86,7 @@ function parseYamlBlock(t) {
 }
 
 class Vault {
+  getName() { return "Test"; }
   constructor() { this.map = new Map(); this.folders = new Set(); this.data = new Map(); this.writes = []; }
   files() { return [...this.map.values()].map((x) => x.file); }
   add(p, fm, body) { const f = new TFile(p); this.map.set(p, { file: f, fm: fm || {}, body: body || '' }); return f; }

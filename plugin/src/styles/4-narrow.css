@@ -1,0 +1,107 @@
+/* ---------- narrow panes and phones ---------- */
+@container hq (max-width: 860px) {
+  /* Courses: the list becomes a switcher on top; the week and term tools go last */
+  .hq-cc { display: flex; flex-direction: column; }
+  .hq-cc-side { display: contents; }
+  .hq-cc-under { order: 1; }
+  .hq-cswitch { display: flex; gap: 8px; margin: 0 -16px 24px; padding: 4px 16px; overflow-x: auto; scrollbar-width: none; }
+  .hq-block .hq-ci { flex: none; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; width: auto; min-width: 104px; padding: 10px; border: 1px solid var(--hq-line); border-radius: var(--hq-r-m); }
+  .hq-block .hq-ci.is-on { border-color: var(--hq-ink); background: var(--hq-paper); }
+  .hq-ci-title { display: none; }
+  .hq-cols { display: block; }
+  .hq-col-side { margin-top: 40px; }
+}
+@container hq (max-width: 600px) {
+  .hq-nav { gap: 0; justify-content: space-between; margin-bottom: 24px; }
+  .hq-block .hq-nav-item { padding: 0 4px; font-size: var(--hq-fs-s); }
+  .hq-nav .hq-nav-end { display: none; }
+  .hq-end { display: flex; gap: 24px; margin-top: 40px; border-top: 1px solid var(--hq-line); padding-top: 8px; }
+  .hq-tabs { gap: 0; margin: -16px -8px 16px; }
+  .hq-block .hq-tab { padding: 0 10px; }
+  .hq-head { flex-direction: column; }
+  .hq-block .hq-title { font-size: var(--hq-fs-xl); }
+  .hq-figs, .hq-figures { gap: 16px 32px; }
+
+  .hq-ruler { margin: 0 0 32px; }
+  .hq-ruler-plot { height: 72px; }
+  .hq-ruler-bar { width: 6px; margin-left: -3px; }
+  .hq-ruler-weeks .is-odd, .hq-ruler-label.is-extra { display: none; }
+  .hq-day { grid-template-columns: 52px minmax(0, 1fr); }
+  .hq-due-mark { width: 24px; }
+  .hq-due-main { flex-direction: column-reverse; align-items: flex-start; }
+  .hq-due .hq-more-btn { display: none; }
+  .hq-gr-letter { font-size: calc(var(--hq-fs-3xl) * .95); }
+  .hq-gb-key { justify-content: space-between; gap: 0 8px; }
+  .hq-target-line { flex-direction: column; align-items: flex-start; gap: 8px; }
+  .hq-ws2-head { flex-direction: column; gap: 0; }
+  .hq-block .hq-ws2-head .hq-icon-btn { display: none; }
+  .hq-block .hq-ws2-head .hq-action { min-height: 44px; padding: 0; border: 0; background: none; color: var(--hq-mute); font-weight: 400; text-decoration: underline; text-underline-offset: 3px; }
+  .hq-gr { margin-top: 8px; }
+  .hq-arow { grid-template-columns: 24px minmax(0, 1fr) 104px 64px; gap: 0 10px; padding: 4px 0; }
+  .hq-arow > .hq-check { grid-row: 1 / 3; }
+  .hq-block .hq-arow-name { grid-column: 2; align-self: end; min-height: 28px; }
+  .hq-block .hq-arow-when { grid-column: 2; grid-row: 2; align-self: start; min-height: 28px; }
+  .hq-arow-score { grid-column: 3; grid-row: 1 / 3; }
+  .hq-arow-pct { grid-column: 4; grid-row: 1 / 3; }
+  .hq-arow .hq-xchev, .hq-block .hq-arow .hq-more-btn { display: none; }
+  .hq-block .hq-arow.hq-qa { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) var(--hq-hit); }
+  .hq-qa > .hq-qa-name { grid-column: 1 / -1; grid-row: 1; }
+  .hq-qa > .hq-qa-comp { grid-column: 1 / 2; grid-row: 2; width: 100%; }
+  .hq-qa > .hq-qa-date { grid-column: 2 / -1; grid-row: 2; }
+  .hq-qa > .hq-arow-score { grid-column: 1 / 3; grid-row: 3; }
+  .hq-qa > .hq-arow-acts { grid-row: 3; }
+
+  .hq-wr-main { flex-direction: column-reverse; align-items: flex-start; }
+  .hq-wr-when { width: 72px; }
+  .hq-block :is(.hq-wr, .hq-lr) .hq-more-btn { display: none; }
+  .hq-lr { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0 12px; padding: 8px 0; }
+  .hq-lr > .hq-xchev { display: none; }
+  .hq-lr :is(.hq-lr-date) { grid-row: 1 / 3; }
+  .hq-lr .hq-lr-desc { grid-column: 2; }
+  .hq-lr .hq-lr-meta { grid-column: 2; grid-row: 2; }
+  .hq-lr .hq-lr-amt { grid-column: 3; grid-row: 1 / 3; }
+  .hq-lr .hq-lr-more { display: none; }
+  .hq-agroup-acts { position: static; opacity: 1; margin-right: -14px; }
+  .hq-brow, .hq-grow { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 0 12px; padding: 12px 0; }
+  .hq-brow-main, .hq-grow-main { grid-column: 1; padding: 0; }
+  .hq-brow-state { grid-column: 1; grid-row: 2; }
+  .hq-brow-amt { grid-column: 2; grid-row: 1 / 3; }
+  .hq-brow-acts { grid-column: 3; grid-row: 1 / 3; }
+  .hq-grow .hq-brow-amt, .hq-grow .hq-brow-acts { grid-row: 1; }
+  .hq-gbar { grid-column: 1 / -1; margin-top: 8px; }
+  .hq-block :is(.hq-brow, .hq-grow) .hq-more-btn { display: none; }
+  .hq-ritem { flex-direction: column; gap: 8px; }
+
+  .hq-cal-cell { min-height: 60px; padding: 2px 0; text-align: center; }
+  .hq-block .hq-cal-num { margin: 0; min-width: 40px; }
+  .hq-cal-cell .hq-cal-ev { display: inline-flex; min-height: 0; padding: 0 1px; }
+  .hq-cal-cell .hq-cal-ev-text, .hq-cal-more-word, .hq-dow-long { display: none; }
+  .hq-block .hq-cal-more { height: 16px; }
+  .hq-dow-short { display: inline; }
+  .hq-cal-dow { text-align: center; }
+  .hq-cal-head .hq-legend { margin-left: 0; }
+
+  .is-phone .hq-modal .setting-item-control > :is(input:not([type=checkbox]), select, textarea) { width: 100%; }
+  .is-phone .hq-time-line { flex-wrap: wrap; }
+  .is-phone .hq-time-line input[type=text] { order: 1; flex: 1 0 100%; }
+
+  /* Tables too wide for a phone keep their first column in place while the rest scrolls */
+  .hq-block table :is(th, td) { padding: 8px; }
+  .hq-block table :is(th, td):first-child { position: sticky; left: 0; background: var(--hq-paper); }
+  .hq-block table .bar { display: none; }
+  .hq-block td.hq-t-name { min-width: 112px; }
+  .hq-t-sub { display: block; margin: 0; }
+  .hq-t-edit .hq-cell { min-width: 88px; }
+}
+
+/* ---------- Obsidian tables and Full Calendar on tracker pages ---------- */
+.bases-td[data-hq-money] { font-variant-numeric: tabular-nums; }
+.bases-td[data-hq-primary] { font-weight: 550; }
+.bases-td[data-hq-zero] { color: var(--text-muted); }
+.bases-td[data-hq-tone=bad] { color: var(--hq-bad); }
+.bases-tr.hq-row-done { color: var(--text-muted); }
+.fc-event.hq-event-done { opacity: .6; text-decoration: line-through; }
+
+@media (prefers-reduced-motion: reduce) {
+  :is(.hq-block, .hq-modal, .hq-fab) *, :is(.hq-block, .hq-modal, .hq-fab) *::before, :is(.hq-block, .hq-modal, .hq-fab) *::after { transition: none !important; animation: none !important; } /* the setting must win over every rule */
+}

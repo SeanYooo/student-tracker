@@ -29,9 +29,12 @@ async function trash(plugin, paths) {
   return n;
 }
 async function appendBody(plugin, file, body) { await plugin.app.vault.append(file, body); }
+// Small choices this device remembers for this vault, such as the course you last viewed.
+// v0.1 kept them for every vault together; those are still read until a new choice is saved.
 const store = {
-  get: (k) => { try { return window.localStorage.getItem('hq-' + k); } catch (e) { return null; } },
-  set: (k, v) => { try { if (v === null) window.localStorage.removeItem('hq-' + k); else window.localStorage.setItem('hq-' + k, v); } catch (e) { /* private mode */ } },
+  vault: '',
+  get: (k) => { try { const v = window.localStorage.getItem(`hq-${store.vault}:${k}`); return v === null ? window.localStorage.getItem('hq-' + k) : v || null; } catch (e) { return null; } },
+  set: (k, v) => { try { window.localStorage.setItem(`hq-${store.vault}:${k}`, v === null ? '' : v); } catch (e) { /* private mode */ } },
 };
 
 // ---------- terms ----------

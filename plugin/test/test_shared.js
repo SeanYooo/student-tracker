@@ -263,5 +263,14 @@ async function oldVault(preset, extra) {
   // ---- a score that cannot be read is not a zero ----
   { const { v, disk } = await oldVault('gwa'), a = await device(v, disk), t = a.records.tasks.find((x) => C.isScored(x.fm)), x = v.map.get(t.path);
     for (const odd of ['88/100', '8,5', '85%', 'abs', ' ']) { x.fm.raw_score = odd; await a.recompute(); const w = (() => { const y = a.records.tasks.find((q) => q.path === t.path); return a.result.fields.get(y.path).percentage; })(); ok(`"${odd}" is not a zero, and Review says so`, w === '' && a.T.decisions(a, a.result).some((i) => /can’t be read/.test(i.title)), w); } }
+  // ---- setup skipped, then a term is added ----
+  { const v = new stub.Vault(), a = await device(v, { setupLater: true }); await a.createRecord(a.T.DB.terms, 'T1', [['term', 'T1'], ['status', 'Active']]);
+    v.add(`${a.T.DB.terms}/T2.md`, { term: 'T2', status: 'Active' }); await a.recompute(); const el = new stub.El('div'); a.T.shareBanner(el, a); ok('skipped setup: asks to finish it', a.share.state === 'unknown' && /Finish setup to see your courses/.test(el.text()) && !/another device/.test(el.text()), [a.share.state, el.text()]);
+    const o = await oldVault('gwa'), b = await device(o.v, null), e2 = new stub.El('div'); b.T.shareBanner(e2, b); ok('a second device still gets its own message', /another device/.test(e2.text()), e2.text()); }
+  // ---- nothing redraws under someone who is typing ----
+  { const { v, disk } = await oldVault('gwa'), a = await device(v, disk), el = new stub.El('div'), b = new a.T.HQBlock(el, a, 'home', {}, {}); let n = 0; b.draw = () => { n++; };
+    const x = { type: 'date', dataset: { hqKey: 'k' }, ownerDocument: { activeElement: null } }; x.ownerDocument.activeElement = x; b.typedIn = x; const st = global.window.setTimeout; let waits = 0; global.window.setTimeout = () => { waits++; };
+    b.typedAt = Date.now() - 60000; b.render(); x.type = 'text'; b.typedAt = Date.now(); b.render(); ok('a half-typed date and fresh text are left alone', n === 0 && waits === 2, [n, waits]);
+    global.window.setTimeout = st; b.typedAt = Date.now() - 2000; ok('a pause in text is enough', b.typing() === false); b.typedAt = 0; x.type = 'date'; ok('Enter ends it', b.typing() === false); x.ownerDocument.activeElement = null; b.typedAt = Date.now(); ok('leaving the field ends it', b.typing() === false); }
   console.log(`${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

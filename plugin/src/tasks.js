@@ -170,7 +170,7 @@ function todoLine(plugin, list, p, n) {
 function todoSection(plugin, res, sec, items, today) {
   head(sec, 'To-dos', { link: ['Inbox', 'Inbox.md'], plugin });
   const draft = plugin.todoDraft = plugin.todoDraft || { text: '', date: '' }, form = sec.createDiv({ cls: 'hq-todo-add' });
-  const add = async () => { if (!draft.text.trim()) { t.focus(); return; } const { text, date } = draft; Object.assign(draft, { text: '', date: '' }); t.value = ''; t.dataset.hqDirty = ''; t.focus(); if (!(await addTodo(plugin, text, date))) Object.assign(draft, { text, date }); };
+  const add = async () => { if (!draft.text.trim()) { t.focus(); return; } const { text, date } = draft; Object.assign(draft, { text: '', date: '' }); for (const x of [t, d]) { x.value = ''; x.dataset.hqOrig = ''; x.dataset.hqDirty = ''; } t.focus(); if (!(await addTodo(plugin, text, date))) Object.assign(draft, { text, date }); };
   const t = cell(form, { key: 'todo-text', value: draft.text, label: 'New to-do', placeholder: 'Add a to-do', cls: 'hq-todo-text', onEnter: add });
   const d = cell(form, { key: 'todo-date', value: draft.date, type: 'date', label: 'Due date, optional', cls: 'hq-todo-date', onEnter: add });
   t.addEventListener('input', () => { draft.text = t.value; }); for (const ev of ['input', 'change']) d.addEventListener(ev, () => { draft.date = d.value; });

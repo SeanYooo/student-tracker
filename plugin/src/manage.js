@@ -254,7 +254,7 @@ class CourseModal extends Modal {
     });
     for (const x of this.oddTimes) sec.createDiv({ cls: 'hq-form-hint', text: `Not understood, kept as it is: ${HQCore.parseMeetings(x).problems[0]}` });
     const add = sec.createEl('button', { cls: 'hq-link-btn', text: v.times.length ? 'Add another time' : 'Add a class time' });
-    add.addEventListener('click', () => { v.times.push({ days: [], start: '', end: '', room: '' }); this.timesOpen = true; this.draw(); });
+    add.addEventListener('click', () => { v.times.push({ days: [], start: '', end: '', room: '' }); this.timesOpen = true; this.draw(); window.setTimeout(() => { const d = this.contentEl.querySelectorAll('.hq-days'), b = d.length && d[d.length - 1].querySelector('button'); if (b) b.focus(); }, 0); });
     new Setting(sec).setName('Absence limit').setDesc('The most absences your school allows for this course. Leave blank if you do not track it.').addText((x) => { x.inputEl.type = 'number'; x.inputEl.min = '0'; x.setPlaceholder('e.g. 6').setValue(v.absence_limit).onChange((s) => (v.absence_limit = s)); if (this.focus === 'limit' && firstDraw) window.setTimeout(() => { sec.scrollIntoView(); x.inputEl.focus(); }, 30); });
     if (this.focus === 'times' && firstDraw) window.setTimeout(() => sec.scrollIntoView(), 30);
   }

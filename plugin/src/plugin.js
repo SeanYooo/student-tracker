@@ -235,14 +235,25 @@ function yamlValue(v) {
 // =====================================================================
 class HQBlock extends MarkdownRenderChild {
   constructor(el, plugin, kind, ctx, opts) { super(el); this.plugin = plugin; this.kind = kind; this.ctx = ctx; this.opts = opts || {}; }
-  onload() { this.plugin.views.add(this); this.render(); }
-  onunload() { this.plugin.views.delete(this); }
+  onload() {
+    this.plugin.views.add(this);
+    const el = this.containerEl, note = (e) => { if (e.target.dataset && e.target.dataset.hqKey) { this.typedIn = e.target; this.typedAt = e.key === 'Enter' || e.key === 'Escape' ? 0 : Date.now(); } };
+    for (const ev of ['keydown', 'input']) el.addEventListener(ev, note, { capture: true });
+    this.render();
+  }
+  onunload() { this.plugin.views.delete(this); window.clearTimeout(this.later); }
+  // Someone is typing in a field here. A half-typed date cannot be put back after a redraw, so it is left alone until they move on.
+  typing() {
+    const x = this.typedIn; if (!x || !this.typedAt || (x.ownerDocument || activeDocument).activeElement !== x) return false;
+    return x.type === 'date' || Date.now() - this.typedAt < 1000;
+  }
   render() {
     const el = this.containerEl;
-    const focus = keepFocus(el), folds = keepFolds(el);
+    if (this.typing()) { window.clearTimeout(this.later); this.later = window.setTimeout(() => this.render(), 250); return; }
+    const focus = keepFocus(el), folds = keepFolds(el), place = keepPlace(el);
     this.draw(el);
     try { dimZeros(el); } catch (e) { /* display only */ }
-    folds(); focus();
+    folds(); focus(); place();
   }
   draw(el) {
     el.empty(); el.addClass('hq-block');
@@ -289,6 +300,13 @@ function keepFocus(el) {
     n.focus({ preventScroll: true });
     if (typed && key) try { if (typed.s !== null && typed.s !== undefined) n.setSelectionRange(typed.s, typed.e); } catch (e) { /* number inputs */ }
   };
+}
+// The field being used stays at the same height on screen when rows are added above it
+function keepPlace(el) {
+  const doc = el.ownerDocument || activeDocument, ae = doc.activeElement;
+  if (!ae || !ae.dataset || !ae.dataset.hqKey || !el.contains(ae)) return () => {};
+  const was = ae.getBoundingClientRect().top, sc = el.closest('.markdown-preview-view, .markdown-source-view .cm-scroller');
+  return () => { const x = doc.activeElement; if (sc && x && x.dataset && x.dataset.hqKey === ae.dataset.hqKey && el.contains(x)) sc.scrollTop += x.getBoundingClientRect().top - was; };
 }
 function keepFolds(el) {
   const name = (d) => ((d.querySelector('summary') || {}).textContent || '').replace(/[\d.,]+/g, '#');

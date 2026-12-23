@@ -260,7 +260,7 @@ function weightsTable(plugin, res, parent, c, comps, wsum, locked) {
     iconBtn(td(tr, 'act'), 'trash-2', `Delete ${compShort(g)}`, () => deleteComponent(plugin, g));
   }
   const ar = row('hq-cgrid-add');
-  const nIn = cell(td(ar, 'is-name'), { key: 'newcomp-name:' + c.path, value: '', label: 'New component name', placeholder: 'Add a component…', commit: null });
+  const nIn = cell(td(ar, 'is-name'), { key: 'newcomp-name:' + c.path, value: '', label: 'New component name', placeholder: 'New component', commit: null });
   const wb = td(ar, 'num hq-cell-unit');
   const wIn = cell(wb, { key: 'newcomp-w:' + c.path, value: '', type: 'number', label: 'New component weight', placeholder: '%', cls: 'num', commit: null });
   wb.createSpan({ cls: 'hq-unit', text: '%' });

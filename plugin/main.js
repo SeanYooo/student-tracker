@@ -980,14 +980,25 @@ function yamlValue(v) {
 // =====================================================================
 class HQBlock extends MarkdownRenderChild {
   constructor(el, plugin, kind, ctx, opts) { super(el); this.plugin = plugin; this.kind = kind; this.ctx = ctx; this.opts = opts || {}; }
-  onload() { this.plugin.views.add(this); this.render(); }
-  onunload() { this.plugin.views.delete(this); }
+  onload() {
+    this.plugin.views.add(this);
+    const el = this.containerEl, note = (e) => { if (e.target.dataset && e.target.dataset.hqKey) { this.typedIn = e.target; this.typedAt = e.key === 'Enter' || e.key === 'Escape' ? 0 : Date.now(); } };
+    for (const ev of ['keydown', 'input']) el.addEventListener(ev, note, { capture: true });
+    this.render();
+  }
+  onunload() { this.plugin.views.delete(this); window.clearTimeout(this.later); }
+  // Someone is typing in a field here. A half-typed date cannot be put back after a redraw, so it is left alone until they move on.
+  typing() {
+    const x = this.typedIn; if (!x || !this.typedAt || (x.ownerDocument || activeDocument).activeElement !== x) return false;
+    return x.type === 'date' || Date.now() - this.typedAt < 1000;
+  }
   render() {
     const el = this.containerEl;
-    const focus = keepFocus(el), folds = keepFolds(el);
+    if (this.typing()) { window.clearTimeout(this.later); this.later = window.setTimeout(() => this.render(), 250); return; }
+    const focus = keepFocus(el), folds = keepFolds(el), place = keepPlace(el);
     this.draw(el);
     try { dimZeros(el); } catch (e) { /* display only */ }
-    folds(); focus();
+    folds(); focus(); place();
   }
   draw(el) {
     el.empty(); el.addClass('hq-block');
@@ -1034,6 +1045,13 @@ function keepFocus(el) {
     n.focus({ preventScroll: true });
     if (typed && key) try { if (typed.s !== null && typed.s !== undefined) n.setSelectionRange(typed.s, typed.e); } catch (e) { /* number inputs */ }
   };
+}
+// The field being used stays at the same height on screen when rows are added above it
+function keepPlace(el) {
+  const doc = el.ownerDocument || activeDocument, ae = doc.activeElement;
+  if (!ae || !ae.dataset || !ae.dataset.hqKey || !el.contains(ae)) return () => {};
+  const was = ae.getBoundingClientRect().top, sc = el.closest('.markdown-preview-view, .markdown-source-view .cm-scroller');
+  return () => { const x = doc.activeElement; if (sc && x && x.dataset && x.dataset.hqKey === ae.dataset.hqKey && el.contains(x)) sc.scrollTop += x.getBoundingClientRect().top - was; };
 }
 function keepFolds(el) {
   const name = (d) => ((d.querySelector('summary') || {}).textContent || '').replace(/[\d.,]+/g, '#');
@@ -1401,8 +1419,10 @@ const SHARE_TEXT = {
   edited: ['The grading settings were edited by hand', 'Your grades have not been recalculated. Was this change on purpose?'],
   clash: ['The settings note does not match your stored grades', 'Two devices may have used different settings. Nothing has been changed. Choose which settings are right.'],
 };
+// Records were added before setup was done, and no grade is stored yet: this is a new student, not a second device
+const setupSkipped = (P) => P.share.state === 'unknown' && !CFG.onboarded && !P.records.courses.some((c) => !blank(c.fm.final_grade) || !blank(c.fm.calc_grade));
 function shareBanner(el, P, after) {
-  const s = P.share, t = SHARE_TEXT[s.state]; if (!t) return;
+  const s = P.share, fresh = setupSkipped(P), t = fresh ? ['Finish setup to see your courses', 'Choose your grading system, so your grades can be worked out. What you have added is saved.'] : SHARE_TEXT[s.state]; if (!t) return;
   const b = el.createDiv({ cls: 'hq-hold', attr: { role: 'alert' } });
   b.createEl('strong', { text: t[0] }); b.createEl('p', { text: t[1] });
   if (s.state === 'newer') return; // nothing here may write the note
@@ -1412,7 +1432,7 @@ function shareBanner(el, P, after) {
   const known = CFG.noteSeen || CFG.onboarded;
   if (s.pending) btn(s.state === 'edited' ? 'Use the edited settings' : 'Use the settings in the note', async () => { await shareAdopt(P, s.pending); await P.saveSettings(true); }, !known);
   if (known) btn(s.state === 'missing' ? 'Put it back' : s.state === 'unknown' ? 'Use this device’s settings' : 'Keep the last working settings', () => P.saveSettings(true), true);
-  if (!known || ['unknown', 'broken'].includes(s.state)) btn('Choose settings', async () => new SetupModal(P).open(), !known && !s.pending);
+  if (!known || ['unknown', 'broken'].includes(s.state)) btn(fresh ? 'Finish setup' : 'Choose settings', async () => new SetupModal(P).open(), !known && !s.pending);
 }
 
 // ---------- pages ----------
@@ -2563,7 +2583,7 @@ class CourseModal extends Modal {
     });
     for (const x of this.oddTimes) sec.createDiv({ cls: 'hq-form-hint', text: `Not understood, kept as it is: ${HQCore.parseMeetings(x).problems[0]}` });
     const add = sec.createEl('button', { cls: 'hq-link-btn', text: v.times.length ? 'Add another time' : 'Add a class time' });
-    add.addEventListener('click', () => { v.times.push({ days: [], start: '', end: '', room: '' }); this.timesOpen = true; this.draw(); });
+    add.addEventListener('click', () => { v.times.push({ days: [], start: '', end: '', room: '' }); this.timesOpen = true; this.draw(); window.setTimeout(() => { const d = this.contentEl.querySelectorAll('.hq-days'), b = d.length && d[d.length - 1].querySelector('button'); if (b) b.focus(); }, 0); });
     new Setting(sec).setName('Absence limit').setDesc('The most absences your school allows for this course. Leave blank if you do not track it.').addText((x) => { x.inputEl.type = 'number'; x.inputEl.min = '0'; x.setPlaceholder('e.g. 6').setValue(v.absence_limit).onChange((s) => (v.absence_limit = s)); if (this.focus === 'limit' && firstDraw) window.setTimeout(() => { sec.scrollIntoView(); x.inputEl.focus(); }, 30); });
     if (this.focus === 'times' && firstDraw) window.setTimeout(() => sec.scrollIntoView(), 30);
   }
@@ -3147,7 +3167,7 @@ function todoLine(plugin, list, p, n) {
 function todoSection(plugin, res, sec, items, today) {
   head(sec, 'To-dos', { link: ['Inbox', 'Inbox.md'], plugin });
   const draft = plugin.todoDraft = plugin.todoDraft || { text: '', date: '' }, form = sec.createDiv({ cls: 'hq-todo-add' });
-  const add = async () => { if (!draft.text.trim()) { t.focus(); return; } const { text, date } = draft; Object.assign(draft, { text: '', date: '' }); t.value = ''; t.dataset.hqDirty = ''; t.focus(); if (!(await addTodo(plugin, text, date))) Object.assign(draft, { text, date }); };
+  const add = async () => { if (!draft.text.trim()) { t.focus(); return; } const { text, date } = draft; Object.assign(draft, { text: '', date: '' }); for (const x of [t, d]) { x.value = ''; x.dataset.hqOrig = ''; x.dataset.hqDirty = ''; } t.focus(); if (!(await addTodo(plugin, text, date))) Object.assign(draft, { text, date }); };
   const t = cell(form, { key: 'todo-text', value: draft.text, label: 'New to-do', placeholder: 'Add a to-do', cls: 'hq-todo-text', onEnter: add });
   const d = cell(form, { key: 'todo-date', value: draft.date, type: 'date', label: 'Due date, optional', cls: 'hq-todo-date', onEnter: add });
   t.addEventListener('input', () => { draft.text = t.value; }); for (const ev of ['input', 'change']) d.addEventListener(ev, () => { draft.date = d.value; });
@@ -4484,7 +4504,7 @@ function weightsTable(plugin, res, parent, c, comps, wsum, locked) {
     iconBtn(td(tr, 'act'), 'trash-2', `Delete ${compShort(g)}`, () => deleteComponent(plugin, g));
   }
   const ar = row('hq-cgrid-add');
-  const nIn = cell(td(ar, 'is-name'), { key: 'newcomp-name:' + c.path, value: '', label: 'New component name', placeholder: 'Add a component…', commit: null });
+  const nIn = cell(td(ar, 'is-name'), { key: 'newcomp-name:' + c.path, value: '', label: 'New component name', placeholder: 'New component', commit: null });
   const wb = td(ar, 'num hq-cell-unit');
   const wIn = cell(wb, { key: 'newcomp-w:' + c.path, value: '', type: 'number', label: 'New component weight', placeholder: '%', cls: 'num', commit: null });
   wb.createSpan({ cls: 'hq-unit', text: '%' });

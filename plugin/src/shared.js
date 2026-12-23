@@ -134,8 +134,10 @@ const SHARE_TEXT = {
   edited: ['The grading settings were edited by hand', 'Your grades have not been recalculated. Was this change on purpose?'],
   clash: ['The settings note does not match your stored grades', 'Two devices may have used different settings. Nothing has been changed. Choose which settings are right.'],
 };
+// Records were added before setup was done, and no grade is stored yet: this is a new student, not a second device
+const setupSkipped = (P) => P.share.state === 'unknown' && !CFG.onboarded && !P.records.courses.some((c) => !blank(c.fm.final_grade) || !blank(c.fm.calc_grade));
 function shareBanner(el, P, after) {
-  const s = P.share, t = SHARE_TEXT[s.state]; if (!t) return;
+  const s = P.share, fresh = setupSkipped(P), t = fresh ? ['Finish setup to see your courses', 'Choose your grading system, so your grades can be worked out. What you have added is saved.'] : SHARE_TEXT[s.state]; if (!t) return;
   const b = el.createDiv({ cls: 'hq-hold', attr: { role: 'alert' } });
   b.createEl('strong', { text: t[0] }); b.createEl('p', { text: t[1] });
   if (s.state === 'newer') return; // nothing here may write the note
@@ -145,7 +147,7 @@ function shareBanner(el, P, after) {
   const known = CFG.noteSeen || CFG.onboarded;
   if (s.pending) btn(s.state === 'edited' ? 'Use the edited settings' : 'Use the settings in the note', async () => { await shareAdopt(P, s.pending); await P.saveSettings(true); }, !known);
   if (known) btn(s.state === 'missing' ? 'Put it back' : s.state === 'unknown' ? 'Use this device’s settings' : 'Keep the last working settings', () => P.saveSettings(true), true);
-  if (!known || ['unknown', 'broken'].includes(s.state)) btn('Choose settings', async () => new SetupModal(P).open(), !known && !s.pending);
+  if (!known || ['unknown', 'broken'].includes(s.state)) btn(fresh ? 'Finish setup' : 'Choose settings', async () => new SetupModal(P).open(), !known && !s.pending);
 }
 
 // ---------- pages ----------

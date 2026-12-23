@@ -1124,6 +1124,10 @@ function syncAddButton(plugin) {
     const path = v.file ? pageOf(v.file.path) : '', want = !!plugin.app.isMobile && path in PAGES && path !== 'Guide.md' && !!sectionOf(path);
     const old = host.querySelector(':scope > .hq-fab');
     if (old && (!want || old.dataset.hqPage !== path)) old.remove();
+    if (old && old.hasClass('is-away')) { // switching to a short view sends no scroll event
+      const s = Array.from(host.querySelectorAll('.markdown-preview-view, .cm-scroller')).find((x) => x.offsetHeight);
+      if (!s || s.scrollTop < 24 || s.scrollHeight - s.clientHeight - s.scrollTop < 24) old.removeClass('is-away');
+    }
     if (!want || (old && old.isConnected)) continue;
     const f = host.createDiv({ cls: 'hq-fab', attr: { 'data-hq-page': path } });
     const b = f.createEl('button', { text: 'Add', attr: { 'aria-haspopup': 'menu' } });

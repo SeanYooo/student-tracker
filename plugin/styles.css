@@ -146,8 +146,8 @@ body.is-mobile .markdown-preview-view.hq-page { padding-inline: 24px !important;
 
 /* The one Add button on a phone, above Obsidian's toolbar */
 .hq-fab { position: absolute; z-index: 5; right: 16px; bottom: calc(var(--view-bottom-spacing, 86px) + 12px); }
-.hq-fab { transition: transform .18s ease-out, opacity .18s ease-out; }
-.hq-fab.is-away:not(:focus-within) { transform: translateY(24px); opacity: 0; pointer-events: none; } /* while reading down the page */
+.hq-fab { transition: transform .18s ease-out, opacity .18s ease-out, visibility .18s; }
+.hq-fab.is-away:not(:focus-within) { transform: translateY(24px); opacity: 0; visibility: hidden; pointer-events: none; } /* while reading down the page */
 .hq-fab button { height: 50px; padding: 0 24px; border: 0; border-radius: 12px; background: var(--text-normal); color: var(--background-primary); font-size: var(--hq-fs-l); font-weight: 650; box-shadow: 0 4px 14px rgba(0, 0, 0, .22); }
 .is-phone .hq-block .hq-head .hq-actions { display: none; }
 
@@ -813,5 +813,5 @@ body.is-mobile .hq-ritem-links a { display: inline-flex; align-items: center; mi
 .fc-event.hq-event-done { opacity: .6; text-decoration: line-through; }
 
 @media (prefers-reduced-motion: reduce) {
-  :is(.hq-block, .hq-modal, .hq-fab) *, :is(.hq-block, .hq-modal, .hq-fab) *::before, :is(.hq-block, .hq-modal, .hq-fab) *::after { transition: none !important; animation: none !important; } /* the setting must win over every rule */
+  .hq-fab, :is(.hq-block, .hq-modal, .hq-fab) *, :is(.hq-block, .hq-modal, .hq-fab) *::before, :is(.hq-block, .hq-modal, .hq-fab) *::after { transition: none !important; animation: none !important; } /* the setting must win over every rule */
 }

@@ -57,13 +57,13 @@ Want to look around first? Choose **Load sample data instead** in setup. **Remov
 4. Back in Obsidian, refresh the list and turn on **Student Tracker**. It asks before it adds its pages, and it never changes your own notes.
 
 ### Updating from 0.1
-**Update every device before you sync or use the tracker again.** One device still running 0.1 can blank or change the grades on all of them.
-1. Close Obsidian on all your devices, then back up your vault by copying its folder.
-2. On a computer, open Obsidian, then open **Settings → Community plugins** and select the folder icon next to **Installed plugins**.
-3. Open the `student-tracker` folder and replace `main.js`, `manifest.json` and `styles.css` with the new ones.
-4. Restart Obsidian.
-5. Do the same on your other computers. On your phone, open Obsidian only to let the vault finish syncing, then close and reopen it straight away.
-6. In **Settings → Community plugins** on each device, check that Student Tracker says 0.2.0 before you add or change anything. If it doesn't, your sync isn't bringing plugins across; see [On your phone](#on-your-phone).
+**Update every device before you use the tracker again.** One device still running 0.1 can blank or change the grades on all of them, so turn the old version off everywhere first.
+1. On **every device**, phone included, open **Settings → Community plugins** and turn Student Tracker off. Then let them finish syncing.
+2. Close Obsidian on all of them and back up your vault by copying its folder.
+3. On one computer, open the vault's `.obsidian/plugins/student-tracker` folder and replace `main.js`, `manifest.json` and `styles.css` with the new ones. To find it, open Obsidian and select the folder icon next to **Installed plugins**.
+4. Restart Obsidian there, leave Student Tracker off, and let it sync. Your phone gets the new version this way.
+5. Restart Obsidian on your other devices and check that Student Tracker says 0.2.0 in **Settings → Community plugins**. If a computer still shows 0.1, replace the files there too. If your phone does, your sync isn't bringing plugins across; see [On your phone](#on-your-phone).
+6. When every device says 0.2.0, turn Student Tracker back on.
 7. Your Guide page is still the old one. To get the new one, delete the `Guide` note, then choose **Create missing pages** in **Settings → Student Tracker**. If you wrote anything in it, copy that out first.
 
 ### On your phone

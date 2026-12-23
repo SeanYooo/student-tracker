@@ -92,5 +92,5 @@
 .fc-event.hq-event-done { opacity: .6; text-decoration: line-through; }
 
 @media (prefers-reduced-motion: reduce) {
-  :is(.hq-block, .hq-modal, .hq-fab) *, :is(.hq-block, .hq-modal, .hq-fab) *::before, :is(.hq-block, .hq-modal, .hq-fab) *::after { transition: none !important; animation: none !important; } /* the setting must win over every rule */
+  .hq-fab, :is(.hq-block, .hq-modal, .hq-fab) *, :is(.hq-block, .hq-modal, .hq-fab) *::before, :is(.hq-block, .hq-modal, .hq-fab) *::after { transition: none !important; animation: none !important; } /* the setting must win over every rule */
 }

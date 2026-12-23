@@ -224,6 +224,7 @@ const termOf = (res) => res.terms[0];
 }
 // ---------- money per day ----------
 {
+  { const g = { kind: 'letter', scale: [{ label: 'A', min: 90 }, { label: 'B', min: 83 }, { label: 'C', min: 70 }, { label: 'F' }] }; eq('exactly on a cutoff earns the grade', [C.gradeFor((14 / 20 * 0.3 + 96 / 100 * 0.3) / 0.6 * 100, {}, g), C.gradeFor(82.9999, {}, g), C.gradeFor(83, {}, g)], ['B', 'C', 'B']); }
   const M = (first, f, now, pays) => C.missedDue(first, f, pays || [], new Date(...now));
   eq('missed: the day after', M('2026-11-22', 'Monthly', [2026, 11, 23]), '2026-12-22'); eq('missed: not on the day', M('2026-11-22', 'Monthly', [2026, 11, 22]), null); eq('missed: not before it starts', M('2026-12-22', 'Monthly', [2026, 11, 20]), null);
   eq('missed: lets go halfway', [M('2026-11-22', 'Monthly', [2027, 0, 6]), M('2026-11-22', 'Monthly', [2027, 0, 8])], ['2026-12-22', null]);

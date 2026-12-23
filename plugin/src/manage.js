@@ -327,6 +327,7 @@ class CourseModal extends Modal {
     if (v.absence_limit !== '' || (this.rec && 'absence_limit' in this.rec.fm)) fields.push(['absence_limit', numOrNull(v.absence_limit)]);
     if (this.rec) {
       const old = this.rec, oldCode = old.fm.course_code;
+      (P.cutsEdited = P.cutsEdited || new Set()).add(old.path); // clearing cutoffs here may take the grade away on purpose
       await setFm(P, old.path, Object.fromEntries(fields));
       let path = old.path;
       if (code !== oldCode) path = await renameCourse(P, old, code);
@@ -357,7 +358,7 @@ async function renameCourse(P, rec, code) {
   const bn = baseName(rec.path);
   if (file && (bn === rec.fm.course_code || bn.startsWith(rec.fm.course_code + ' ('))) {
     let np = normalizePath(`${DB.courses}/${fileSafe(bn.replace(rec.fm.course_code, code))}.md`);
-    if (!fileOf(P, np)) { await P.app.fileManager.renameFile(file, np); path = np; }
+    if (!fileOf(P, np)) { await P.app.fileManager.renameFile(file, np); path = np; if (P.cutsEdited) P.cutsEdited.add(np); }
   }
   for (const g of comps) await setFm(P, g.path, { course: lk(path, code), component: `${code} · ${compShort(g)}` });
   for (const t of tasks) await setFm(P, t.path, { course: lk(path, code) });

@@ -125,9 +125,10 @@ function gradeFor(pct100, courseFm, grading) {
   const cuts = cutoffsFor(courseFm, grading);
   const rows = grading.scale;
   if (!rows.length) return '';
+  // The sliver added below undoes computer rounding: exactly 83 can come out as 82.99999999999999
   for (let i = 0; i < rows.length - 1; i++) {
     if (cuts[i] === null) return '';
-    if (pct100 >= cuts[i]) return rows[i].label;
+    if (pct100 + 1e-9 >= cuts[i]) return rows[i].label;
   }
   return rows[rows.length - 1].label;
 }
@@ -164,6 +165,8 @@ function honorsFor(avg, grading) {
 // =====================================================================
 // ACADEMICS
 // =====================================================================
+// A score counts only when both numbers can be read. "88/100", "85%" or "abs" typed as the score is not a zero.
+const isScored = (f) => realNum(f.raw_score) && num(f.total_score) > 0;
 function computeAcademics(R, now, out, cfg) {
   const grading = cfg.grading;
   const courses = Object.fromEntries(R.courses.map((r) => [r.path, r]));
@@ -174,7 +177,7 @@ function computeAcademics(R, now, out, cfg) {
   for (const t of R.tasks) {
     const f = t.fm;
     // A score counts once it is entered and the total is above zero; a blank score is never zero
-    const graded = !isBlank(f.raw_score) && num(f.total_score) > 0;
+    const graded = isScored(f);
     const pctGraded = graded ? num(f.raw_score) / num(f.total_score) : 0;
     const capped = graded ? Math.min(pctGraded, 1) : 0;
     T[t.path] = { t, graded, pctGraded, capped, done: f.done === true, course: first(f.course), component: first(f.component) };
@@ -634,7 +637,7 @@ const NOTE_VERSION = 1;
 const WEEKDAYS = ['Sunday', 'Monday'];
 const PRESET_KEYS = ['gpa4', 'gwa', 'percentage', 'qpi', 'custom'];
 const TERM_KEYS = ['semesters', 'trimesters', 'quarters', 'custom'];
-const realNum = (v) => v !== null && v !== '' && v !== undefined && typeof v !== 'boolean' && isFinite(Number(v));
+const realNum = (v) => v !== null && v !== undefined && String(v).trim() !== '' && typeof v !== 'boolean' && isFinite(Number(v));
 const listOf = (v) => (Array.isArray(v) ? v : isBlank(v) ? [] : [v]).map((x) => String(x).trim()).filter(Boolean);
 
 // The part of the settings that decides grades, in a fixed order, and a short check value for it.
@@ -712,14 +715,17 @@ function settingsFromNote(fm) {
 }
 // Do these settings agree with the grades already stored in the vault? Counts what agrees and what does not,
 // so settings from the wrong school are caught before they can change or blank a stored grade.
-function gradesFit(R, grading) {
+// `edited` lists courses whose own cutoffs were just changed in their form, where losing a grade is expected.
+function gradesFit(R, grading, edited) {
   let agree = 0; const clash = [];
   for (const c of R.courses) {
     const f = c.fm, name = f.course_code || c.path;
     const label = isBlank(f.final_grade) ? '' : String(f.final_grade), gp = f.grade_points;
     if (label && realNum(gp)) { const v = gradeValue(label, grading); if (v.counts && Math.abs(v.points - Number(gp)) < 0.005) agree++; else { clash.push(name); continue; } }
     if (!isBlank(f.calc_grade)) {
-      const ok = grading.kind === 'percentage' ? realNum(f.live_pct) && Math.abs(Number(f.calc_grade) - Number(f.live_pct) * 100) < 0.011 : gradeValue(f.calc_grade, grading).counts;
+      // A stored grade that these settings could no longer give means their minimums are missing
+      const gone = grading.kind !== 'percentage' && realNum(f.live_pct) && !(edited && edited.has(c.path)) && gradeFor(Number(f.live_pct) * 100, f, grading) === '';
+      const ok = gone ? false : grading.kind === 'percentage' ? realNum(f.live_pct) && Math.abs(Number(f.calc_grade) - Number(f.live_pct) * 100) < 0.011 : gradeValue(f.calc_grade, grading).counts;
       if (ok) agree++; else clash.push(name);
     }
   }
@@ -730,7 +736,7 @@ const isConflictCopy = (path) => /\([^(]*conflicted copy\b.*\)(?: \d+)?\.[a-z0-9
 
 const HQCore = {
   DAY_NAMES, clockText, formatMeeting, parseMeetings, classesOn, nextClass, absenceInfo, ALLOWANCE_EVERY, dailyMoney, missedDue, lastLogged, repeatExpenses,
-  NOTE_VERSION, noteFromSettings, settingsFromNote, gradingKey, gradingCheck, gradesFit, isConflictCopy,
+  isScored, NOTE_VERSION, noteFromSettings, settingsFromNote, gradingKey, gradingCheck, gradesFit, isConflictCopy,
   computeAll, defaultConfig, GRADING_PRESETS, parseCutoffs, formatCutoffs, cutoffsFor, gradeFor, gradeValue, hasCutoffs, isFailing, honorsFor,
   parseDate, ymd, ym, daysBetween, dayDiff, addMonths, monthsBetween, nextDue, txnDerived, plainMoney,
   BUDGET, GOAL, BILL, FIX, VOLATILE,
@@ -902,6 +908,7 @@ module.exports = class StudentTrackerPlugin extends Plugin {
     if (this.running) { this.again = true; return; }
     this.running = true;
     try {
+      await whenIndexed(this);
       const R = this.collect();
       this.records = R;
       // Records arrived (typed or synced) before any settings did: work out where this device stands first
@@ -911,10 +918,11 @@ module.exports = class StudentTrackerPlugin extends Plugin {
       if (this.share.state === 'clash') await shareRecheck(this);
       const scale = CFG.grading, res = HQCore.computeAll(R, new Date(), { grading: scale, fmtMoney });
       this.result = res;
+      if (shareReady(this)) shareGuard(this);
       // Until the shared settings are certain, figures are only shown: nothing is written into notes
       if (!shareReady(this)) return;
       const files = new Map(Object.entries(R).flatMap(([db, list]) => list.map((r) => [r.path, { rec: r, db }])));
-      this.writing = true;
+      this.writing = true; let wrote = 0;
       for (const [p, vals] of res.fields) {
         const hit = files.get(p); if (!hit) continue;
         const { rec } = hit;
@@ -927,8 +935,11 @@ module.exports = class StudentTrackerPlugin extends Plugin {
         if (!changed.length && !stale.length) continue;
         // Another device's settings can arrive while this is still saving: stop, and work it out again
         if (!shareReady(this) || CFG.grading !== scale) { this.again = true; break; }
+        wrote++;
         await this.app.fileManager.processFrontMatter(rec.file, (fm) => { for (const [k, v] of changed) fm[k] = v; for (const k of stale) delete fm[k]; });
       }
+      // Every grade is on the chosen scale now, so the guard is back on
+      if (CFG.rescale && !wrote && !this.again && !HQCore.gradesFit(R, CFG.grading).clash.length) { CFG.rescale = null; await this.saveData(this.hqData); }
     } catch (e) {
       console.error('Student Tracker: calculation error', e);
       new Notice('Student Tracker: calculation error, see the developer console');
@@ -943,7 +954,7 @@ module.exports = class StudentTrackerPlugin extends Plugin {
 
   // ---------- record creation ----------
   // Saves on this device and in the shared settings note, then recalculates
-  async saveSettings() { FMT_CACHE.clear(); await shareSave(this); await this.recompute(); }
+  async saveSettings(approved) { FMT_CACHE.clear(); await shareSave(this, approved); await this.recompute(); }
   async createRecord(dir, base, lines) {
     // The folder may not exist yet in a new vault
     let folder = '';
@@ -1289,6 +1300,16 @@ function yamlBlock(o) {
   return ['---', ...Object.entries(o).flatMap(([k, x]) => (Array.isArray(x) ? (x.length ? [`${k}:`, ...x.map((i) => `  -${v(i)}`)] : [`${k}: []`]) : [`${k}:${v(x)}`])), '---', ''].join('\n');
 }
 const FM_RE = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
+// Right after a cold start Obsidian is still reading notes in. Half a vault would fit any settings, so wait for all
+// of it. If a note never gets read, stop waiting after 30 seconds without progress.
+const unread = (P) => P.app.vault.getMarkdownFiles().filter((f) => (f.path === DASHBOARD || Object.values(DB).some((d) => f.path.startsWith(d + '/'))) && !P.app.metadataCache.getFileCache(f)).length;
+async function whenIndexed(P) {
+  for (let last = -1, still = 0; still < 300;) {
+    const n = unread(P); if (!n) return;
+    if (n === last) still++; else { still = 0; last = n; }
+    await new Promise((r) => window.setTimeout(r, 100));
+  }
+}
 async function shareRead(P) {
   const f = P.app.vault.getAbstractFileByPath(SHARED_PATH);
   if (!(f instanceof TFile)) return null;
@@ -1299,13 +1320,16 @@ async function shareRead(P) {
 // Use settings on this device and remember them as the last ones that worked
 async function shareAdopt(P, s) {
   Object.assign(CFG, s, { onboarded: true, noteSeen: true });
-  FMT_CACHE.clear(); P.share = { state: 'ok', problems: [], pending: null, text: P.share.text };
+  const key = HQCore.gradingKey(CFG); if (CFG.rescale && CFG.rescale !== key) CFG.rescale = null;
+  FMT_CACHE.clear(); P.share = { state: 'ok', problems: [], pending: null, text: P.share.text, key };
   await P.saveData(P.hqData);
 }
 // Settings that could not be read back are never saved. The message says what to change.
 class SettingsError extends Error { constructor(problems) { super(problems.join(' ')); this.problems = problems; } }
 // Write the current settings to the note. Text you added below the settings is kept.
-async function shareSave(P) {
+// `approved` means a person chose these settings knowing they do not match the stored grades. So does changing
+// the grading here. Only then may stored grades be replaced (CFG.rescale, kept until every note is done).
+async function shareSave(P, approved) {
   if (P.share.state === 'newer') throw new SettingsError([SHARE_TEXT.newer[1]]);
   if (!CFG.locale) CFG.locale = systemRegion(); // a blank region means something different on each device
   const block = yamlBlock(HQCore.noteFromSettings(CFG)), back = HQCore.settingsFromNote(parseYaml(FM_RE.exec(block)[1]));
@@ -1315,7 +1339,8 @@ async function shareSave(P) {
   if (f instanceof TFile) await P.app.vault.process(f, put);
   else await P.app.vault.create(SHARED_PATH, put(SHARED_BODY));
   CFG.noteSeen = true;
-  P.share.state = 'ok'; P.share.problems = []; P.share.pending = null;
+  const key = HQCore.gradingKey(CFG); if (approved || (P.share.key && P.share.key !== key)) CFG.rescale = key;
+  P.share.key = key; P.share.state = 'ok'; P.share.problems = []; P.share.pending = null;
   await P.saveData(P.hqData);
 }
 // Decide what a note that was just read means for this device
@@ -1324,9 +1349,10 @@ async function shareJudge(P, got) {
   s.text = got.text;
   if (!got.settings) return hold(got.newer ? 'newer' : 'broken', got.problems);
   if (!got.checked) return hold('edited');
+  await whenIndexed(P);
   const fit = HQCore.gradesFit(P.collect(), got.settings.grading);
-  const same = CFG.noteSeen && HQCore.gradingKey(got.settings) === HQCore.gradingKey(CFG);
-  if (fit.clash.length && !same) return hold('clash', fit.clash);
+  const mine = CFG.rescale && CFG.rescale === HQCore.gradingKey(got.settings); // chosen here, and still being applied
+  if (fit.clash.length && !mine) return hold('clash', fit.clash);
   await shareAdopt(P, got.settings);
 }
 async function shareStart(P) {
@@ -1335,7 +1361,8 @@ async function shareStart(P) {
 async function shareDecide(P) {
   const got = await shareRead(P);
   if (got) return shareJudge(P, got);
-  const R = P.records, raw = P.savedRaw;
+  await whenIndexed(P);
+  const R = (P.records = P.collect()), raw = P.savedRaw;
   if (CFG.noteSeen) { P.share.state = 'missing'; return; }
   if (!hasRecords(R)) { P.share.state = 'new'; return; }
   // Upgrading from a version without the note: start it from this device's own settings, if they
@@ -1355,6 +1382,13 @@ function shareChanged(P) {
   return P.shareQ;
 }
 // A clash can settle itself: another device changed the scale, and its new grades have now synced too
+// Stored grades that do not fit the settings in use were worked out somewhere else, such as on a device whose new
+// settings have not arrived yet. Hold, and keep the settings in use ready in case the grades come back.
+function shareGuard(P) {
+  if (CFG.rescale) return;
+  const fit = HQCore.gradesFit(P.records, CFG.grading, P.cutsEdited); if (!fit.clash.length) return;
+  Object.assign(P.share, { state: 'clash', problems: fit.clash, pending: HQCore.settingsFromNote(HQCore.noteFromSettings(CFG)).settings });
+}
 async function shareRecheck(P) {
   if (P.share.pending && !HQCore.gradesFit(P.records, P.share.pending.grading).clash.length) { await shareAdopt(P, P.share.pending); }
 }
@@ -1376,8 +1410,8 @@ function shareBanner(el, P, after) {
   const bar = b.createDiv({ cls: 'hq-hold-acts' });
   const btn = (text, run, main) => { const x = bar.createEl('button', { cls: main ? 'mod-cta' : '', text }); x.addEventListener('click', async () => { x.disabled = true; try { await run(); } catch (e) { console.error(e); new Notice(e.problems ? `Not saved. ${e.message}` : 'Could not save the settings note'); } if (after) after(); }); };
   const known = CFG.noteSeen || CFG.onboarded;
-  if (s.pending) btn(s.state === 'edited' ? 'Use the edited settings' : 'Use the settings in the note', async () => { await shareAdopt(P, s.pending); await P.saveSettings(); }, !known);
-  if (known) btn(s.state === 'missing' ? 'Put it back' : s.state === 'unknown' ? 'Use this device’s settings' : 'Keep the last working settings', () => P.saveSettings(), true);
+  if (s.pending) btn(s.state === 'edited' ? 'Use the edited settings' : 'Use the settings in the note', async () => { await shareAdopt(P, s.pending); await P.saveSettings(true); }, !known);
+  if (known) btn(s.state === 'missing' ? 'Put it back' : s.state === 'unknown' ? 'Use this device’s settings' : 'Keep the last working settings', () => P.saveSettings(true), true);
   if (!known || ['unknown', 'broken'].includes(s.state)) btn('Choose settings', async () => new SetupModal(P).open(), !known && !s.pending);
 }
 
@@ -1466,6 +1500,7 @@ const DEFAULT_SETTINGS = {
   submissionTypes: ['In person', 'Online'],
   onboarded: false,
   setupLater: false, // this device only: setup was put off
+  rescale: null, // this device only: the grading a person chose here, while stored grades are being moved to it
   noteSeen: false, // this device only: the shared settings note has been read or written here
   dismissed: {},
 };
@@ -1747,7 +1782,7 @@ class SetupModal extends Modal {
     }
     CFG.schoolName = v.school.trim();
     if (HQCore.GRADING_PRESETS[v.preset] && v.preset !== CFG.gradingPreset) { CFG.gradingPreset = v.preset; CFG.grading = deepCopy(HQCore.GRADING_PRESETS[v.preset]); }
-    await this.plugin.saveSettings();
+    await this.plugin.saveSettings(fit.clash.length > 0); // only after the second press
     return true;
   }
   // Create a first record, or correct the one this setup made when someone comes back a step
@@ -2093,7 +2128,7 @@ function use12h() { try { return new Intl.DateTimeFormat(CFG.locale || undefined
 const clock = (m) => HQCore.clockText(m, use12h());
 const clockShort = (m) => clock(m).replace(/ [AP]M$/, '');
 const roomText = (r) => (!r ? '' : /^[a-z]*\d+[a-z]?$/i.test(r) ? `Room ${r}` : r);
-const hasScore = (t) => t.fm.raw_score !== null && t.fm.raw_score !== undefined && t.fm.raw_score !== '';
+const hasScore = (t) => HQCore.isScored({ raw_score: t.fm.raw_score, total_score: 1 });
 const isGradedWork = (t) => !!(t.fm.component && t.fm.component.length);
 // Finished, counts toward a grade, but no score recorded yet: not complete, not overdue either
 const awaitingScore = (t) => !!t.fm.done && isGradedWork(t) && !hasScore(t);
@@ -2601,6 +2636,7 @@ class CourseModal extends Modal {
     if (v.absence_limit !== '' || (this.rec && 'absence_limit' in this.rec.fm)) fields.push(['absence_limit', numOrNull(v.absence_limit)]);
     if (this.rec) {
       const old = this.rec, oldCode = old.fm.course_code;
+      (P.cutsEdited = P.cutsEdited || new Set()).add(old.path); // clearing cutoffs here may take the grade away on purpose
       await setFm(P, old.path, Object.fromEntries(fields));
       let path = old.path;
       if (code !== oldCode) path = await renameCourse(P, old, code);
@@ -2631,7 +2667,7 @@ async function renameCourse(P, rec, code) {
   const bn = baseName(rec.path);
   if (file && (bn === rec.fm.course_code || bn.startsWith(rec.fm.course_code + ' ('))) {
     let np = normalizePath(`${DB.courses}/${fileSafe(bn.replace(rec.fm.course_code, code))}.md`);
-    if (!fileOf(P, np)) { await P.app.fileManager.renameFile(file, np); path = np; }
+    if (!fileOf(P, np)) { await P.app.fileManager.renameFile(file, np); path = np; if (P.cutsEdited) P.cutsEdited.add(np); }
   }
   for (const g of comps) await setFm(P, g.path, { course: lk(path, code), component: `${code} · ${compShort(g)}` });
   for (const t of tasks) await setFm(P, t.path, { course: lk(path, code) });
@@ -4475,7 +4511,7 @@ function weightsTable(plugin, res, parent, c, comps, wsum, locked) {
 const pct = (x) => `${Math.round((Number(x) || 0) * 10000) / 100}%`;
 
 function asmtRow(plugin, list, t, tf, today) {
-  const graded = !blank(t.fm.raw_score) && Number(t.fm.total_score) > 0;
+  const graded = HQCore.isScored(t.fm);
   const wait = awaitingScore(t);
   // A gradebook is not a to-do list: scored work stays at full contrast; the check carries "done"
   const row = list.createDiv({ cls: 'hq-arow' + (t.fm.done ? ' is-done' : '') + (wait ? ' is-waiting' : '') });
@@ -4569,7 +4605,7 @@ RENDER['acad-trend'] = function (el, plugin, res) {
     if (!by.has(m)) by.set(m, { m, total: 0, done: 0, scored: 0, pct: 0 });
     const o = by.get(m); o.total++; if (t.fm.done) o.done++;
     const raw = Number(t.fm.raw_score), tot = Number(t.fm.total_score);
-    if (t.fm.raw_score !== null && t.fm.raw_score !== undefined && t.fm.raw_score !== '' && tot > 0) { o.scored++; o.pct += raw / tot; }
+    if (HQCore.isScored(t.fm)) { o.scored++; o.pct += raw / tot; }
   }
   const rows = [...by.values()].sort((a, b) => a.m.localeCompare(b.m));
   if (!rows.length) { el.createDiv({ cls: 'hq-empty', text: 'No dated academic work yet.' }); return; }
@@ -4823,7 +4859,7 @@ async function whatIfSave(plugin) {
   WI.ver++;
 }
 
-const isScored = (t) => !blank(t.fm.raw_score) && Number(t.fm.total_score) > 0;
+const isScored = (t) => HQCore.isScored(t.fm);
 // The estimate that applies to a task, or null (none, unreadable, or a real score exists)
 function estimateOf(t) {
   const e = WI.data[t.path];
@@ -5102,7 +5138,9 @@ function decisions(plugin, res, scope) {
   const R = plugin.records, F = res.fields, d = res.dashboard;
   const out = [];
   if (scope !== 'fin') {
-    const wait = R.tasks.filter((t) => needsScore(plugin, t) && taskInActiveTerm(plugin, t)).sort((a, b) => String(a.fm.date || '').localeCompare(String(b.fm.date || '')));
+    const odd = R.tasks.filter((t) => !blank(t.fm.raw_score) && !HQCore.isScored(t.fm));
+    if (odd.length) out.push({ sev: 'warning', scope: 'acad', affects: 'avg', short: `${plural(odd.length, 'score')} not counted`, title: `${plural(odd.length, 'score')} can’t be read`, note: 'A score needs a plain number, and a number for what it is out of. Until then it is left out of the grade.', links: odd.map((t) => [taskLabel(t), t.path]) });
+    const wait = R.tasks.filter((t) => blank(t.fm.raw_score) && needsScore(plugin, t) && taskInActiveTerm(plugin, t)).sort((a, b) => String(a.fm.date || '').localeCompare(String(b.fm.date || '')));
     if (wait.length) out.push({ sev: 'warning', scope: 'acad', kind: 'awaiting', affects: 'avg', short: `${wait.length} ${wait.length === 1 ? 'score' : 'scores'} not entered`, title: `${plural(wait.length, 'score')} to enter`, note: 'Finished work without a score is left out of the grade.', links: wait.map((t) => [taskLabel(t), t.path]) });
   }
   if (!scope && (plugin.conflicts || []).length) out.push({ sev: 'warning', scope: 'all', title: `${plugin.conflicts.length} synced ${plugin.conflicts.length === 1 ? 'copy is' : 'copies are'} not counted`, note: 'Your sync tool saved two versions of a note. Keep the right one and delete the other.', links: plugin.conflicts.map((p) => [p.split('/').pop().replace(/\.md$/, ''), p]) });

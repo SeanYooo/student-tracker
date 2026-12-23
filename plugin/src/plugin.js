@@ -163,6 +163,7 @@ module.exports = class StudentTrackerPlugin extends Plugin {
     if (this.running) { this.again = true; return; }
     this.running = true;
     try {
+      await whenIndexed(this);
       const R = this.collect();
       this.records = R;
       // Records arrived (typed or synced) before any settings did: work out where this device stands first
@@ -172,10 +173,11 @@ module.exports = class StudentTrackerPlugin extends Plugin {
       if (this.share.state === 'clash') await shareRecheck(this);
       const scale = CFG.grading, res = HQCore.computeAll(R, new Date(), { grading: scale, fmtMoney });
       this.result = res;
+      if (shareReady(this)) shareGuard(this);
       // Until the shared settings are certain, figures are only shown: nothing is written into notes
       if (!shareReady(this)) return;
       const files = new Map(Object.entries(R).flatMap(([db, list]) => list.map((r) => [r.path, { rec: r, db }])));
-      this.writing = true;
+      this.writing = true; let wrote = 0;
       for (const [p, vals] of res.fields) {
         const hit = files.get(p); if (!hit) continue;
         const { rec } = hit;
@@ -188,8 +190,11 @@ module.exports = class StudentTrackerPlugin extends Plugin {
         if (!changed.length && !stale.length) continue;
         // Another device's settings can arrive while this is still saving: stop, and work it out again
         if (!shareReady(this) || CFG.grading !== scale) { this.again = true; break; }
+        wrote++;
         await this.app.fileManager.processFrontMatter(rec.file, (fm) => { for (const [k, v] of changed) fm[k] = v; for (const k of stale) delete fm[k]; });
       }
+      // Every grade is on the chosen scale now, so the guard is back on
+      if (CFG.rescale && !wrote && !this.again && !HQCore.gradesFit(R, CFG.grading).clash.length) { CFG.rescale = null; await this.saveData(this.hqData); }
     } catch (e) {
       console.error('Student Tracker: calculation error', e);
       new Notice('Student Tracker: calculation error, see the developer console');
@@ -204,7 +209,7 @@ module.exports = class StudentTrackerPlugin extends Plugin {
 
   // ---------- record creation ----------
   // Saves on this device and in the shared settings note, then recalculates
-  async saveSettings() { FMT_CACHE.clear(); await shareSave(this); await this.recompute(); }
+  async saveSettings(approved) { FMT_CACHE.clear(); await shareSave(this, approved); await this.recompute(); }
   async createRecord(dir, base, lines) {
     // The folder may not exist yet in a new vault
     let folder = '';

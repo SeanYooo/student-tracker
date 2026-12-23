@@ -287,7 +287,7 @@ function weightsTable(plugin, res, parent, c, comps, wsum, locked) {
 const pct = (x) => `${Math.round((Number(x) || 0) * 10000) / 100}%`;
 
 function asmtRow(plugin, list, t, tf, today) {
-  const graded = !blank(t.fm.raw_score) && Number(t.fm.total_score) > 0;
+  const graded = HQCore.isScored(t.fm);
   const wait = awaitingScore(t);
   // A gradebook is not a to-do list: scored work stays at full contrast; the check carries "done"
   const row = list.createDiv({ cls: 'hq-arow' + (t.fm.done ? ' is-done' : '') + (wait ? ' is-waiting' : '') });
@@ -381,7 +381,7 @@ RENDER['acad-trend'] = function (el, plugin, res) {
     if (!by.has(m)) by.set(m, { m, total: 0, done: 0, scored: 0, pct: 0 });
     const o = by.get(m); o.total++; if (t.fm.done) o.done++;
     const raw = Number(t.fm.raw_score), tot = Number(t.fm.total_score);
-    if (t.fm.raw_score !== null && t.fm.raw_score !== undefined && t.fm.raw_score !== '' && tot > 0) { o.scored++; o.pct += raw / tot; }
+    if (HQCore.isScored(t.fm)) { o.scored++; o.pct += raw / tot; }
   }
   const rows = [...by.values()].sort((a, b) => a.m.localeCompare(b.m));
   if (!rows.length) { el.createDiv({ cls: 'hq-empty', text: 'No dated academic work yet.' }); return; }

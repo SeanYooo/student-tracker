@@ -46,7 +46,7 @@ async function whatIfSave(plugin) {
   WI.ver++;
 }
 
-const isScored = (t) => !blank(t.fm.raw_score) && Number(t.fm.total_score) > 0;
+const isScored = (t) => HQCore.isScored(t.fm);
 // The estimate that applies to a task, or null (none, unreadable, or a real score exists)
 function estimateOf(t) {
   const e = WI.data[t.path];

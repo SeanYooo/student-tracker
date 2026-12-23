@@ -33,6 +33,16 @@ function yamlBlock(o) {
   return ['---', ...Object.entries(o).flatMap(([k, x]) => (Array.isArray(x) ? (x.length ? [`${k}:`, ...x.map((i) => `  -${v(i)}`)] : [`${k}: []`]) : [`${k}:${v(x)}`])), '---', ''].join('\n');
 }
 const FM_RE = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
+// Right after a cold start Obsidian is still reading notes in. Half a vault would fit any settings, so wait for all
+// of it. If a note never gets read, stop waiting after 30 seconds without progress.
+const unread = (P) => P.app.vault.getMarkdownFiles().filter((f) => (f.path === DASHBOARD || Object.values(DB).some((d) => f.path.startsWith(d + '/'))) && !P.app.metadataCache.getFileCache(f)).length;
+async function whenIndexed(P) {
+  for (let last = -1, still = 0; still < 300;) {
+    const n = unread(P); if (!n) return;
+    if (n === last) still++; else { still = 0; last = n; }
+    await new Promise((r) => window.setTimeout(r, 100));
+  }
+}
 async function shareRead(P) {
   const f = P.app.vault.getAbstractFileByPath(SHARED_PATH);
   if (!(f instanceof TFile)) return null;
@@ -43,13 +53,16 @@ async function shareRead(P) {
 // Use settings on this device and remember them as the last ones that worked
 async function shareAdopt(P, s) {
   Object.assign(CFG, s, { onboarded: true, noteSeen: true });
-  FMT_CACHE.clear(); P.share = { state: 'ok', problems: [], pending: null, text: P.share.text };
+  const key = HQCore.gradingKey(CFG); if (CFG.rescale && CFG.rescale !== key) CFG.rescale = null;
+  FMT_CACHE.clear(); P.share = { state: 'ok', problems: [], pending: null, text: P.share.text, key };
   await P.saveData(P.hqData);
 }
 // Settings that could not be read back are never saved. The message says what to change.
 class SettingsError extends Error { constructor(problems) { super(problems.join(' ')); this.problems = problems; } }
 // Write the current settings to the note. Text you added below the settings is kept.
-async function shareSave(P) {
+// `approved` means a person chose these settings knowing they do not match the stored grades. So does changing
+// the grading here. Only then may stored grades be replaced (CFG.rescale, kept until every note is done).
+async function shareSave(P, approved) {
   if (P.share.state === 'newer') throw new SettingsError([SHARE_TEXT.newer[1]]);
   if (!CFG.locale) CFG.locale = systemRegion(); // a blank region means something different on each device
   const block = yamlBlock(HQCore.noteFromSettings(CFG)), back = HQCore.settingsFromNote(parseYaml(FM_RE.exec(block)[1]));
@@ -59,7 +72,8 @@ async function shareSave(P) {
   if (f instanceof TFile) await P.app.vault.process(f, put);
   else await P.app.vault.create(SHARED_PATH, put(SHARED_BODY));
   CFG.noteSeen = true;
-  P.share.state = 'ok'; P.share.problems = []; P.share.pending = null;
+  const key = HQCore.gradingKey(CFG); if (approved || (P.share.key && P.share.key !== key)) CFG.rescale = key;
+  P.share.key = key; P.share.state = 'ok'; P.share.problems = []; P.share.pending = null;
   await P.saveData(P.hqData);
 }
 // Decide what a note that was just read means for this device
@@ -68,9 +82,10 @@ async function shareJudge(P, got) {
   s.text = got.text;
   if (!got.settings) return hold(got.newer ? 'newer' : 'broken', got.problems);
   if (!got.checked) return hold('edited');
+  await whenIndexed(P);
   const fit = HQCore.gradesFit(P.collect(), got.settings.grading);
-  const same = CFG.noteSeen && HQCore.gradingKey(got.settings) === HQCore.gradingKey(CFG);
-  if (fit.clash.length && !same) return hold('clash', fit.clash);
+  const mine = CFG.rescale && CFG.rescale === HQCore.gradingKey(got.settings); // chosen here, and still being applied
+  if (fit.clash.length && !mine) return hold('clash', fit.clash);
   await shareAdopt(P, got.settings);
 }
 async function shareStart(P) {
@@ -79,7 +94,8 @@ async function shareStart(P) {
 async function shareDecide(P) {
   const got = await shareRead(P);
   if (got) return shareJudge(P, got);
-  const R = P.records, raw = P.savedRaw;
+  await whenIndexed(P);
+  const R = (P.records = P.collect()), raw = P.savedRaw;
   if (CFG.noteSeen) { P.share.state = 'missing'; return; }
   if (!hasRecords(R)) { P.share.state = 'new'; return; }
   // Upgrading from a version without the note: start it from this device's own settings, if they
@@ -99,6 +115,13 @@ function shareChanged(P) {
   return P.shareQ;
 }
 // A clash can settle itself: another device changed the scale, and its new grades have now synced too
+// Stored grades that do not fit the settings in use were worked out somewhere else, such as on a device whose new
+// settings have not arrived yet. Hold, and keep the settings in use ready in case the grades come back.
+function shareGuard(P) {
+  if (CFG.rescale) return;
+  const fit = HQCore.gradesFit(P.records, CFG.grading, P.cutsEdited); if (!fit.clash.length) return;
+  Object.assign(P.share, { state: 'clash', problems: fit.clash, pending: HQCore.settingsFromNote(HQCore.noteFromSettings(CFG)).settings });
+}
 async function shareRecheck(P) {
   if (P.share.pending && !HQCore.gradesFit(P.records, P.share.pending.grading).clash.length) { await shareAdopt(P, P.share.pending); }
 }
@@ -120,8 +143,8 @@ function shareBanner(el, P, after) {
   const bar = b.createDiv({ cls: 'hq-hold-acts' });
   const btn = (text, run, main) => { const x = bar.createEl('button', { cls: main ? 'mod-cta' : '', text }); x.addEventListener('click', async () => { x.disabled = true; try { await run(); } catch (e) { console.error(e); new Notice(e.problems ? `Not saved. ${e.message}` : 'Could not save the settings note'); } if (after) after(); }); };
   const known = CFG.noteSeen || CFG.onboarded;
-  if (s.pending) btn(s.state === 'edited' ? 'Use the edited settings' : 'Use the settings in the note', async () => { await shareAdopt(P, s.pending); await P.saveSettings(); }, !known);
-  if (known) btn(s.state === 'missing' ? 'Put it back' : s.state === 'unknown' ? 'Use this device’s settings' : 'Keep the last working settings', () => P.saveSettings(), true);
+  if (s.pending) btn(s.state === 'edited' ? 'Use the edited settings' : 'Use the settings in the note', async () => { await shareAdopt(P, s.pending); await P.saveSettings(true); }, !known);
+  if (known) btn(s.state === 'missing' ? 'Put it back' : s.state === 'unknown' ? 'Use this device’s settings' : 'Keep the last working settings', () => P.saveSettings(true), true);
   if (!known || ['unknown', 'broken'].includes(s.state)) btn('Choose settings', async () => new SetupModal(P).open(), !known && !s.pending);
 }
 

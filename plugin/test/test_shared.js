@@ -12,7 +12,7 @@ global.MutationObserver = class { observe() {} disconnect() {} };
 global.createDiv = (o) => new stub.El('div', o); global.createFragment = (fn) => { const f = new stub.El('f'); fn(f); return f; };
 const C = require('../src/core.js');
 const file = path.join(__dirname, '..', 'main.js');
-const src = fs.readFileSync(file, 'utf8') + '\n;module.exports.__t = { RENDER, HQBlock, PAGES, DB, loadSample, SetupModal, normalizeSettings, shareStart, shareChanged, shareSave, shareBanner, shareBlind, SHARED_PATH, planPages, createPages, pagePath, addTodo, CourseModal, AssessmentModal, setCFG: (s) => { CFG = s; }, getCFG: () => CFG };';
+const src = fs.readFileSync(file, 'utf8') + '\n;module.exports.__t = { RENDER, HQBlock, PAGES, DB, loadSample, SetupModal, normalizeSettings, shareStart, shareChanged, shareSave, shareBanner, shareBlind, SHARED_PATH, planPages, createPages, pagePath, addTodo, CourseModal, AssessmentModal, decisions, setCFG: (s) => { CFG = s; }, getCFG: () => CFG };';
 // Each device gets its own copy of the plugin, with its own settings in memory
 function load() { const m = new Module(file); m.filename = file; m.paths = Module._nodeModulePaths(path.dirname(file)); m._compile(src, file); return m.exports; }
 let pass = 0, fail = 0;
@@ -175,7 +175,7 @@ async function oldVault(preset, extra) {
     ok('clash settles: no old-scale grade is written, not even for a moment', b.share.state === 'ok' && seen.every(([, a, w]) => a === w) && want().every(([, a, w]) => a === w), seen); }
   // ---- settings that change while grades are being saved stop the saving ----
   { const { v, disk } = await oldVault('gwa'), b = await device(v, disk); let n = 0;
-    for (const [p, x] of v.map) if (/Data\/Courses\//.test(p)) x.fm.final_grade = 'stale';
+    for (const [p, x] of v.map) if (/Data\/Courses\//.test(p)) x.fm.live_pct = 0.123;
     const pfm = b.app.fileManager.processFrontMatter; b.app.fileManager.processFrontMatter = async (f, fn) => { n++; await pfm(f, fn); b.share.state = 'clash'; b.share.pending = null; };
     await b.recompute(); ok('saving stops at once', n === 1, n); }
   // ---- a note that syncs in while the plugin starts is noticed ----
@@ -228,5 +228,35 @@ async function oldVault(preset, extra) {
   { const { v, disk } = await oldVault('gwa'), a = await device(v, disk), g = a.records.components[0], course = [].concat(g.fm.course)[0], n = () => v.files().filter((f) => /Data\/Tasks\//.test(f.path)).length, n0 = n();
     const m = new a.T.AssessmentModal(a, { course }); m.msg = new stub.El('div'); m.v.title = 'Quiz 9'; await m._save(false); ok('component must be picked', n() === n0 && /Pick a grade component/.test(m.msg.text()));
     m.v.ungraded = true; await m._save(false); ok('None can be picked', n() === n0 + 1); }
+  // ---- a cold start: Obsidian has not read the notes in yet ----
+  { const { v, disk, before } = await oldVault('gwa'), other = await oldVault('gpa4'), a = await device(v, disk), o = await device(other.v, other.disk); note(v, a.T).raw = note(other.v, o.T).raw; v.writes = [];
+    const Plugin = load(), p = new Plugin(); stub.attach(p, v); p.T = Plugin.__t; p.disk = null; let calls = 0; const real = p.app.metadataCache.getFileCache;
+    p.app.metadataCache.getFileCache = (f) => (/Data\//.test(f.path) && calls++ < 60 ? null : real(f)); await p.onload(); await start(p);
+    ok('cold start with the wrong note: waits, sees the clash, changes nothing', p.share.state === 'clash' && !v.writes.length && grades(v) === before, [p.share.state, v.writes.length]); }
+  // ---- grades that depend on the minimums in Settings ----
+  { const mins = (s) => { s.grading.scale.forEach((r, i, l) => { if (i < l.length - 1) r.min = 96 - i * 4; }); return s; }, { v, disk } = await oldVault('gwa'), a = await device(v, mins(clone(disk)));
+    for (const [p, x] of v.map) if (/Data\/Courses\//.test(p)) x.fm.cutoffs = null;
+    a.T.getCFG().rescale = a.T.getCFG().rescale || C.gradingKey(a.T.getCFG()); await a.recompute(); await a.recompute(); await a.recompute(); const held = grades(v), graded = a.records.courses.filter((c) => c.fm.calc_grade).length;
+    ok('minimums: the guard is back on once grades are done', graded > 0 && !a.T.getCFG().rescale, [graded, a.T.getCFG().rescale]);
+    const saved = note(v, a.T); v.map.delete(a.T.SHARED_PATH); v.writes = []; const b = await device(v, disk);
+    ok('minimums: a device without them does not write its own note', b.share.state === 'unknown' && grades(v) === held && !v.map.has(a.T.SHARED_PATH), b.share);
+    const c = await device(v, null), m = new c.T.SetupModal(c); m.msg = new stub.El('div'); m.draw = () => {}; m.v.preset = 'gwa'; await m.next();
+    ok('minimums: choosing the bare system warns first', m.step === 0 && /do not match/.test(m.msg.text()) && grades(v) === held, m.msg.text());
+    v.map.set(a.T.SHARED_PATH, saved); saved.raw = note((await (async () => { const w = await oldVault('gwa'); await device(w.v, w.disk); return w; })()).v, a.T).raw; v.writes = []; const d = await device(v, null);
+    ok('minimums: a note without them is held', d.share.state === 'clash' && grades(v) === held && !v.writes.length, d.share); }
+  // ---- another device's grades arrive before its settings ----
+  { const { v, disk } = await oldVault('gwa'), b = await device(v, disk), n = await oldVault('gpa4'), o = await device(n.v, n.disk); v.writes = [];
+    for (const [p, x] of v.map) if (n.v.map.has(p) && n.v.map.get(p).fm) x.fm = clone(n.v.map.get(p).fm); const now = grades(v); await b.recompute();
+    ok('grades first: held, nothing changed', b.share.state === 'clash' && grades(v) === now && !v.writes.length, [b.share.state, v.writes]);
+    note(v, b.T).raw = note(n.v, o.T).raw; await b.T.shareChanged(b); ok('then the settings: follows by itself', b.share.state === 'ok' && b.T.getCFG().gradingPreset === 'gpa4' && grades(v) === now, b.share); }
+  // ---- changing the system on purpose still works, also after a restart halfway ----
+  { const { v, disk } = await oldVault('gwa'), a = await device(v, disk); const c = a.T.getCFG(); c.gradingPreset = 'gpa4'; c.grading = clone(C.GRADING_PRESETS.gpa4); let n = 0;
+    const pfm = a.app.fileManager.processFrontMatter; a.app.fileManager.processFrontMatter = async (f, fn) => { if (n++ >= 1) throw new Error('closed'); await pfm(f, fn); };
+    await a.saveSettings(); const b = await restart(a, v); await b.recompute(); await b.recompute();
+    ok('a chosen change of system is finished', b.share.state === 'ok' && !b.T.getCFG().rescale && !C.gradesFit(b.records, C.GRADING_PRESETS.gpa4).clash.length, [b.share, b.T.getCFG().rescale]);
+    b.T.getCFG().currency = 'USD'; await b.saveSettings(); ok('changing the currency does not switch the guard off', !b.T.getCFG().rescale); }
+  // ---- a score that cannot be read is not a zero ----
+  { const { v, disk } = await oldVault('gwa'), a = await device(v, disk), t = a.records.tasks.find((x) => C.isScored(x.fm)), x = v.map.get(t.path);
+    for (const odd of ['88/100', '8,5', '85%', 'abs', ' ']) { x.fm.raw_score = odd; await a.recompute(); const w = (() => { const y = a.records.tasks.find((q) => q.path === t.path); return a.result.fields.get(y.path).percentage; })(); ok(`"${odd}" is not a zero, and Review says so`, w === '' && a.T.decisions(a, a.result).some((i) => /can’t be read/.test(i.title)), w); } }
   console.log(`${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

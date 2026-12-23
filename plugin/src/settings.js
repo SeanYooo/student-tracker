@@ -33,6 +33,7 @@ const DEFAULT_SETTINGS = {
   submissionTypes: ['In person', 'Online'],
   onboarded: false,
   setupLater: false, // this device only: setup was put off
+  rescale: null, // this device only: the grading a person chose here, while stored grades are being moved to it
   noteSeen: false, // this device only: the shared settings note has been read or written here
   dismissed: {},
 };
@@ -314,7 +315,7 @@ class SetupModal extends Modal {
     }
     CFG.schoolName = v.school.trim();
     if (HQCore.GRADING_PRESETS[v.preset] && v.preset !== CFG.gradingPreset) { CFG.gradingPreset = v.preset; CFG.grading = deepCopy(HQCore.GRADING_PRESETS[v.preset]); }
-    await this.plugin.saveSettings();
+    await this.plugin.saveSettings(fit.clash.length > 0); // only after the second press
     return true;
   }
   // Create a first record, or correct the one this setup made when someone comes back a step

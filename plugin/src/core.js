@@ -123,9 +123,10 @@ function gradeFor(pct100, courseFm, grading) {
   const cuts = cutoffsFor(courseFm, grading);
   const rows = grading.scale;
   if (!rows.length) return '';
+  // The sliver added below undoes computer rounding: exactly 83 can come out as 82.99999999999999
   for (let i = 0; i < rows.length - 1; i++) {
     if (cuts[i] === null) return '';
-    if (pct100 >= cuts[i]) return rows[i].label;
+    if (pct100 + 1e-9 >= cuts[i]) return rows[i].label;
   }
   return rows[rows.length - 1].label;
 }
@@ -162,6 +163,8 @@ function honorsFor(avg, grading) {
 // =====================================================================
 // ACADEMICS
 // =====================================================================
+// A score counts only when both numbers can be read. "88/100", "85%" or "abs" typed as the score is not a zero.
+const isScored = (f) => realNum(f.raw_score) && num(f.total_score) > 0;
 function computeAcademics(R, now, out, cfg) {
   const grading = cfg.grading;
   const courses = Object.fromEntries(R.courses.map((r) => [r.path, r]));
@@ -172,7 +175,7 @@ function computeAcademics(R, now, out, cfg) {
   for (const t of R.tasks) {
     const f = t.fm;
     // A score counts once it is entered and the total is above zero; a blank score is never zero
-    const graded = !isBlank(f.raw_score) && num(f.total_score) > 0;
+    const graded = isScored(f);
     const pctGraded = graded ? num(f.raw_score) / num(f.total_score) : 0;
     const capped = graded ? Math.min(pctGraded, 1) : 0;
     T[t.path] = { t, graded, pctGraded, capped, done: f.done === true, course: first(f.course), component: first(f.component) };
@@ -632,7 +635,7 @@ const NOTE_VERSION = 1;
 const WEEKDAYS = ['Sunday', 'Monday'];
 const PRESET_KEYS = ['gpa4', 'gwa', 'percentage', 'qpi', 'custom'];
 const TERM_KEYS = ['semesters', 'trimesters', 'quarters', 'custom'];
-const realNum = (v) => v !== null && v !== '' && v !== undefined && typeof v !== 'boolean' && isFinite(Number(v));
+const realNum = (v) => v !== null && v !== undefined && String(v).trim() !== '' && typeof v !== 'boolean' && isFinite(Number(v));
 const listOf = (v) => (Array.isArray(v) ? v : isBlank(v) ? [] : [v]).map((x) => String(x).trim()).filter(Boolean);
 
 // The part of the settings that decides grades, in a fixed order, and a short check value for it.
@@ -710,14 +713,17 @@ function settingsFromNote(fm) {
 }
 // Do these settings agree with the grades already stored in the vault? Counts what agrees and what does not,
 // so settings from the wrong school are caught before they can change or blank a stored grade.
-function gradesFit(R, grading) {
+// `edited` lists courses whose own cutoffs were just changed in their form, where losing a grade is expected.
+function gradesFit(R, grading, edited) {
   let agree = 0; const clash = [];
   for (const c of R.courses) {
     const f = c.fm, name = f.course_code || c.path;
     const label = isBlank(f.final_grade) ? '' : String(f.final_grade), gp = f.grade_points;
     if (label && realNum(gp)) { const v = gradeValue(label, grading); if (v.counts && Math.abs(v.points - Number(gp)) < 0.005) agree++; else { clash.push(name); continue; } }
     if (!isBlank(f.calc_grade)) {
-      const ok = grading.kind === 'percentage' ? realNum(f.live_pct) && Math.abs(Number(f.calc_grade) - Number(f.live_pct) * 100) < 0.011 : gradeValue(f.calc_grade, grading).counts;
+      // A stored grade that these settings could no longer give means their minimums are missing
+      const gone = grading.kind !== 'percentage' && realNum(f.live_pct) && !(edited && edited.has(c.path)) && gradeFor(Number(f.live_pct) * 100, f, grading) === '';
+      const ok = gone ? false : grading.kind === 'percentage' ? realNum(f.live_pct) && Math.abs(Number(f.calc_grade) - Number(f.live_pct) * 100) < 0.011 : gradeValue(f.calc_grade, grading).counts;
       if (ok) agree++; else clash.push(name);
     }
   }
@@ -728,7 +734,7 @@ const isConflictCopy = (path) => /\([^(]*conflicted copy\b.*\)(?: \d+)?\.[a-z0-9
 
 const HQCore = {
   DAY_NAMES, clockText, formatMeeting, parseMeetings, classesOn, nextClass, absenceInfo, ALLOWANCE_EVERY, dailyMoney, missedDue, lastLogged, repeatExpenses,
-  NOTE_VERSION, noteFromSettings, settingsFromNote, gradingKey, gradingCheck, gradesFit, isConflictCopy,
+  isScored, NOTE_VERSION, noteFromSettings, settingsFromNote, gradingKey, gradingCheck, gradesFit, isConflictCopy,
   computeAll, defaultConfig, GRADING_PRESETS, parseCutoffs, formatCutoffs, cutoffsFor, gradeFor, gradeValue, hasCutoffs, isFailing, honorsFor,
   parseDate, ymd, ym, daysBetween, dayDiff, addMonths, monthsBetween, nextDue, txnDerived, plainMoney,
   BUDGET, GOAL, BILL, FIX, VOLATILE,

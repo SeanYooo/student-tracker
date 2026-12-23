@@ -73,7 +73,9 @@ function decisions(plugin, res, scope) {
   const R = plugin.records, F = res.fields, d = res.dashboard;
   const out = [];
   if (scope !== 'fin') {
-    const wait = R.tasks.filter((t) => needsScore(plugin, t) && taskInActiveTerm(plugin, t)).sort((a, b) => String(a.fm.date || '').localeCompare(String(b.fm.date || '')));
+    const odd = R.tasks.filter((t) => !blank(t.fm.raw_score) && !HQCore.isScored(t.fm));
+    if (odd.length) out.push({ sev: 'warning', scope: 'acad', affects: 'avg', short: `${plural(odd.length, 'score')} not counted`, title: `${plural(odd.length, 'score')} can’t be read`, note: 'A score needs a plain number, and a number for what it is out of. Until then it is left out of the grade.', links: odd.map((t) => [taskLabel(t), t.path]) });
+    const wait = R.tasks.filter((t) => blank(t.fm.raw_score) && needsScore(plugin, t) && taskInActiveTerm(plugin, t)).sort((a, b) => String(a.fm.date || '').localeCompare(String(b.fm.date || '')));
     if (wait.length) out.push({ sev: 'warning', scope: 'acad', kind: 'awaiting', affects: 'avg', short: `${wait.length} ${wait.length === 1 ? 'score' : 'scores'} not entered`, title: `${plural(wait.length, 'score')} to enter`, note: 'Finished work without a score is left out of the grade.', links: wait.map((t) => [taskLabel(t), t.path]) });
   }
   if (!scope && (plugin.conflicts || []).length) out.push({ sev: 'warning', scope: 'all', title: `${plugin.conflicts.length} synced ${plugin.conflicts.length === 1 ? 'copy is' : 'copies are'} not counted`, note: 'Your sync tool saved two versions of a note. Keep the right one and delete the other.', links: plugin.conflicts.map((p) => [p.split('/').pop().replace(/\.md$/, ''), p]) });

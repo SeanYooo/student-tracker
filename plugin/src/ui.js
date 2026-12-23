@@ -149,7 +149,7 @@ function use12h() { try { return new Intl.DateTimeFormat(CFG.locale || undefined
 const clock = (m) => HQCore.clockText(m, use12h());
 const clockShort = (m) => clock(m).replace(/ [AP]M$/, '');
 const roomText = (r) => (!r ? '' : /^[a-z]*\d+[a-z]?$/i.test(r) ? `Room ${r}` : r);
-const hasScore = (t) => t.fm.raw_score !== null && t.fm.raw_score !== undefined && t.fm.raw_score !== '';
+const hasScore = (t) => HQCore.isScored({ raw_score: t.fm.raw_score, total_score: 1 });
 const isGradedWork = (t) => !!(t.fm.component && t.fm.component.length);
 // Finished, counts toward a grade, but no score recorded yet: not complete, not overdue either
 const awaitingScore = (t) => !!t.fm.done && isGradedWork(t) && !hasScore(t);

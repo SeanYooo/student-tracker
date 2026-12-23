@@ -46,7 +46,7 @@ function moneyState(plugin, res) {
   const day = HQCore.dailyMoney({ free: d.free_to_spend, now, nextAllowance: fm.next_allowance, every: fm.allowance_every,
     bills: R.bills.map((b) => ({ name: billName(b), amount: b.fm.amount, first_due: b.fm.first_due, frequency: b.fm.frequency, active: b.fm.active, paid: !!billPayment(plugin, res, b), missed: billMissed(plugin, b) })) });
   const log = HQCore.lastLogged(R.transactions, now), stale = !!log && log.days >= STALE_DAYS;
-  const logged = !log ? 'Nothing logged yet, so this only knows your starting balances.' : stale ? `Nothing logged for ${plural(log.days, 'day')}, so the real amount is probably lower.` : `Last logged ${log.days === 0 ? 'today' : log.days === 1 ? 'yesterday' : `${log.days} days ago`}.`;
+  const logged = !log ? 'Nothing logged yet, so this only knows your starting balances.' : stale ? `Nothing logged for ${plural(log.days, 'day')}, so the real amount is probably lower.` : `Last transaction ${log.days === 0 ? 'today' : log.days === 1 ? 'yesterday' : `${log.days} days ago`}.`;
   const out = { day, logged, stale: stale || !log, dated: day.perDay !== null, bad: false };
   if (out.dated) {
     const until = HQCore.parseDate(day.until), when = fmtDate(until, { month: 'short', day: 'numeric', year: day.days > 330 ? 'numeric' : undefined });
@@ -365,8 +365,8 @@ RENDER.budget = function (el, plugin, res) {
   monthPicker(plugin, res, el);
   // The budget's own pace, for this month only. Home and Overview show what the money itself allows, which can be more.
   const now = HQCore.parseDate(todayStr()), left = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate() - now.getDate() + 1;
-  const daily = d.is_current_month && lim > 0 && d.budget_remaining > 0 ? ` That is ${money(Math.floor(d.budget_remaining / left * 100 + 1e-6) / 100)} a day for ${plural(left, 'day')}.` : '';
-  if (lim > 0) bigFigure(el, money(Math.abs(d.budget_remaining)), d.budget_remaining < 0 ? 'over budget' : `left of ${money(lim)}`, `${money(d.expenses)} spent${d.budget_remaining < 0 ? ` of ${money(lim)}` : ''}.${daily}`, d.budget_remaining < 0);
+  const daily = d.is_current_month && lim > 0 && d.budget_remaining > 0 ? `${money(Math.floor(d.budget_remaining / left * 100 + 1e-6) / 100)} a day for the next ${plural(left, 'day')}. ` : '';
+  if (lim > 0) bigFigure(el, money(Math.abs(d.budget_remaining)), d.budget_remaining < 0 ? 'over budget' : `left of ${money(lim)}`, `${daily}${money(d.expenses)} spent${d.budget_remaining < 0 ? ` of ${money(lim)}` : ' so far'}.`, d.budget_remaining < 0);
   else bigFigure(el, money(d.expenses), 'spent', `Type a monthly limit next to a category to see what is left.`);
   rows.sort((a, b) => (b.lim > 0) - (a.lim > 0) || (b.lim ? (b.f.month_spent || 0) / b.lim : 0) - (a.lim ? (a.f.month_spent || 0) / a.lim : 0) || (b.f.month_spent || 0) - (a.f.month_spent || 0));
   const box = el.createDiv({ cls: 'hq-mlist is-budget' });
@@ -551,10 +551,12 @@ class TransactionModal extends Modal {
     if (v.type === 'Transfer') pick('To account', 'to_account', accts);
     if (v.type === 'Savings Deposit' || v.type === 'Savings Withdrawal') pick('Savings goal', 'savings_goal', options(R.goals.filter((g) => g.fm.goal), 'goal'));
     const kind = v.type === 'Income' ? 'Income' : v.type === 'Expense' || v.type === 'Refund' ? 'Expense' : null;
-    pick('Category' + (kind ? '' : ' (optional)'), 'category', options(kind ? R.categories.filter((k) => k.fm.kind === kind || k.fm.kind === 'Adjustment') : R.categories, 'category'));
+    const adding = !!kind && v.newCat !== undefined; // one or the other, never both
+    if (!adding) pick('Category' + (kind ? '' : ' (optional)'), 'category', options(kind ? R.categories.filter((k) => k.fm.kind === kind || k.fm.kind === 'Adjustment') : R.categories, 'category'));
     if (kind) { // the right category may not exist yet
-      if (v.newCat === undefined) c.createEl('button', { cls: 'hq-link-btn hq-new-cat', text: 'New category' }).addEventListener('click', () => { v.newCat = ''; v.category = null; this.draw(); });
-      else new Setting(c).setName('New category').setDesc('Saved with this transaction').addText((x) => { x.setPlaceholder('e.g. Phone').setValue(v.newCat).onChange((t) => (v.newCat = t)); window.setTimeout(() => x.inputEl.focus(), 60); });
+      if (!adding) c.createEl('button', { cls: 'hq-link-btn hq-new-cat', text: 'New category' }).addEventListener('click', () => { v.newCat = ''; v.category = null; this.draw(); });
+      else { new Setting(c).setName('New category').setDesc('Saved with this transaction').addText((x) => { x.setPlaceholder('e.g. Phone').setValue(v.newCat).onChange((t) => (v.newCat = t)); window.setTimeout(() => x.inputEl.focus(), 60); });
+        c.createEl('button', { cls: 'hq-link-btn hq-new-cat', text: 'Choose an existing one' }).addEventListener('click', () => { delete v.newCat; this.draw(); }); }
     }
     const more = c.createEl('details', { cls: 'hq-form-sec' }); more.createEl('summary', { text: 'Notes' }); more.open = !!v.notes;
     new Setting(more).setName('Notes').addText((x) => x.setValue(v.notes).onChange((s) => (v.notes = s)));

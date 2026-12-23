@@ -38,6 +38,7 @@ To look around first, run **Student Tracker: Load sample data** from the command
 - **Budget** has its own daily figure: what is left of this month's limits, divided by the days left in the month.
 
 ## Dates and the calendar
+- To type a to-do in the Inbox yourself, start a line with `- [ ]`. For a date, end it with `due` and the date, such as `due 2030-03-10`.
 - Items with a date show on the Calendar: class work, exams, to-dos from the Inbox with a due date, and each bill at its next due date.
 - Days left and due status are worked out when a page is shown and aren't saved. A few saved figures do move with the date, such as a bill's next due date and this month's spending.
 - Pasting assessment rows reads dates as set in Settings; `2030-03-04` always works.

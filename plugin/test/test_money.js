@@ -65,7 +65,7 @@ const coffee = [{ description: 'Coffee', amount: 4, date: day(-3) }, { descripti
   ({ P } = await setup({ dash, bills: [{ bill: 'Lab fee', amount: 100, first_due: day(-5), frequency: 'One-time' }], tx: [{ description: 'Lab fee', amount: 100, date: day(-2) }] })); eq('a one-time bill paid late is paid', lead(P)[2], '900.00 free, over 10 days.');
   // ---- when money was last logged ----
   const says = async (tx) => { const s = await setup({ dash, tx }); const x = T.moneyState(s.P, s.P.result); return [x.logged, x.stale]; };
-  eq('logged today', await says([{ description: 'A', amount: 1, date: day(0) }]), ['Last logged today.', false]); eq('logged 3 days ago', await says([{ description: 'A', amount: 1, date: day(-3) }]), ['Last logged 3 days ago.', false]);
+  eq('logged today', await says([{ description: 'A', amount: 1, date: day(0) }]), ['Last transaction today.', false]); eq('logged 3 days ago', await says([{ description: 'A', amount: 1, date: day(-3) }]), ['Last transaction 3 days ago.', false]);
   eq('logged long ago is a warning', await says([{ description: 'A', amount: 1, date: day(-5) }]), ['Nothing logged for 5 days, so the real amount is probably lower.', true]);
   // ---- repeat expenses ----
   let s = await setup({ dash, tx: coffee }); P = s.P; let v = s.v;

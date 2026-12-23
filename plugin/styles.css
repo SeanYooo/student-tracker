@@ -394,11 +394,12 @@ body.is-mobile { --hq-hit: 44px; --hq-row: 56px; }
 .hq-modal-wide { width: 640px; max-width: 94vw; }
 .hq-modal.hq-modal-wide .setting-item-control > :is(input:not([type=checkbox]), select) { width: 320px; }
 .hq-modal .modal-content { overflow-x: hidden; }
-.hq-modal .modal-title { font-weight: 700; }
+.hq-modal .modal-title { margin-bottom: 8px; font-weight: 700; }
 .hq-modal .setting-item { padding: 12px 0; border: 0; background: none; }
-.hq-modal .setting-item-control :is(input:not([type=checkbox]), select, textarea) { width: 240px; max-width: 100%; border: 1px solid var(--hq-line); font-size: var(--hq-fs-m); }
+.hq-modal .setting-item-control :is(input:not([type=checkbox]), select, textarea) { width: 280px; max-width: 100%; border: 1px solid var(--hq-line); font-size: var(--hq-fs-m); }
 .hq-modal .setting-item-control input:not([type=checkbox]):is(:has(+ input), input + input) { width: 112px; }
 .hq-modal .hq-seg { margin-bottom: 8px; }
+.hq-modal :is(.hq-preview, .hq-setup-alt) { padding-bottom: 12px; }
 .hq-modal .hq-new-cat { display: flex; margin: 0 0 8px auto; }
 .hq-form-sec { border-top: 1px solid var(--hq-line); }
 .hq-form-sec summary { display: flex; align-items: center; min-height: 44px; font-weight: 600; cursor: pointer; list-style: none; }
@@ -408,7 +409,7 @@ body.is-mobile { --hq-hit: 44px; --hq-row: 56px; }
 .hq-block { --no-tooltip: true; } /* names for screen readers on headings and tabs are not hover labels */
 .hq-block :is(.hq-icon-btn, .hq-more-btn, .hq-check, .hq-tt-class) { --no-tooltip: false; }
 .hq-form-foot { position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 0; border-top: 1px solid var(--hq-line); background: var(--hq-paper); }
-.hq-form-foot::after { content: ""; position: absolute; inset: 100% 0 auto; height: 16px; background: inherit; } /* covers the strip of form below it */
+.hq-form-foot::after { content: ""; position: absolute; inset: calc(100% - 1px) 0 auto; height: 17px; background: inherit; } /* covers the strip of form below it */
 .hq-form-foot > .mod-cta { order: 1; }
 .hq-form-foot > .hq-faint { margin-right: auto; font-size: var(--hq-fs-s); }
 .is-mobile .hq-modal .hq-kbd { display: none; }

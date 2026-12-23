@@ -107,6 +107,7 @@ RENDER.review = function (el, plugin, res) {
   reviewPrune(plugin, st);
   el.addClass('hq-review');
   if (!st.shown.length) el.createDiv({ cls: 'hq-say', text: st.hidden.length ? 'Nothing else needs you. Hidden items come back if they change.' : 'Nothing needs you right now. Missing scores and money that does not add up will show here.' });
+  if (!st.shown.length) noteLink(plugin, el.createDiv({ cls: 'hq-quiet' }), 'Back to Home', 'Home.md');
   for (const [label, scope] of [['Courses', 'acad'], ['Money', 'fin'], ['Files', 'all']]) {
     const items = st.shown.filter((x) => x.scope === scope);
     if (!items.length) continue;

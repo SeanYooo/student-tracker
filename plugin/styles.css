@@ -68,6 +68,9 @@ body.is-mobile { --hq-hit: 44px; --hq-row: 56px; }
   font-variant-numeric: tabular-nums;
 }
 /* Obsidian and most themes show these with later or stronger rules; our pages replace them */
+.markdown-preview-view.hq-page { padding-inline: 32px !important; } /* some themes, such as Minimal, set this to zero */
+body.is-mobile .markdown-preview-view.hq-page { padding-inline: 24px !important; }
+.markdown-preview-view.hq-page.hq-page.hq-page .markdown-preview-sizer.markdown-preview-sizer > div { width: auto !important; max-width: 100% !important; margin-inline: 0 !important; padding-inline: 0 !important; } /* Minimal moves blocks that hold a table; the repeats outrank its rule */
 .hq-page :is(.metadata-container, .inline-title, .embedded-backlinks, .mod-header .inline-title) { display: none !important; }
 .markdown-preview-view.hq-page .markdown-preview-sizer { padding-bottom: 64px !important; /* set inline by Obsidian */ }
 .is-phone .markdown-preview-view.hq-page .markdown-preview-sizer { padding-bottom: calc(var(--view-bottom-spacing, 86px) + 88px) !important; /* set inline by Obsidian; the last row clears the Add button */ }

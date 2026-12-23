@@ -43,6 +43,7 @@ async function drawAll(plugin, label, expectText) {
     await plugin.onload();
     const cfg = T.normalizeSettings({ gradingPreset: preset, grading: JSON.parse(JSON.stringify(require(path.join(__dirname, '..', 'src', 'core.js')).GRADING_PRESETS[preset])), currency: 'EUR', locale: 'en-GB', onboarded: true });
     plugin.hqData = cfg; T.setCFG(cfg);
+    plugin.share.state = 'ok'; // the settings note has its own test: test_shared.js
     await plugin.recompute();
     // Every empty screen should say what to do next
     await drawAll(plugin, `${preset} empty`, ['acad-manager', 'taskboard', 'accounts', 'budget', 'txn-history', 'report-summary', 'bills', 'goals', 'finance-checks', 'home']);

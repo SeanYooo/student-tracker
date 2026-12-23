@@ -32,11 +32,16 @@ const DEFAULT_SETTINGS = {
   datePaste: 'MDY', // how pasted dates like 03/04/2030 are read: MDY or DMY
   submissionTypes: ['In person', 'Online'],
   onboarded: false,
+  setupLater: false, // this device only: setup was put off
+  rescale: null, // this device only: the grading a person chose here, while stored grades are being moved to it
+  noteSeen: false, // this device only: the shared settings note has been read or written here
   dismissed: {},
 };
 // The live settings object (the plugin's saved data). Replaced on load.
 let CFG = deepCopy(DEFAULT_SETTINGS);
 
+const validCurrency = (c) => !c || /^[A-Z]{3}$/.test(c);
+const validRegion = (r) => { if (!r) return true; try { new Intl.NumberFormat(r); return true; } catch (e) { return false; } };
 function normalizeSettings(raw) {
   const s = Object.assign(deepCopy(DEFAULT_SETTINGS), raw || {});
   const base = HQCore.GRADING_PRESETS[s.gradingPreset] || HQCore.GRADING_PRESETS.gpa4;
@@ -44,6 +49,10 @@ function normalizeSettings(raw) {
   if (!Array.isArray(s.grading.scale)) s.grading.scale = deepCopy(base.scale);
   if (!Array.isArray(s.grading.honors)) s.grading.honors = [];
   if (!Array.isArray(s.grading.dropped)) s.grading.dropped = ['W'];
+  // Values an older version accepted but the settings note cannot hold. They already had no effect.
+  if (!validCurrency(s.currency)) s.currency = '';
+  if (!validRegion(s.locale)) s.locale = '';
+  const seen = new Set(); s.grading.scale = s.grading.scale.filter((r) => { const k = String((r && r.label) || '').toUpperCase(); if (!k) return true; if (seen.has(k)) return false; seen.add(k); return true; });
   if (!Array.isArray(s.termPeriods) || !s.termPeriods.length) s.termPeriods = TERM_PRESETS.semesters.periods.slice();
   if (!Array.isArray(s.submissionTypes)) s.submissionTypes = [];
   if (!s.dismissed || typeof s.dismissed !== 'object') s.dismissed = {};
@@ -139,10 +148,28 @@ function emptyState(parent, text, action) {
 // =====================================================================
 class TrackerSettingTab extends PluginSettingTab {
   constructor(app, plugin) { super(app, plugin); this.plugin = plugin; }
-  async save(redraw) { await this.plugin.saveSettings(); if (redraw) this.display(); }
+  // Typing saves once, shortly after the last key; buttons and menus save at once
+  async save(redraw) {
+    window.clearTimeout(this.saveT); this.saveT = 0;
+    if (redraw) { await this.put(); this.display(); return; }
+    this.saveT = window.setTimeout(() => { this.saveT = 0; this.put(); }, 600);
+  }
+  // If a value cannot be saved, say why and go back to what the note holds, so grades never use it
+  async put() {
+    try { await this.plugin.saveSettings(); } catch (e) {
+      console.error(e); new Notice(e.problems ? `Not saved. ${e.message}` : 'Could not save the settings note', 8000);
+      if (!e.problems) return;
+      if (this.plugin.goodSettings) Object.assign(CFG, deepCopy(this.plugin.goodSettings));
+      FMT_CACHE.clear(); await this.plugin.recompute(); if (this.containerEl.isConnected) this.display();
+    }
+  }
+  hide() { if (this.saveT) { window.clearTimeout(this.saveT); this.saveT = 0; this.put(); } super.hide && super.hide(); }
   display() {
     const c = this.containerEl; c.empty();
     const P = this.plugin;
+    // While the shared settings are in question, settle that first: a change here could overwrite the right ones
+    if (shareHeld(P)) { shareBanner(c, P, () => this.display()); return; }
+    c.createDiv({ cls: 'setting-item-description', text: `These settings are kept in the note "${SHARED_PATH}", so every device that syncs this vault uses the same ones.` });
 
     new Setting(c).setName('School').setDesc('Shown on Home. Optional.').addText((t) => t.setPlaceholder('School name').setValue(CFG.schoolName).onChange(async (v) => { CFG.schoolName = v.trim(); await this.save(); }));
 
@@ -202,10 +229,10 @@ class TrackerSettingTab extends PluginSettingTab {
 
     // ---- money and dates ----
     new Setting(c).setName('Money and dates').setHeading();
-    const curSet = new Setting(c).setName('Currency').addText((t) => t.setPlaceholder('e.g. USD, EUR, PHP').setValue(CFG.currency).onChange(async (v) => { CFG.currency = v.trim().toUpperCase(); FMT_CACHE.clear(); curSet.setDesc(curDesc()); await this.save(); }));
+    const curSet = new Setting(c).setName('Currency').addText((t) => t.setPlaceholder('e.g. USD, EUR, PHP').setValue(CFG.currency).onChange(async (v) => { const code = v.trim().toUpperCase(); if (!validCurrency(code)) { curSet.setDesc('Not saved yet. Type a three-letter code such as PHP, or leave it blank.'); return; } CFG.currency = code; FMT_CACHE.clear(); curSet.setDesc(curDesc()); await this.save(); }));
     const curDesc = () => `Three-letter code. Blank shows plain numbers. Example: ${fmtMoney(1234.5)}`;
     curSet.setDesc(curDesc());
-    const locSet = new Setting(c).setName('Language and region').addText((t) => t.setPlaceholder('system default').setValue(CFG.locale).onChange(async (v) => { CFG.locale = v.trim(); FMT_CACHE.clear(); locSet.setDesc(locDesc()); await this.save(); }));
+    const locSet = new Setting(c).setName('Language and region').addText((t) => t.setPlaceholder('system default').setValue(CFG.locale).onChange(async (v) => { if (!validRegion(v.trim())) { locSet.setDesc('Not saved yet. Type a code such as en-PH or en-US, or leave it blank.'); return; } CFG.locale = v.trim(); FMT_CACHE.clear(); locSet.setDesc(locDesc()); await this.save(); }));
     const locDesc = () => `For dates and numbers, such as en-US or en-GB. Example: ${fmtDate(new Date(), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}`;
     locSet.setDesc(locDesc());
     new Setting(c).setName('Week starts on').addDropdown((d) => { d.addOption('0', 'Sunday'); d.addOption('1', 'Monday'); d.setValue(String(CFG.weekStart)).onChange(async (v) => { CFG.weekStart = Number(v); await this.save(); }); });
@@ -217,6 +244,8 @@ class TrackerSettingTab extends PluginSettingTab {
     const n = sampleFiles(P).length;
     new Setting(c).setName('Sample data').setDesc(n ? `${n} sample notes are in the vault. Removing them moves only notes marked as sample to the trash.` : 'Made-up courses, scores and transactions to try things out. Every sample note is marked, so it can be removed in one step.')
       .addButton((b) => b.setButtonText(n ? 'Remove sample data' : 'Load sample data').onClick(() => (n ? clearSample(P, () => this.display()) : loadSample(P).then(() => this.display()))));
+    const miss = missingPages(P).length;
+    new Setting(c).setName('Pages').setDesc(miss ? `${miss} tracker pages are not in this vault.` : 'Every tracker page is in this vault.').addButton((b) => b.setButtonText('Create missing pages').onClick(() => offerPages(P, true)));
     new Setting(c).setName('Setup').setDesc('Walk through the first-run steps again.').addButton((b) => b.setButtonText('Open setup').onClick(() => new SetupModal(P).open()));
   }
 }
@@ -228,7 +257,8 @@ class SetupModal extends Modal {
   constructor(plugin) {
     super(plugin.app); this.plugin = plugin; this.step = 0;
     const y = new Date().getFullYear(), m = new Date().getMonth();
-    this.v = { school: CFG.schoolName, preset: CFG.gradingPreset, termPreset: CFG.termPreset, periods: CFG.termPeriods.join(', '), year: String(m < 6 ? y - 1 : y), period: '0', currency: CFG.currency, account: '', balance: '', category: '', limit: '', course: '', title: '', units: '' };
+    const t = ((activeTermRec(plugin) || {}).rec || { fm: {} }).fm;
+    this.v = { start: String(t.start || ''), end: String(t.end || ''), school: CFG.schoolName, preset: CFG.onboarded || CFG.noteSeen ? CFG.gradingPreset : '', termPreset: CFG.termPreset, periods: CFG.termPeriods.join(', '), year: String(m < 6 ? y - 1 : y), period: '0', currency: CFG.currency, account: '', balance: '', category: '', limit: '', course: '', title: '', units: '' };
   }
   onOpen() { this.modalEl.addClass('hq-modal'); this.modalEl.addClass('hq-setup'); this.draw(); }
   onClose() { this.contentEl.empty(); }
@@ -239,12 +269,12 @@ class SetupModal extends Modal {
     const text = (name, key, o = {}) => new Setting(c).setName(name).setDesc(o.desc || '').addText((x) => { if (o.type) x.inputEl.type = o.type; x.setPlaceholder(o.ph || '').setValue(v[key]).onChange((s) => (v[key] = s)); });
     if (this.step === 0) {
       text('School', 'school', { ph: 'Optional' });
-      new Setting(c).setName('Grading system').setDesc('You can adjust the scale, add cutoffs and honors later in Settings.').addDropdown((d) => { for (const [k, l] of GRADING_CHOICES.filter(([k]) => k !== 'custom')) d.addOption(k, l); d.setValue(HQCore.GRADING_PRESETS[v.preset] ? v.preset : 'gpa4').onChange((s) => (v.preset = s)); });
+      new Setting(c).setName('Grading system').setDesc('You can adjust the scale, add cutoffs and honors later in Settings.').addDropdown((d) => { if (!v.preset) d.addOption('', 'Choose one'); for (const [k, l] of GRADING_CHOICES.filter(([k]) => k !== 'custom' || v.preset === 'custom')) d.addOption(k, l); d.setValue(v.preset).onChange((s) => (v.preset = s)); });
       c.createDiv({ cls: 'hq-form-hint', text: 'Grade cutoffs are not filled in for you, because they differ by school and course. Add them per course from its syllabus, or as defaults in Settings.' });
       const s = c.createDiv({ cls: 'hq-setup-alt' });
       s.appendText('Just looking around? ');
       const b = s.createEl('button', { cls: 'hq-link-btn', text: 'Load sample data instead' });
-      b.addEventListener('click', async () => { await this.applyBasics(); CFG.onboarded = true; await P.saveSettings(); this.close(); await loadSample(P); });
+      b.addEventListener('click', async () => { v.preset = v.preset || CFG.gradingPreset; if (!(await this.applyBasics())) return; CFG.onboarded = true; await P.saveSettings(); this.close(); await loadSample(P); offerPages(P, false, 'Home.md'); });
     } else if (this.step === 1) {
       new Setting(c).setName('Term structure').addDropdown((d) => { for (const [k, x] of Object.entries(TERM_PRESETS)) d.addOption(k, x.label); d.setValue(v.termPreset).onChange((s) => { v.termPreset = s; if (TERM_PRESETS[s].periods) v.periods = TERM_PRESETS[s].periods.join(', '); this.draw(); }); });
       if (v.termPreset === 'custom') text('Periods', 'periods', { desc: 'In order, separated by commas' });
@@ -252,6 +282,8 @@ class SetupModal extends Modal {
       c.createDiv({ cls: 'hq-form-hint', text: 'Your current term:' });
       text('School year starts in', 'year', { type: 'number', desc: 'The calendar year the school year begins' });
       new Setting(c).setName('Period').addDropdown((d) => { periods.forEach((p, i) => d.addOption(String(i), p)); d.setValue(v.period).onChange((s) => (v.period = s)); });
+      text('Classes start', 'start', { type: 'date', desc: 'Optional. With both dates, Home shows your whole term.' });
+      text('Classes end', 'end', { type: 'date' });
     } else if (this.step === 2) {
       text('Currency', 'currency', { ph: 'e.g. USD, EUR, PHP', desc: 'Three-letter code. Leave blank for plain numbers.' });
       text('First account', 'account', { ph: 'e.g. Wallet or Bank', desc: 'Optional. More accounts can be added on the Accounts page.' });
@@ -261,37 +293,65 @@ class SetupModal extends Modal {
     } else {
       text('Course code', 'course', { ph: 'e.g. CS 101', desc: 'Optional. Add the rest on the Courses page, with grade components from each syllabus.' });
       text('Course title', 'title', { ph: 'e.g. Introduction to Programming' });
-      text('Units or credits', 'units', { type: 'number', ph: '3' });
+      text('Units or credits', 'units', { type: 'number', ph: 'e.g. 3' });
     }
-    this.msg = c.createDiv({ cls: 'hq-form-msg', attr: { role: 'alert' } });
-    const foot = c.createDiv({ cls: 'hq-form-foot' });
+    const foot = c.createDiv({ cls: 'hq-form-foot' }); formMsg(this, foot);
     if (this.step > 0) foot.createEl('button', { text: 'Back' }).addEventListener('click', () => { this.step--; this.draw(); });
-    else foot.createEl('button', { text: 'Later' }).addEventListener('click', () => this.close());
+    else foot.createEl('button', { text: 'Later' }).addEventListener('click', async () => { CFG.setupLater = true; await P.saveData(P.hqData); this.close(); new Notice('You can run setup any time from Settings, Student Tracker.'); });
     const next = foot.createEl('button', { cls: 'mod-cta', text: this.step === steps.length - 1 ? 'Finish' : 'Next' });
     next.addEventListener('click', async () => { next.disabled = true; try { await this.next(); } catch (e) { console.error(e); this.msg.setText('Could not save: ' + e.message); } finally { next.disabled = false; } });
   }
   async applyBasics() {
     const v = this.v;
+    // Never assumed: the wrong system would give wrong averages
+    if (!v.preset) { this.msg.setText('Choose the grading system your school uses.'); return false; }
+    // Grades already stored here must match the chosen scale; the first press explains, a second press goes ahead
+    const pick = v.preset === CFG.gradingPreset ? CFG.grading : HQCore.GRADING_PRESETS[v.preset];
+    const fit = pick ? HQCore.gradesFit(this.plugin.collect(), pick) : { clash: [] };
+    if (fit.clash.length && this.sure !== v.preset) {
+      this.sure = v.preset;
+      this.msg.setText(`The grades stored in this vault do not match this system (${fit.clash.slice(0, 3).join(', ')}). Pick the one your other device uses, or press again to use this one and recalculate every grade.`);
+      return false;
+    }
     CFG.schoolName = v.school.trim();
     if (HQCore.GRADING_PRESETS[v.preset] && v.preset !== CFG.gradingPreset) { CFG.gradingPreset = v.preset; CFG.grading = deepCopy(HQCore.GRADING_PRESETS[v.preset]); }
-    await this.plugin.saveSettings();
+    await this.plugin.saveSettings(fit.clash.length > 0 || 'chosen'); // replacing grades only after the second press
+    return true;
+  }
+  // Create a first record, or correct the one this setup made when someone comes back a step
+  async put(key, dir, list, name, patch, create) {
+    if (!name) return;
+    const P = this.plugin, made = (this.made = this.made || {}), f = made[key] && fileOf(P, made[key]);
+    if (!f) { if (!list.some((r) => String(r.fm[key] || '').toLowerCase() === name.toLowerCase())) made[key] = (await create()).path; return; }
+    await setFm(P, f.path, Object.assign({ [key]: name }, patch));
+    const want = normalizePath(`${dir}/${fileSafe(name)}.md`);
+    if (want !== f.path && !P.app.vault.getAbstractFileByPath(want)) { await P.app.fileManager.renameFile(f, want); made[key] = want; }
   }
   async next() {
     const v = this.v, P = this.plugin;
-    if (this.step === 0) { await this.applyBasics(); this.step++; this.draw(); return; }
+    if (this.step === 0) { if (!(await this.applyBasics())) return; this.step++; this.draw(); return; }
     if (this.step === 1) {
       const periods = v.periods.split(',').map((x) => x.trim()).filter(Boolean);
       const y = Number(v.year);
       if (!periods.length) { this.msg.setText('List at least one period.'); return; }
       if (!(y > 1900 && y < 2200)) { this.msg.setText('Enter the year as four digits.'); return; }
+      if (v.start && v.end && v.end <= v.start) { this.msg.setText('Classes must end after they start.'); return; }
       CFG.termPreset = v.termPreset; CFG.termPeriods = periods; await P.saveSettings();
-      if (!P.records.terms.length) await createTerm(P, y, Math.min(Number(v.period) || 0, periods.length - 1), true);
+      const idx = Math.min(Number(v.period) || 0, periods.length - 1), dates = { start: v.start || null, end: v.end || null };
+      const made = this.madeTerm && fileOf(P, this.madeTerm);
+      if (made) { // came back a step: correct the term this setup made
+        const name = termNameFor(y, idx), want = normalizePath(`${DB.terms}/${fileSafe(name)}.md`);
+        await setFm(P, made.path, Object.assign({ term: name, year: y, school_year: schoolYearText(y), period: periods[idx] || '' }, dates));
+        if (want !== made.path && !P.app.vault.getAbstractFileByPath(want)) { await P.app.fileManager.renameFile(made, want); this.madeTerm = want; }
+      } else if (!P.records.terms.length) this.madeTerm = (await createTerm(P, y, idx, true, dates)).path;
+      else if (activeTermRec(P) && (v.start || v.end)) await setFm(P, activeTermRec(P).path, Object.assign({}, v.start ? { start: v.start } : {}, v.end ? { end: v.end } : {}));
       this.step++; this.draw(); return;
     }
     if (this.step === 2) {
+      if (!validCurrency(v.currency.trim().toUpperCase())) { this.msg.setText('Currency is a three-letter code such as PHP or USD. Leave it blank for plain numbers.'); return; }
       CFG.currency = v.currency.trim().toUpperCase(); FMT_CACHE.clear(); await P.saveSettings();
-      if (v.account.trim() && !P.records.accounts.some((a) => String(a.fm.account || '').toLowerCase() === v.account.trim().toLowerCase())) await createAccount(P, { name: v.account.trim(), kind: 'Liquid', start: numOrNull(v.balance) || 0 });
-      if (v.category.trim() && !P.records.categories.some((k) => String(k.fm.category || '').toLowerCase() === v.category.trim().toLowerCase())) await createCategory(P, { name: v.category.trim(), kind: 'Expense', limit: numOrNull(v.limit) });
+      await this.put('account', DB.accounts, P.records.accounts, v.account.trim(), { starting_balance: numOrNull(v.balance) || 0 }, () => createAccount(P, { name: v.account.trim(), kind: 'Liquid', start: numOrNull(v.balance) || 0 }));
+      await this.put('category', DB.categories, P.records.categories, v.category.trim(), { monthly_limit: numOrNull(v.limit) }, () => createCategory(P, { name: v.category.trim(), kind: 'Expense', limit: numOrNull(v.limit) }));
       this.step++; this.draw(); return;
     }
     if (v.course.trim()) {
@@ -305,7 +365,8 @@ class SetupModal extends Modal {
     CFG.onboarded = true; await P.saveSettings();
     this.close();
     new Notice('All set. Add grade components on the Courses page.');
-    P.open(v.course.trim() ? 'Academics/Courses.md' : 'Home.md');
+    const go = v.course.trim() ? 'Academics/Courses.md' : 'Home.md';
+    offerPages(P, false, go); // opens the page at once when none are missing
   }
 }
 
@@ -381,6 +442,7 @@ function sampleFiles(plugin) {
 }
 async function loadSample(P) {
   if (sampleFiles(P).length) { new Notice('Sample data is already loaded.'); return; }
+  if (P.share.state === 'new') await shareSave(P); // an empty vault: start from the settings shown in setup
   const today = HQCore.parseDate(todayStr()), day = (n) => HQCore.ymd(new Date(today.getFullYear(), today.getMonth(), today.getDate() + n));
   const y = today.getMonth() < 6 ? today.getFullYear() - 1 : today.getFullYear();
   const sampleTag = { lines: SAMPLE };
@@ -391,19 +453,19 @@ async function loadSample(P) {
   const g = grading();
   const cut = g.kind === 'percentage' ? null : g.scale.slice(0, -1).map((r, i, a) => `${r.label} ${Math.round(95 - i * (40 / Math.max(1, a.length - 1)))}`).join(', ');
   const courses = [
-    { code: 'SAMPLE 101', title: 'Introduction to Programming', units: 3, comps: [['Exercises', 0.3, [[18, 20, -40], [17, 20, -26], [19, 20, -12], [null, 20, 3]]], ['Midterm exam', 0.3, [[71, 100, -20]]], ['Final project', 0.4, [[null, 100, 20]]]] },
-    { code: 'SAMPLE 102', title: 'Calculus I', units: 4, comps: [['Problem sets', 0.25, [[9, 10, -35], [8, 10, -21], [null, 10, 1]]], ['Quizzes', 0.25, [[14, 20, -28], [16, 20, -7]]], ['Exams', 0.5, [[62, 100, -18], [null, 100, 30]]]] },
-    { code: 'SAMPLE 103', title: 'Academic Writing', units: 3, comps: [['Essays', 0.6, [[88, 100, -30], [null, 100, 6]]], ['Participation', 0.4, [[38, 40, -1]]]] },
+    { code: 'SAMPLE 101', title: 'Introduction to Programming', units: 3, times: ['Tue 09:30-11:00, A102', 'Thu 09:30-11:00, A102'], limit: 6, absent: [-28, -7], comps: [['Exercises', 0.3, [[18, 20, -40], [17, 20, -26], [19, 20, -12], [null, 20, 3]]], ['Midterm exam', 0.3, [[71, 100, -20]]], ['Final project', 0.4, [[null, 100, 20]]]] },
+    { code: 'SAMPLE 102', title: 'Calculus I', units: 4, times: ['Tue 13:00-14:30, B204', 'Thu 13:00-14:30, B204', 'Fri 10:00-11:00, B204'], comps: [['Problem sets', 0.25, [[9, 10, -35], [8, 10, -21], [null, 10, 1]]], ['Quizzes', 0.25, [[14, 20, -28], [16, 20, -7]]], ['Exams', 0.5, [[62, 100, -18], [null, 100, 30]]]] },
+    { code: 'SAMPLE 103', title: 'Academic Writing', units: 3, times: ['Mon 10:00-11:30, C310', 'Wed 10:00-11:30, C310'], comps: [['Essays', 0.6, [[88, 100, -30], [null, 100, 6]]], ['Participation', 0.4, [[38, 40, -1]]]] },
   ];
   for (const c of courses) {
-    const cf = await P.createRecord(DB.courses, c.code, [['course_code', c.code], ['course_title', c.title], ['term', termLink], ['units', c.units], ['status', 'In progress'], ['official_grade', null], ['cutoffs', cut], ['instructor', null], ...SAMPLE]);
+    const cf = await P.createRecord(DB.courses, c.code, [['course_code', c.code], ['course_title', c.title], ['term', termLink], ['units', c.units], ['status', 'In progress'], ['official_grade', null], ['cutoffs', cut], ['instructor', null], ['class_times', c.times], ['absences', (c.absent || []).map(day)], ['absence_limit', c.limit || null], ...SAMPLE]);
     await appendBody(P, cf, '\n## Grade components\n\n![[Grade Components.base#This course]]\n\n## Tasks\n\n![[Tasks.base#This course]]\n');
     for (const [name, w, items] of c.comps) {
       const label = `${c.code} · ${name}`;
       const gf = await P.createRecord(DB.components, label, [['component', label], ['course', lk(cf.path, c.code)], ['weight', w], ...SAMPLE]);
       let i = 0;
       for (const [raw, tot, off] of items) {
-        i++; const title = items.length > 1 ? `${name.replace(/s$/, '')} ${i}` : name;
+        i++; const title = items.length > 1 ? `${name.replace(/(z)zes$|s$/, '$1')} ${i}` : name;
         await P.createRecord(DB.tasks, `${day(off)} ${c.code} ${title}`, [['title', title], ['date', day(off)], ['course', lk(cf.path, c.code)], ['component', lk(gf.path, label)], ['submission', null], ['done', off < 0], ['raw_score', raw], ['total_score', tot], ['remarks', null], ['priority', null], ['allDay', true], ...SAMPLE]);
       }
     }

@@ -36,7 +36,7 @@ class El {
   getAttribute(k) { return this.attrs[k] === undefined ? null : this.attrs[k]; }
   hasAttribute(k) { return k in this.attrs; }
   removeAttribute(k) { delete this.attrs[k]; }
-  addEventListener() {}
+  addEventListener(ev, f) { ((this.listeners = this.listeners || {})[ev] = this.listeners[ev] || []).push(f); }
   querySelector() { return null; }
   querySelectorAll() { return []; }
   closest() { return null; }
@@ -70,14 +70,32 @@ function parseYaml(text) {
   return { fm, body: m[2] };
 }
 
+// Text of a note, built from its properties the way Obsidian would save them
+const toText = (x) => x.raw !== undefined ? x.raw : (Object.keys(x.fm).length ? `---\n${Object.entries(x.fm).map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join('\n')}\n---\n` : '') + x.body;
+// Enough YAML for the settings note: key: value, and lists of "- value"
+function parseYamlBlock(t) {
+  const out = {}; let key = null;
+  const val = (raw) => { if (raw === '') return null; if (raw === '[]') return []; if (raw === 'true' || raw === 'false') return raw === 'true'; if (/^-?\d+(\.\d+)?$/.test(raw)) return Number(raw); if (/^["[{]/.test(raw)) return JSON.parse(raw); return raw; };
+  for (const line of t.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const li = /^\s*- ?(.*)$/.exec(line); if (li && key) { if (!Array.isArray(out[key])) out[key] = []; out[key].push(val(li[1].trim())); continue; }
+    const m = /^([\w-]+):(.*)$/.exec(line); if (!m) throw new Error('bad yaml: ' + line);
+    key = m[1]; out[key] = val(m[2].trim());
+  }
+  return out;
+}
+
 class Vault {
-  constructor() { this.map = new Map(); this.folders = new Set(); this.data = new Map(); }
+  getName() { return "Test"; }
+  constructor() { this.map = new Map(); this.folders = new Set(); this.data = new Map(); this.writes = []; }
   files() { return [...this.map.values()].map((x) => x.file); }
   add(p, fm, body) { const f = new TFile(p); this.map.set(p, { file: f, fm: fm || {}, body: body || '' }); return f; }
   getAbstractFileByPath(p) { if (this.map.has(p)) return this.map.get(p).file; if (this.folders.has(p)) return new TFolder(p); return null; }
   getMarkdownFiles() { return this.files().filter((f) => f.extension === 'md'); }
   async createFolder(p) { this.folders.add(p); }
-  async create(p, text) { if (this.map.has(p)) throw new Error('exists: ' + p); const { fm, body } = parseYaml(text); return this.add(p, fm, body); }
+  async create(p, text) { if (this.map.has(p)) throw new Error('exists: ' + p); const { fm, body } = parseYaml(text); const f = this.add(p, fm, body); this.map.get(p).raw = text; this.writes.push(p); return f; }
+  async read(f) { return toText(this.map.get(f.path)); }
+  async process(f, fn) { const x = this.map.get(f.path); x.raw = fn(toText(x)); this.writes.push(f.path); return x.raw; }
   async append(f, t) { this.map.get(f.path).body += t; }
   async cachedRead(f) { return this.map.get(f.path).body; }
   async modify(f, t) { this.map.get(f.path).body = t; }
@@ -95,7 +113,7 @@ function attach(plugin, vault) {
   plugin.app = {
     vault, metadataCache: mc,
     fileManager: {
-      processFrontMatter: async (f, fn) => { fn(vault.map.get(f.path).fm); },
+      processFrontMatter: async (f, fn) => { const x = vault.map.get(f.path); fn(x.fm); delete x.raw; vault.writes.push(f.path); },
       trashFile: async (f) => { vault.map.delete(f.path); },
       renameFile: async (f, np) => { const x = vault.map.get(f.path); vault.map.delete(f.path); const nf = new TFile(np); vault.map.set(np, { file: nf, fm: x.fm, body: x.body }); },
     },
@@ -103,8 +121,8 @@ function attach(plugin, vault) {
     plugins: { plugins: {} }, commands: { commands: {}, executeCommandById() {} },
   };
   plugin.saved = null;
-  plugin.loadData = async () => null;
-  plugin.saveData = async (d) => { plugin.saved = JSON.parse(JSON.stringify(d)); };
+  plugin.loadData = async () => plugin.disk || null;
+  plugin.saveData = async (d) => { plugin.saved = JSON.parse(JSON.stringify(d)); plugin.disk = plugin.saved; };
 }
 
 class Plugin {
@@ -126,5 +144,5 @@ class PluginSettingTab { constructor(app, plugin) { this.app = app; this.plugin 
 module.exports = {
   El, Vault, TFile, attach, storage, get lastConfirm() { return lastConfirm; },
   Plugin, Modal, Menu, Notice, Setting, MarkdownRenderChild, MarkdownView: class {}, PluginSettingTab,
-  normalizePath: (p) => p.replace(/\/+/g, '/'), debounce: (f) => f, setIcon() {},
+  normalizePath: (p) => p.replace(/\/+/g, '/'), debounce: (f) => f, setIcon() {}, parseYaml: parseYamlBlock,
 };

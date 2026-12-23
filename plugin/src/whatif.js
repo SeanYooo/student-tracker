@@ -46,7 +46,7 @@ async function whatIfSave(plugin) {
   WI.ver++;
 }
 
-const isScored = (t) => !blank(t.fm.raw_score) && Number(t.fm.total_score) > 0;
+const isScored = (t) => HQCore.isScored(t.fm);
 // The estimate that applies to a task, or null (none, unreadable, or a real score exists)
 function estimateOf(t) {
   const e = WI.data[t.path];
@@ -149,24 +149,21 @@ function estimateFigure(figs, plugin, res, c) {
   const sim = simulate(plugin, res), sf = sim.fields.get(c.path) || {};
   const term = first(c.fm.term), now = res.terms.find((x) => x.path === term), then = sim.terms.find((x) => x.path === term);
   const A = avgName();
-  const avg = now && then && then.average !== null ? (now.average === null ? ` · term ${A} ${fmtAvg(then.average)}` : then.average !== now.average ? ` · term ${A} ${fmtAvg(then.average)} (now ${fmtAvg(now.average)})` : ` · term ${A} stays ${fmtAvg(now.average)}`) : '';
-  figure(figs, 'With your estimates', sf.live_grade ? `${sf.live_grade}${sf.calc_grade && !isPctGrading() ? ' · ' + sf.calc_grade : ''}` : '–', { cls: 'is-est', sub: `${ests.length} ${ests.length === 1 ? 'estimate' : 'estimates'}, not recorded${avg}`, define: 'The projected grade if your estimates turn out right. Estimates are kept apart from scores and never change the official or calculated grade.' });
+  const avg = now && then && then.average !== null ? (now.average === null ? `, term ${A} ${fmtAvg(then.average)}` : then.average !== now.average ? `, term ${A} ${fmtAvg(then.average)} (now ${fmtAvg(now.average)})` : `, term ${A} stays ${fmtAvg(now.average)}`) : '';
+  figs.createDiv({ cls: 'hq-gr-est', text: `With your ${plural(ests.length, 'estimate')}: ${sf.live_grade || '–'}${sf.live_grade && sf.calc_grade && !isPctGrading() ? ', ' + fmtGrade(sf.calc_grade) : ''}${avg}. Not recorded.` });
 }
 
-function targetSection(ws, plugin, res, c, comps) {
-  const sec = ws.createDiv({ cls: 'hq-ws-sec hq-target' });
-  const cuts = HQCore.cutoffsFor(c.fm, grading());
+// What each grade still needs, or null when there is nothing to work it out from.
+// rows: [{ l: grade, cut: percent it starts at, r: average needed on what is left (null when nothing is left) }]
+function targetMath(plugin, res, c, comps) {
+  if (!comps.length || !blank(c.fm.official_grade)) return null;
+  const cuts = HQCore.cutoffsFor(c.fm, grading()), mark = grading().passMark;
   // Targets: each grade whose minimum is known, for letter scales; for percentages, the pass mark
-  const letters = isPctGrading() ? (isFinite(Number(grading().passMark)) && grading().passMark !== null && grading().passMark !== '' ? [['Pass', Number(grading().passMark)]] : [])
+  const letters = isPctGrading() ? (isFinite(Number(mark)) && mark !== null && mark !== '' ? [['Pass', Number(mark)]] : [])
     : grading().scale.slice(0, -1).map((r, i) => [r.label, cuts[i]]).filter(([, at]) => at !== null && at !== undefined);
-  if (!blank(c.fm.official_grade)) { head(sec, 'Target grade'); sec.createDiv({ cls: 'hq-quiet', text: `The official grade (${fmtGrade(c.fm.official_grade)}) is recorded, so there is nothing left to target here.` }); return; }
-  if (!comps.length) return sec.remove();
   const ests = estimatesIn(plugin, c.path);
   const useEst = ests.length ? store.get('target-est:' + c.path) !== 'false' : false;
-  const R2 = useEst ? simulate(plugin, res) : res, F2 = R2.fields, cf = F2.get(c.path) || {};
-  const h = head(sec, 'Target grade', { note: 'A projection to plan with. Nothing here is saved to your records' });
-  if (!letters.length) { sec.createDiv({ cls: 'hq-quiet', text: isPctGrading() ? 'Set a pass mark in Settings to see what passing needs.' : 'Add this course\'s grade cutoffs (Edit course) to see what each grade needs. No cutoffs are assumed.' }); return; }
-
+  const cf = (useEst ? simulate(plugin, res) : res).fields.get(c.path) || {};
   // What is left: unscored items (estimates count as scored when switched on), and components with no items yet
   let wsum = 0, remaining = 0; const left = [];
   for (const g of comps) {
@@ -178,73 +175,73 @@ function targetSection(ws, plugin, res, c, comps) {
       const iw = w / items.length; remaining += iw; left.push({ g, t, w: iw });
     }
   }
-  const locked = Number(cf.grade_pct) || 0;
-  const avg = Number(cf.live_pct) || 0, hasAvg = !!cf.live_grade;
+  const locked = Number(cf.grade_pct) || 0, done = remaining <= 1e-9;
   // Engine rule: once everything is scored, projected = points earned ÷ total weight, and each item is capped at 100%
-  const need = (cut) => (cut / 100 * wsum - locked) / remaining;
-  const rows = letters.map(([l, at]) => ({ l, cut: Number(at), r: remaining > 1e-9 ? need(Number(at)) : null }));
-
-  if (remaining <= 1e-9) {
+  const rows = letters.map(([l, at]) => ({ l, cut: Number(at), r: done ? null : (Number(at) / 100 * wsum - locked) / remaining }));
+  const key = 'target:' + c.path, saved = store.get(key), avg = Number(cf.live_pct) || 0;
+  // Until you choose, aim for the grade above the projected one, if it can still be reached
+  const reach = rows.filter((x) => x.r !== null && x.r <= 1 + 1e-9), up = reach.filter((x) => x.cut > avg * 100);
+  const pick = rows.find((x) => x.l === saved) || (cf.live_grade && up[up.length - 1]) || reach[0] || rows[rows.length - 1] || null;
+  return { rows, pick, key, ests, useEst, wsum, remaining, left, locked, done, avg, hasAvg: !!cf.live_grade, best: wsum > 0 ? (locked + remaining) / wsum : 0 };
+}
+// One line that answers "what do I need?", with the full tool folded behind it
+function targetSection(ws, plugin, res, c, comps, T) {
+  if (!T) return;
+  const { rows, pick: x, ests, useEst, wsum, remaining, left, locked, avg, hasAvg } = T;
+  const p2 = (v) => `${Math.round(v * 10000) / 100}%`;
+  const sec = ws.createDiv({ cls: 'hq-target' });
+  if (!rows.length) { sec.createDiv({ cls: 'hq-target-say', text: isPctGrading() ? 'Set a pass mark in Settings to see what passing needs.' : 'Add this course’s grade cutoffs in Edit course to see what each grade needs.' }); return; }
+  if (T.done) {
     const p = wsum > 0 ? locked / wsum * 100 : 0;
-    const pText = `${Math.round(p * 100) / 100}%`;
-    sec.createDiv({ cls: 'hq-quiet', text: `Everything is ${useEst ? 'scored or estimated' : 'scored'}: ${isPctGrading() ? pText : `${pText}, ${letterFromCutoffs(c, p)} by this course's cutoffs`}.` });
-    estToggle(sec, plugin, c, ests, useEst);
-    return;
+    sec.createDiv({ cls: 'hq-target-say', text: `Everything is ${useEst ? 'scored or estimated' : 'scored'}: ${isPctGrading() ? p2(p / 100) : `${p2(p / 100)}, ${letterFromCutoffs(c, p)} by this course’s cutoffs`}.` });
+    estToggle(sec, plugin, c, ests, useEst); return;
   }
-  const key = 'target:' + c.path;
-  let pick = store.get(key);
-  if (!rows.some((x) => x.l === pick)) pick = (rows.find((x) => x.r <= 1) || rows[rows.length - 1]).l;
-  const bar = sec.createDiv({ cls: 'hq-seg hq-seg-quiet hq-target-tabs', attr: { role: 'tablist', 'aria-label': 'Target grade' } });
-  for (const x of rows) {
-    const b = bar.createEl('button', { text: x.l, cls: x.l === pick ? 'is-active' : '', attr: { role: 'tab', 'aria-selected': String(x.l === pick), title: `${x.l}: ${x.cut} and up` } });
-    b.addEventListener('click', () => { store.set(key, x.l); rerender(plugin); });
+  const line = sec.createDiv({ cls: 'hq-target-line' });
+  if (rows.length > 1) {
+    const s = line.createEl('select', { cls: 'dropdown', attr: { 'aria-label': 'Grade to aim for', 'data-hq-key': T.key } });
+    for (const y of rows) s.createEl('option', { value: y.l, text: `Aim for ${y.l}` });
+    s.value = x.l; s.addEventListener('change', () => { store.set(T.key, s.value); rerender(plugin); });
   }
-  const x = rows.find((y) => y.l === pick);
-  const status = x.r <= 0 ? ['Already secured', 'is-ok'] : x.r > 1 + 1e-9 ? ['Not possible', 'is-no'] : hasAvg && x.r > avg + 1e-9 ? ['Difficult', 'is-hard'] : ['Within reach', 'is-reach'];
-  const out = sec.createDiv({ cls: 'hq-target-out' });
-  const line = out.createDiv({ cls: 'hq-target-line' });
-  line.createSpan({ cls: 'hq-target-status ' + status[1], text: status[0], attr: { title: x.r > 0 && x.r <= 1 + 1e-9 ? '"Within reach" and "Difficult" compare your average so far with what is needed. They are this app\'s labels, not a school rule.' : null } });
-  const share = fracPct(remaining);
-  line.createSpan({ cls: 'hq-target-say', text:
-    x.r <= 0 ? `${x.l} (${x.cut}) holds even if the remaining ${share} of the grade scores zero.`
-    : x.r > 1 + 1e-9 ? `${x.l} needs ${x.cut}; even 100% on the remaining ${share} of the grade reaches ${Math.round((locked + remaining) / (wsum || 1) * 10000) / 100}%.`
-    : `Average ${fracPct(x.r)} on the remaining ${share} of the grade to reach ${x.l} (${x.cut}).` });
-  const why = [];
-  if (useEst) why.push(`Counts your ${ests.length} ${ests.length === 1 ? 'estimate' : 'estimates'} as scored.`);
-  if (hasAvg) why.push(`Your average on ${useEst ? 'scored and estimated' : 'scored'} work so far is ${fracPct(avg)}.`);
-  if (Math.abs(wsum - 1) > 1e-6) why.push(`Weights add up to ${Math.round(wsum * 100000) / 1000}%, so the target is ${x.cut}% of that total.`);
-  out.createDiv({ cls: 'hq-target-why', text: why.join(' ') });
+  const say = line.createDiv({ cls: 'hq-target-say' }), best = `The best you can still reach is ${p2(T.best)}.`;
+  const b = (t) => say.createEl('b', { text: t }), goal = isPctGrading() ? 'pass' : `reach ${x.l}`;
+  if (x.r <= 0) { b(isPctGrading() ? 'Already a pass.' : `${x.l} is already yours`); say.appendText(isPctGrading() ? '' : ', even if the rest scores zero.'); }
+  else if (x.r > 1 + 1e-9) { b(isPctGrading() ? 'Passing is out of reach.' : `${x.l} is out of reach.`); say.appendText(` It starts at ${x.cut}%. ${best}`); }
+  else { say.appendText('Average '); b(fracPct(x.r)); say.appendText(` on what is left to ${goal}.${hasAvg && x.r > avg + 1e-9 ? ` Your average so far is ${fracPct(avg)}.` : ''} ${best}`); }
+  if (useEst) say.appendText(` This counts your ${plural(ests.length, 'estimate')}.`);
 
+  const more = sec.createEl('details', { cls: 'hq-target-more' }); more.createEl('summary', { text: 'What that means for each item' });
+  const why = [];
+  if (hasAvg) why.push(`Your average on ${useEst ? 'scored and estimated' : 'scored'} work so far is ${fracPct(avg)}. ${fracPct(remaining)} of the grade is still open.`);
+  if (Math.abs(wsum - 1) > 1e-6) why.push(`Weights add up to ${Math.round(wsum * 100000) / 1000}%, so the target is ${x.cut}% of that total.`);
+  if (why.length) more.createDiv({ cls: 'hq-quiet', text: why.join(' ') });
   // Per remaining item: the score that average means on each
   if (x.r > 0 && x.r <= 1 + 1e-9 && left.length) {
-    const list = out.createDiv({ cls: 'hq-target-items', attr: { role: 'list' } });
+    const list = more.createDiv({ cls: 'hq-target-items', attr: { role: 'list' } });
     for (const it of left) {
-      const r = list.createDiv({ cls: 'hq-target-item', attr: { role: 'listitem' } });
-      if (it.none) { r.createSpan({ cls: 'hq-target-name', text: `${compShort(it.g)} (no items yet)` }); r.createSpan({ cls: 'hq-target-need num', text: fracPct(x.r) }); r.createSpan({ cls: 'hq-target-w', text: fracPct(it.w) }); continue; }
-      const nm = r.createSpan({ cls: 'hq-target-name' }); noteLink(plugin, nm, titleOf(it.t), it.t.path);
-      const tot = Number(it.t.fm.total_score) > 0 ? Number(it.t.fm.total_score) : null;
-      r.createSpan({ cls: 'hq-target-need num', text: tot ? `${Math.ceil(x.r * tot * 10) / 10} / ${tot}` : fracPct(x.r) });
-      r.createSpan({ cls: 'hq-target-w', text: `${compShort(it.g)} · ${fracPct(it.w)}` });
+      const r = list.createDiv({ cls: 'hq-target-item', attr: { role: 'listitem' } }), nm = r.createSpan({ cls: 'hq-target-name' });
+      if (it.none) nm.setText(`${compShort(it.g)} (no items yet)`); else noteLink(plugin, nm, titleOf(it.t), it.t.path);
+      r.createSpan({ cls: 'hq-target-w', text: `${it.none ? '' : compShort(it.g) + ', '}${fracPct(it.w)}` });
+      const tot = !it.none && Number(it.t.fm.total_score) > 0 ? Number(it.t.fm.total_score) : null;
+      r.createSpan({ cls: 'hq-target-need', text: tot ? `${Math.ceil(x.r * tot * 10) / 10} / ${tot}` : fracPct(x.r) });
     }
   }
-
   // Try an average on the rest, without saving anything
-  const tryRow = out.createDiv({ cls: 'hq-target-try' });
+  const tryRow = more.createEl('label', { cls: 'hq-target-try' });
   tryRow.createSpan({ text: 'If I average' });
   const ti = tryRow.createEl('input', { cls: 'hq-cell num hq-target-in', type: 'number', attr: { 'data-hq-key': 'target-try:' + c.path, 'aria-label': 'Average on the remaining work, in percent', min: '0', max: '100', step: 'any', placeholder: hasAvg ? String(Math.round(avg * 1000) / 10) : '85' } });
   const tv = store.get('target-try:' + c.path); if (tv) ti.value = tv;
-  tryRow.createSpan({ text: '% on the rest:' });
-  const res2 = tryRow.createSpan({ cls: 'hq-target-tryout' });
+  tryRow.createSpan({ text: '% on the rest, I get' });
+  const out = tryRow.createEl('b');
   const show = () => {
     const v = ti.value.trim(); store.set('target-try:' + c.path, v);
     const use = v === '' ? ti.placeholder : v;
-    if (use === '' || !isFinite(Number(use))) { res2.setText('type a percent'); res2.addClass('is-empty'); return; }
-    res2.toggleClass('is-empty', v === '');
+    if (use === '' || !isFinite(Number(use))) { out.setText('type a percent'); return; }
     const a = Math.max(0, Math.min(Number(use), 100)) / 100, p = (locked + a * remaining) / (wsum || 1) * 100;
-    res2.setText(isPctGrading() ? `${Math.round(p * 100) / 100}%` : `${Math.round(p * 100) / 100}%, ${letterFromCutoffs(c, p)}`);
+    out.setText(isPctGrading() ? p2(p / 100) : `${p2(p / 100)}, ${letterFromCutoffs(c, p)}`);
   };
   ti.addEventListener('input', show); show();
-  estToggle(out, plugin, c, ests, useEst);
+  estToggle(more, plugin, c, ests, useEst);
+  more.createDiv({ cls: 'hq-quiet', text: 'This is for planning. Nothing here is saved to your records.' });
 }
 function estToggle(parent, plugin, c, ests, useEst) {
   if (!ests.length) return;

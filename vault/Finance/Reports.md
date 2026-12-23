@@ -12,11 +12,11 @@ report-summary
 ```
 
 ```tracker
-cashflow-chart
+category-trend
 ```
 
 ```tracker
-category-trend
+cashflow-chart
 ```
 
 ```tracker

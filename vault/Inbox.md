@@ -7,6 +7,6 @@ title: Inbox
 subtitle: Personal to-dos. Graded work goes in Add task
 actions: task
 ```
-One to-do per line, for example `- [ ] Buy printer ink due 2030-03-10`.
+Add to-dos on Tasks and they show up here. The Guide says how to type them yourself.
 
 

@@ -125,9 +125,10 @@ function gradeFor(pct100, courseFm, grading) {
   const cuts = cutoffsFor(courseFm, grading);
   const rows = grading.scale;
   if (!rows.length) return '';
+  // The sliver added below undoes computer rounding: exactly 83 can come out as 82.99999999999999
   for (let i = 0; i < rows.length - 1; i++) {
     if (cuts[i] === null) return '';
-    if (pct100 >= cuts[i]) return rows[i].label;
+    if (pct100 + 1e-9 >= cuts[i]) return rows[i].label;
   }
   return rows[rows.length - 1].label;
 }
@@ -164,6 +165,8 @@ function honorsFor(avg, grading) {
 // =====================================================================
 // ACADEMICS
 // =====================================================================
+// A score counts only when both numbers can be read. "88/100", "85%" or "abs" typed as the score is not a zero.
+const isScored = (f) => realNum(f.raw_score) && num(f.total_score) > 0;
 function computeAcademics(R, now, out, cfg) {
   const grading = cfg.grading;
   const courses = Object.fromEntries(R.courses.map((r) => [r.path, r]));
@@ -174,7 +177,7 @@ function computeAcademics(R, now, out, cfg) {
   for (const t of R.tasks) {
     const f = t.fm;
     // A score counts once it is entered and the total is above zero; a blank score is never zero
-    const graded = !isBlank(f.raw_score) && num(f.total_score) > 0;
+    const graded = isScored(f);
     const pctGraded = graded ? num(f.raw_score) / num(f.total_score) : 0;
     const capped = graded ? Math.min(pctGraded, 1) : 0;
     T[t.path] = { t, graded, pctGraded, capped, done: f.done === true, course: first(f.course), component: first(f.component) };
@@ -189,7 +192,7 @@ function computeAcademics(R, now, out, cfg) {
     const weightedScore = gradedCount > 0 ? Math.min(avg * weight, weight) : 0; // what it adds to the projection
     const actual = taskCount > 0 ? (weight / taskCount) * sum(tasks, (x) => x.capped) : 0; // points earned so far
     const weightCounted = gradedCount > 0 ? weight : 0;
-    C[g.path] = { weight, taskCount, actual, weightedScore, weightCounted, course: first(g.fm.course) };
+    C[g.path] = { weight, taskCount, gradedCount, actual, weightedScore, weightCounted, course: first(g.fm.course) };
     out.set(g.path, {
       task_count: taskCount, graded_count: gradedCount,
       avg_pct: round6(avg), avg_score: gradedCount > 0 ? pct2(avg) : '',
@@ -204,7 +207,7 @@ function computeAcademics(R, now, out, cfg) {
     const compWeight = comp ? comp.weight : 0, compTasks = comp ? comp.taskCount : 0;
     let days = '', daysUntil = null;
     if (x.done) days = 'Done';
-    else if (f.date) {
+    else if (parseDate(f.date)) { // a date that cannot be read counts as no date
       daysUntil = dayDiff(parseDate(f.date), now);
       days = daysUntil < 0 ? 'Overdue' : daysUntil === 0 ? 'Due today' : daysUntil === 1 ? 'Due tomorrow' : daysUntil + ' days';
     } else days = 'No date';
@@ -218,13 +221,14 @@ function computeAcademics(R, now, out, cfg) {
     });
   }
   // ---- Courses ----
-  const CO = {};
+  const CO = {}, parts = new Map();
   for (const c of R.courses) {
     const f = c.fm;
     const tasks = Object.values(T).filter((x) => x.course === c.path);
     const cmp = Object.values(C).filter((x) => x.course === c.path);
     const sumActual = sum(cmp, (x) => x.actual), sumWeighted = sum(cmp, (x) => x.weightedScore), sumWeightCounted = sum(cmp, (x) => x.weightCounted);
     const live = sumWeightCounted > 0 ? sumWeighted / sumWeightCounted : 0; // projected
+    parts.set(c.path, gradeParts(cmp));
     const calcGrade = sumWeightCounted > 0 && hasCutoffs(f, grading) ? gradeFor(live * 100, f, grading) : '';
     const withdrawn = f.status === 'Withdrawn';
     const official = isBlank(f.official_grade) ? '' : String(f.official_grade).trim();
@@ -257,7 +261,18 @@ function computeAcademics(R, now, out, cfg) {
     out.set(t.path, v);
     terms.push({ path: t.path, term: t.fm.term, ...v, next_name: h.next ? h.next.name : '', next_threshold: h.next ? h.next.threshold : null, gap: h.next && average !== null ? r2(Math.abs(h.next.threshold - average)) : null });
   }
+  terms.parts = parts;
   return terms;
+}
+// Where the whole course grade stands, as shares of 1: earned for good, still open, and gone.
+// Work not scored yet, components with no items and weight not entered yet all count as open.
+function gradeParts(cmp) {
+  const total = sum(cmp, (x) => x.weight);
+  if (!cmp.length) return { locked: null, open: null, lost: null, best: null, note: 'No grade components yet.' };
+  if (total > 1.000001) return { locked: null, open: null, lost: null, best: null, note: `Weights add up to ${pct2(total)}, more than 100%.` };
+  const locked = sum(cmp, (x) => x.actual);
+  const open = sum(cmp, (x) => (x.taskCount ? (x.weight * (x.taskCount - x.gradedCount)) / x.taskCount : x.weight)) + (1 - total);
+  return { locked: round6(locked), open: round6(open), lost: round6(Math.max(0, 1 - locked - open)), best: round6(locked + open), note: total < 0.999999 ? `${pct2(1 - total)} of the grade has no component yet.` : '' };
 }
 
 // =====================================================================
@@ -478,13 +493,250 @@ function computeAll(R, now, cfg) {
   const out = new Map();
   const terms = computeAcademics(R, now, out, c);
   const dashboard = computeFinance(R, now, out, c);
-  return { fields: out, terms, dashboard };
+  const parts = terms.parts; delete terms.parts; // display only: never written into notes
+  return { fields: out, terms, dashboard, parts };
 }
 
 // Date-relative values: recalculated on every render, never written into notes
 const VOLATILE = { tasks: ['days_left', 'days_until'], bills: ['days_until_due', 'due_status', 'due_within_7_days'] };
 
+// =====================================================================
+// CLASS TIMES AND ABSENCES
+// =====================================================================
+const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const clock24 = (m) => `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
+function clockText(m, use12h) {
+  if (!use12h) return clock24(m);
+  const h = Math.floor(m / 60);
+  return `${h % 12 || 12}:${pad(m % 60)} ${h < 12 ? 'AM' : 'PM'}`;
+}
+const formatMeeting = (m) => `${DAY_NAMES[m.day]} ${clock24(m.start)}-${clock24(m.end)}${m.room ? `, ${m.room}` : ''}`;
+// A course's class_times: "Tue 09:30-11:00, A102". Also reads "Tue/Thu 9:30 AM - 11:00 AM".
+// A line that could mean two things is returned as a problem, not guessed.
+function parseMeetings(v) {
+  const meetings = [], problems = [];
+  for (const line of listOf(v)) {
+    const m = /^([a-z]+(?:\s*[/&+]\s*[a-z]+)*)\.?\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:-|–|to)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:,\s*(.*))?$/i.exec(line);
+    const days = m ? m[1].split(/[/&+]/).map((d) => { const t = d.trim().toLowerCase(); return t.length < 3 ? -1 : ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'].findIndex((n) => n.startsWith(t) || (t === 'tues' && n === 'tuesday') || (t === 'thurs' && n === 'thursday')); }) : [];
+    if (!m || days.includes(-1)) { problems.push(`"${line}" should look like "Tue 09:30-11:00, Room 102".`); continue; }
+    const ap2 = (m[7] || '').toLowerCase(), ap1 = (m[4] || '').toLowerCase();
+    const mins = (h, mi, ap) => { let x = Number(h); if (Number(mi || 0) > 59 || x > (ap ? 12 : 24) || (ap && x < 1)) return NaN; if (ap === 'pm' && x < 12) x += 12; if (ap === 'am' && x === 12) x = 0; return x * 60 + Number(mi || 0); };
+    const end = mins(m[5], m[6], ap2);
+    let start = mins(m[2], m[3], ap1 || ap2);
+    if (!ap1 && ap2 === 'pm' && start >= end) start = mins(m[2], m[3], 'am'); // "11:00 - 1:00 PM"
+    if (!ap1 && !ap2 && start < 360 && m[2].length < 2) { problems.push(`"${line}": add AM or PM.`); continue; }
+    if (!(end > start) || end > 1440) { problems.push(`"${line}": the end time should be after the start time.`); continue; }
+    for (const day of days) meetings.push({ day, start, end, room: (m[8] || '').trim() });
+  }
+  meetings.sort((a, b) => ((a.day + 6) % 7) - ((b.day + 6) % 7) || a.start - b.start);
+  return { meetings, problems };
+}
+// Classes on one date, for courses that are running then
+function classesOn(courses, date, terms) {
+  const day = startOfDay(date), byPath = new Map((terms || []).map((t) => [t.path, t.fm])), out = [];
+  for (const c of courses) {
+    if (['Withdrawn', 'Completed'].includes(c.fm.status)) continue;
+    const t = byPath.get((Array.isArray(c.fm.term) ? c.fm.term : [])[0]);
+    if (t) {
+      const s = parseDate(t.start), e = parseDate(t.end);
+      if ((s && day < s) || (e && day > e)) continue;
+      if (!s && !e && ['Completed', 'Planned'].includes(t.status)) continue;
+    }
+    for (const m of parseMeetings(c.fm.class_times).meetings) if (m.day === day.getDay()) out.push({ path: c.path, code: c.fm.course_code || '', start: m.start, end: m.end, room: m.room });
+  }
+  return out.sort((a, b) => a.start - b.start || a.end - b.end);
+}
+// The next class to start, looking up to a week ahead
+function nextClass(courses, now, terms) {
+  const mins = now.getHours() * 60 + now.getMinutes();
+  for (let i = 0; i <= 7; i++) {
+    const d = addDays(startOfDay(now), i), hit = classesOn(courses, d, terms).find((c) => i > 0 || c.start > mins);
+    if (hit) return Object.assign({ date: d }, hit);
+  }
+  return null;
+}
+// Absences are a list of dates on the course; the limit is the most the school allows, typed by the student
+function absenceInfo(fm) {
+  const dates = [...new Set(listOf(fm.absences).map((x) => x.slice(0, 10)).filter((x) => parseDate(x)))].sort();
+  const limit = realNum(fm.absence_limit) && Number(fm.absence_limit) >= 0 ? Number(fm.absence_limit) : null, used = dates.length;
+  const left = limit === null ? null : limit - used;
+  return { used, limit, left: left === null ? null : Math.max(0, left), state: limit === null ? 'none' : left < 0 ? 'over' : left <= 1 && used > 0 ? 'near' : 'ok', dates };
+}
+
+// =====================================================================
+// MONEY PER DAY AND REPEAT EXPENSES
+// =====================================================================
+const ALLOWANCE_EVERY = ['Weekly', 'Every 2 weeks', 'Monthly'];
+// Money that can be spent each day until the next allowance: what is free now, minus bills due before
+// that day, over the days left (today counts, the allowance day does not). Rounded down.
+// bills: [{ amount, first_due, frequency, active, paid, missed }], where paid means the coming due date is already
+// paid, and missed is the date of a repeating bill that has passed without a payment (see missedDue).
+function dailyMoney(o) {
+  const today = startOfDay(o.now), no = (why) => ({ perDay: null, why });
+  let next = parseDate(o.nextAllowance); if (!next) return no('no-date');
+  if (dayDiff(next, today) <= 0) {
+    if (!ALLOWANCE_EVERY.includes(o.every)) return no('passed');
+    next = nextDue(next, o.every, addDays(today, 1));
+  }
+  const days = dayDiff(next, today), due = [];
+  for (const b of o.bills || []) {
+    if (b.active !== true || !(num(b.amount) > 0)) continue;
+    if (b.missed) due.push({ name: b.name || '', date: b.missed, amount: num(b.amount) });
+    let d = nextDue(parseDate(b.first_due), b.frequency, today), first = true;
+    while (d && dayDiff(d, next) < 0) {
+      if (!(first && b.paid)) due.push({ name: b.name || '', date: ymd(d), amount: num(b.amount) });
+      first = false;
+      if (!b.frequency || b.frequency === 'One-time') break;
+      const after = nextDue(parseDate(b.first_due), b.frequency, addDays(d, 1));
+      if (!after || dayDiff(after, d) <= 0) break;
+      d = after;
+    }
+  }
+  const billsDue = r2(sum(due, (x) => x.amount)), left = r2(num(o.free) - billsDue);
+  return { perDay: left > 0 ? Math.floor((left / days) * 100 + 1e-6) / 100 : 0, short: left < 0 ? -left : 0, left, free: r2(num(o.free)), billsDue, bills: due, days, until: ymd(next), why: '' };
+}
+// The last due date of a repeating bill, if it has passed and no payment matches it; otherwise null.
+// A payment belongs to the due date it is closest to, so halfway to the next one this lets go.
+function missedDue(firstDue, frequency, payments, now) {
+  const start = parseDate(firstDue), today = startOfDay(now), len = { Weekly: 7, 'Every 2 weeks': 14, Monthly: 31, 'Every 3 months': 92, 'Every 6 months': 184, Yearly: 366 }[frequency];
+  if (!start || !len || dayDiff(today, start) <= 0) return null;
+  const after = (d) => nextDue(start, frequency, addDays(d, 1));
+  let last = nextDue(start, frequency, addDays(today, -len)), next = after(last);
+  while (dayDiff(next, today) < 0) { last = next; next = after(last); }
+  const half = dayDiff(next, last) / 2;
+  if (dayDiff(last, today) >= 0 || dayDiff(today, last) > half) return null;
+  return payments.some((p) => { const d = parseDate(p); return d && Math.abs(dayDiff(d, last)) <= half; }) ? null : ymd(last);
+}
+// The last day any money was logged, and how many days ago
+function lastLogged(transactions, now) {
+  const today = ymd(now), ds = transactions.map((t) => t.fm.date && parseDate(t.fm.date)).filter(Boolean).map(ymd).filter((d) => d <= today).sort();
+  const d = ds.pop(); return d ? { date: d, days: dayDiff(startOfDay(now), parseDate(d)) } : null;
+}
+// Expenses logged at least twice in the last 60 days, most often first, with the latest amount.
+// Needing two keeps a one-off laptop from becoming a button. skip: lower-case names to leave out (bills).
+function repeatExpenses(transactions, now, o) {
+  const opt = Object.assign({ n: 3, days: 60, skip: [] }, o), today = startOfDay(now), by = new Map();
+  for (const t of transactions) {
+    const d = parseDate(t.fm.date), name = String(t.fm.description || '').trim();
+    if (t.fm.type !== 'Expense' || !name || !d || txnDerived(t).fix !== FIX.OK) continue;
+    const ago = dayDiff(today, d); if (ago < 0 || ago > opt.days || opt.skip.some((s) => s && name.toLowerCase().startsWith(s))) continue;
+    const key = [name.toLowerCase(), t.fm.category[0], t.fm.account[0]].join('|'), g = by.get(key) || { count: 0, last: null };
+    g.count++; const at = ymd(d); if (!g.last || at >= g.last) { g.last = at; g.description = name; g.amount = num(t.fm.amount); g.category = t.fm.category[0]; g.account = t.fm.account[0]; g.path = t.path; }
+    by.set(key, g);
+  }
+  return [...by.values()].filter((g) => g.count >= 2).sort((a, b) => b.count - a.count || (a.last < b.last ? 1 : a.last > b.last ? -1 : a.description.localeCompare(b.description))).slice(0, opt.n);
+}
+
+// =====================================================================
+// SETTINGS NOTE
+// The settings every device must share live in one readable note in the vault.
+// noteFromSettings writes it, settingsFromNote reads it back strictly: anything
+// unclear is reported as a problem and nothing is guessed.
+// =====================================================================
+const NOTE_VERSION = 1;
+const WEEKDAYS = ['Sunday', 'Monday'];
+const PRESET_KEYS = ['gpa4', 'gwa', 'percentage', 'qpi', 'custom'];
+const TERM_KEYS = ['semesters', 'trimesters', 'quarters', 'custom'];
+const realNum = (v) => v !== null && v !== undefined && String(v).trim() !== '' && typeof v !== 'boolean' && isFinite(Number(v));
+const listOf = (v) => (Array.isArray(v) ? v : isBlank(v) ? [] : [v]).map((x) => String(x).trim()).filter(Boolean);
+
+// The part of the settings that decides grades, in a fixed order, and a short check value for it.
+// The plugin stamps the check when it saves; a note edited by hand no longer matches, so the change is confirmed first.
+function gradingKey(s) {
+  const g = s.grading;
+  return JSON.stringify([s.gradingPreset, g.kind, g.averageName || '', g.higherIsBetter !== false, Number.isInteger(g.decimals) ? g.decimals : 2,
+    g.kind === 'percentage' ? [] : (g.scale || []).filter((r) => r.label).map((r) => [r.label, Number(r.points) || 0, realNum(r.min) ? Number(r.min) : null]),
+    g.dropped || [], (g.honors || []).filter((h) => h && h.name).map((h) => [String(h.name), realNum(h.threshold) ? Number(h.threshold) : null]),
+    g.kind === 'percentage' && realNum(g.passMark) ? Number(g.passMark) : null]);
+}
+function gradingCheck(s) {
+  let h = 5381; const t = gradingKey(s);
+  for (let i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0;
+  return 'v1-' + h.toString(36);
+}
+function noteFromSettings(s) {
+  const g = s.grading, pct = g.kind === 'percentage';
+  const out = {
+    tracker_settings: NOTE_VERSION, school: s.schoolName || null,
+    grading_system: s.gradingPreset, grading_kind: g.kind, average_name: g.averageName || 'Average',
+    higher_is_better: g.higherIsBetter !== false, decimals: Number.isInteger(g.decimals) ? g.decimals : 2,
+  };
+  if (pct) out.pass_mark = realNum(g.passMark) ? Number(g.passMark) : null;
+  else out.grade_scale = (g.scale || []).filter((r) => r.label).map((r) => `${r.label} = ${Number(r.points) || 0}${realNum(r.min) ? `, from ${Number(r.min)}` : ''}`);
+  out.withdrawal_grades = (g.dropped || []).slice();
+  out.honors = (g.honors || []).filter((h) => h && h.name).map((h) => (realNum(h.threshold) ? `${h.name} = ${Number(h.threshold)}` : String(h.name)));
+  Object.assign(out, {
+    term_structure: s.termPreset, terms: s.termPeriods.slice(), term_name: s.termName, year_spans_two: s.yearSpans !== false,
+    currency: s.currency || null, region: s.locale || null, week_starts_on: WEEKDAYS[s.weekStart] || WEEKDAYS[0], pasted_dates: s.datePaste === 'DMY' ? 'DMY' : 'MDY',
+    submission_types: s.submissionTypes.slice(), grading_check: gradingCheck(s),
+  });
+  return out;
+}
+// Returns { settings, problems, checked }. With any problem, settings is null: the caller keeps what it had.
+function settingsFromNote(fm) {
+  const bad = [], no = (t) => { bad.push(t); };
+  if (!fm || typeof fm !== 'object' || Array.isArray(fm)) return { settings: null, problems: ['The settings at the top of the note are missing or cannot be read.'], checked: false };
+  if (!realNum(fm.tracker_settings)) no('"tracker_settings" is missing.');
+  else if (Number(fm.tracker_settings) > NOTE_VERSION) return { settings: null, problems: ['This note was saved by a newer version of Student Tracker. Update the plugin on this device.'], checked: false, newer: true };
+  if (!PRESET_KEYS.includes(fm.grading_system)) no('"grading_system" should be one of: ' + PRESET_KEYS.join(', ') + '.');
+  if (!['letter', 'percentage'].includes(fm.grading_kind)) no('"grading_kind" should be letter or percentage.');
+  const bool = (k) => { if (typeof fm[k] !== 'boolean') no(`"${k}" should be true or false.`); return fm[k]; };
+  const oneOf = (k, list) => { if (!list.includes(fm[k])) no(`"${k}" should be one of: ${list.join(', ')}.`); return fm[k]; };
+  const higher = bool('higher_is_better'), spans = bool('year_spans_two');
+  const dec = fm.decimals; if (!realNum(dec) || !Number.isInteger(Number(dec)) || dec < 0 || dec > 3) no('"decimals" should be 0, 1, 2 or 3.');
+  const g = { kind: fm.grading_kind, averageName: String(fm.average_name || 'Average'), higherIsBetter: higher, decimals: Number(dec), scale: [], dropped: listOf(fm.withdrawal_grades), honors: [], passMark: null };
+  g.name = (GRADING_PRESETS[fm.grading_system] || { name: 'Custom' }).name;
+  if (fm.grading_kind === 'percentage') { if (!isBlank(fm.pass_mark)) { if (realNum(fm.pass_mark)) g.passMark = Number(fm.pass_mark); else no('"pass_mark" should be a number or blank.'); } }
+  else {
+    for (const line of listOf(fm.grade_scale)) {
+      const m = /^(.+?)\s*=\s*(-?\d+(?:\.\d+)?)(?:\s*,\s*from\s+(-?\d+(?:\.\d+)?)\s*%?)?$/.exec(line);
+      if (!m) { no(`Grade scale line "${line}" should look like "A = 4" or "A = 4, from 93".`); continue; }
+      if (g.scale.some((r) => r.label.toUpperCase() === m[1].toUpperCase())) no(`Grade "${m[1]}" is listed twice.`);
+      const r = { label: m[1], points: Number(m[2]) }; if (m[3] !== undefined) r.min = Number(m[3]);
+      g.scale.push(r);
+    }
+    if (g.scale.length < 2) no('"grade_scale" needs at least two grades.');
+  }
+  for (const line of listOf(fm.honors)) {
+    const m = /^(.+?)\s*=\s*(-?\d+(?:\.\d+)?)$/.exec(line);
+    if (m) g.honors.push({ name: m[1], threshold: Number(m[2]) }); else if (!line.includes('=')) g.honors.push({ name: line, threshold: null }); else no(`Honors line "${line}" should look like "Dean's list = 3.5".`);
+  }
+  const terms = listOf(fm.terms); if (!terms.length) no('"terms" needs at least one period.');
+  const cur = isBlank(fm.currency) ? '' : String(fm.currency).trim().toUpperCase(); if (cur && !/^[A-Z]{3}$/.test(cur)) no('"currency" should be a three-letter code such as PHP, or blank.');
+  const region = isBlank(fm.region) ? '' : String(fm.region).trim();
+  if (region) { try { new Intl.NumberFormat(region); } catch (e) { no('"region" should look like en-PH or en-US, or be blank.'); } }
+  const settings = {
+    schoolName: isBlank(fm.school) ? '' : String(fm.school), gradingPreset: fm.grading_system, grading: g,
+    termPreset: oneOf('term_structure', TERM_KEYS), termPeriods: terms, termName: isBlank(fm.term_name) ? '{period} {year}' : String(fm.term_name), yearSpans: spans,
+    currency: cur, locale: region, weekStart: Math.max(0, WEEKDAYS.indexOf(oneOf('week_starts_on', WEEKDAYS))), datePaste: oneOf('pasted_dates', ['MDY', 'DMY']), submissionTypes: listOf(fm.submission_types),
+  };
+  if (bad.length) return { settings: null, problems: bad, checked: false };
+  return { settings, problems: [], checked: fm.grading_check === gradingCheck(settings) };
+}
+// Do these settings agree with the grades already stored in the vault? Counts what agrees and what does not,
+// so settings from the wrong school are caught before they can change or blank a stored grade.
+// `edited` lists courses whose own cutoffs were just changed in their form, where losing a grade is expected.
+function gradesFit(R, grading, edited) {
+  let agree = 0; const clash = [];
+  for (const c of R.courses) {
+    const f = c.fm, name = f.course_code || c.path;
+    const label = isBlank(f.final_grade) ? '' : String(f.final_grade), gp = f.grade_points;
+    if (label && realNum(gp)) { const v = gradeValue(label, grading); if (v.counts && Math.abs(v.points - Number(gp)) < 0.005) agree++; else { clash.push(name); continue; } }
+    if (!isBlank(f.calc_grade)) {
+      // A stored grade that these settings could no longer give means their minimums are missing
+      const gone = grading.kind !== 'percentage' && realNum(f.live_pct) && !(edited && edited.has(c.path)) && gradeFor(Number(f.live_pct) * 100, f, grading) === '';
+      const ok = gone ? false : grading.kind === 'percentage' ? realNum(f.live_pct) && Math.abs(Number(f.calc_grade) - Number(f.live_pct) * 100) < 0.011 : gradeValue(f.calc_grade, grading).counts;
+      if (ok) agree++; else clash.push(name);
+    }
+  }
+  return { agree, clash };
+}
+// Sync tools leave copies such as "Lunch (Conflicted copy MacBook 202612231030).md". Counting one would double its amount.
+const isConflictCopy = (path) => /\([^(]*conflicted copy\b.*\)(?: \d+)?\.[a-z0-9]+$/i.test(String(path)) || /\.sync-conflict-\d{8}-\d{6}/.test(String(path));
+
 const HQCore = {
+  DAY_NAMES, clockText, formatMeeting, parseMeetings, classesOn, nextClass, absenceInfo, ALLOWANCE_EVERY, dailyMoney, missedDue, lastLogged, repeatExpenses,
+  isScored, NOTE_VERSION, noteFromSettings, settingsFromNote, gradingKey, gradingCheck, gradesFit, isConflictCopy,
   computeAll, defaultConfig, GRADING_PRESETS, parseCutoffs, formatCutoffs, cutoffsFor, gradeFor, gradeValue, hasCutoffs, isFailing, honorsFor,
   parseDate, ymd, ym, daysBetween, dayDiff, addMonths, monthsBetween, nextDue, txnDerived, plainMoney,
   BUDGET, GOAL, BILL, FIX, VOLATILE,
@@ -497,7 +749,7 @@ return module.exports; })();
  * settings, formatting and first-run setup live in settings.js.
  */
 'use strict';
-const { Plugin, Modal, Menu, Notice, Setting, MarkdownRenderChild, MarkdownView, TFile, normalizePath, debounce, setIcon } = require('obsidian');
+const { Plugin, Modal, Menu, Notice, Setting, MarkdownRenderChild, MarkdownView, TFile, normalizePath, debounce, setIcon, parseYaml } = require('obsidian');
 
 const DB = {
   tasks: 'Academics/Data/Tasks', courses: 'Academics/Data/Courses', components: 'Academics/Data/Grade Components',
@@ -505,6 +757,13 @@ const DB = {
   categories: 'Finance/Data/Categories', goals: 'Finance/Data/Savings Goals', bills: 'Finance/Data/Bills',
 };
 const DASHBOARD = 'Finance/Data/Dashboard.md';
+// A note counts as a record only if it has at least one of these properties
+const RECORD_KEYS = {
+  tasks: ['title', 'course', 'component', 'raw_score', 'total_score', 'done'], courses: ['course_code', 'course_title', 'units', 'term'],
+  components: ['component', 'weight', 'course'], terms: ['term', 'period', 'start', 'end', 'status'], transactions: ['type', 'amount', 'category', 'account'],
+  accounts: ['account', 'kind', 'starting_balance'], categories: ['category', 'kind', 'monthly_limit'], goals: ['goal', 'target', 'deadline'],
+  bills: ['bill', 'amount', 'frequency', 'first_due'],
+};
 const RELATIONS = {
   tasks: ['course', 'component'], courses: ['term'], components: ['course'],
   transactions: ['category', 'account', 'to_account', 'savings_goal'], bills: ['pay_from', 'budget_category'],
@@ -521,13 +780,17 @@ const fileSafe = (s) => s.replace(/[\\/]/g, '-').replace(/[:*?"<>|#^[\]]/g, '').
 
 module.exports = class StudentTrackerPlugin extends Plugin {
   async onload() {
+    store.vault = this.app.appId || this.app.vault.getName();
     this.result = null;
     this.views = new Set();
     this.writing = false;
     this.lastDay = todayStr();
     this.queue = debounce(() => this.recompute(), 600, true);
-    this.hqData = normalizeSettings(await this.loadData());
+    this.savedRaw = await this.loadData();
+    this.hqData = normalizeSettings(this.savedRaw);
     CFG = this.hqData;
+    this.share = { state: 'starting', problems: [], pending: null, text: null };
+    this.conflicts = [];
     this.MenuClass = Menu; // for the test scripts, which check menu contents without showing them
     await whatIfInit(this);
 
@@ -540,20 +803,24 @@ module.exports = class StudentTrackerPlugin extends Plugin {
     });
 
     this.addCommand({ id: 'add-transaction', name: 'Add transaction', callback: () => new TransactionModal(this).open() });
-    this.addCommand({ id: 'add-task', name: 'Add academic task', callback: () => new TaskModal(this).open() });
+    this.addCommand({ id: 'add-task', name: 'Add task', callback: () => new TaskModal(this).open() });
     this.addCommand({ id: 'recompute', name: 'Recalculate all formulas now', callback: async () => { await this.recompute(); new Notice('Recalculated'); } });
     this.addCommand({ id: 'open-home', name: 'Open Home', callback: () => this.open('Home.md') });
-    this.addCommand({ id: 'open-academics', name: 'Open Academics', callback: () => this.open('Academics/Academics.md') });
-    this.addCommand({ id: 'open-finance', name: 'Open Finance Overview', callback: () => this.open('Finance/Finance Overview.md') });
+    this.addCommand({ id: 'create-pages', name: 'Create missing tracker pages', callback: () => offerPages(this, true) });
+    this.addCommand({ id: 'open-calendar', name: 'Open Calendar', callback: () => this.open('Academics/Calendar.md') });
+    this.addCommand({ id: 'open-finance', name: 'Open Money', callback: () => this.open('Finance/Finance Overview.md') });
+    this.addRibbonIcon('graduation-cap', 'Open Student Tracker', () => this.open('Home.md'));
     this.addRibbonIcon('wallet', 'Add transaction', () => new TransactionModal(this).open());
-    this.addRibbonIcon('graduation-cap', 'Add academic task', () => new TaskModal(this).open());
     registerManage(this);
     registerSettings(this);
 
     // Hub pages (cssclasses: hq-page) open in Reading view so they behave like app screens.
-    const toReading = (file) => {
+    const toReading = (file, tries = 0) => {
       if (!file || file.extension !== 'md') return;
-      const fm = (this.app.metadataCache.getFileCache(file) || {}).frontmatter || {};
+      const known = this.app.metadataCache.getFileCache(file);
+      // A page made a moment ago is not read in yet: look again shortly
+      if (!known && tries < 20) { window.setTimeout(() => { if (this.app.workspace.getActiveFile() === file) toReading(file, tries + 1); }, 150); return; }
+      const fm = (known || {}).frontmatter || {};
       const cls = [].concat(fm.cssclasses || fm.cssclass || []);
       if (!cls.includes('hq-page') || cls.includes('hq-editable')) return;
       const view = this.app.workspace.getActiveViewOfType(MarkdownView);
@@ -565,33 +832,37 @@ module.exports = class StudentTrackerPlugin extends Plugin {
 
     this.app.workspace.onLayoutReady(async () => {
       // Display-only polish for Bases tables and Full Calendar events (reads the DOM and records, never writes)
-      let timer = 0;
-      const tick = () => { timer = 0; try { polishBases(document.body); markCalendarDone(this, document.body);  } catch (e) { console.warn('Student Tracker: display polish', e); } };
-      this.tickDecor = () => { if (!timer) timer = window.setTimeout(tick, 120); };
-      const obs = new MutationObserver(() => this.tickDecor());
-      obs.observe(document.body, { childList: true, subtree: true, characterData: true });
-      this.registerDomEvent(document, 'scroll', () => this.tickDecor(), { capture: true, passive: true });
-      this.registerDomEvent(document, 'change', () => this.tickDecor(), { capture: true });
-      this.register(() => { obs.disconnect(); if (timer) window.clearTimeout(timer); });
-      this.addCommand({ id: 'calendar-done-check', name: 'Check calendar completion marks', callback: () => { const r = markCalendarDone(this, document.body); new Notice(`Calendar: ${r.events} events on screen, ${r.mapped} linked to notes`); } });
+      watchTables(this);
+      const fab = () => syncAddButton(this);
+      this.registerEvent(this.app.workspace.on('layout-change', fab));
+      this.registerEvent(this.app.workspace.on('file-open', () => window.setTimeout(fab, 0)));
+      this.register(() => { for (const b of activeDocument.querySelectorAll('.hq-fab')) b.remove(); });
+      fab();
       toReading(this.app.workspace.getActiveFile());
       calendarMenus(this);
-      await this.recompute();
-      // First run in an empty vault: offer setup once
-      if (!CFG.onboarded && !this.records.terms.length && !this.records.courses.length && !this.records.accounts.length) new SetupModal(this).open();
-      const relevant = (f) => f && f.path && (Object.values(DB).some((d) => f.path.startsWith(d + '/')) || f.path === DASHBOARD || f.path === 'Inbox.md');
-      this.registerEvent(this.app.metadataCache.on('changed', (f) => { if (!this.writing && relevant(f)) this.queue(); }));
+      this.records = this.collect();
+      const relevant = (f) => f && f.path && (Object.values(DB).some((d) => f.path.startsWith(d + '/')) || f.path === DASHBOARD || f.path === pagePath(this, 'Inbox.md'));
+      const shared = (f) => { if (f && f.path === SHARED_PATH) shareChanged(this); };
+      for (const ev of ['create', 'modify', 'delete']) this.registerEvent(this.app.vault.on(ev, shared));
+      this.registerEvent(this.app.vault.on('rename', (f, old) => { if (old === SHARED_PATH || (f && f.path === SHARED_PATH)) shareChanged(this); }));
+      this.registerEvent(this.app.metadataCache.on('changed', (f) => { if (!relevant(f)) return; if (this.writing) this.missed = true; else this.queue(); }));
       this.registerEvent(this.app.vault.on('delete', (f) => { if (relevant(f)) this.queue(); }));
       this.registerEvent(this.app.vault.on('rename', (f, old) => { if (relevant(f) || Object.values(DB).some((d) => old.startsWith(d + '/'))) this.queue(); }));
       // Date-dependent values (Days Left, Next Due, This Month...) roll over at midnight.
-      this.registerInterval(window.setInterval(() => { if (todayStr() !== this.lastDay) { this.lastDay = todayStr(); this.recompute(); } }, 60 * 1000));
+      this.registerInterval(window.setInterval(() => { if (todayStr() !== this.lastDay) { this.lastDay = todayStr(); this.recompute(); } else if (this.onMinute) this.onMinute(); }, 60 * 1000));
+      // Listen first, then read: a note that syncs in while this starts is not missed
+      this.shareQ = shareStart(this);
+      await this.shareQ;
+      await this.recompute();
+      // First run with no records: offer setup once. "Later" is remembered; Home still offers it.
+      if (this.share.state === 'new' && !CFG.setupLater) new SetupModal(this).open();
     });
   }
 
   // Personal to-dos (Tasks-plugin lines in Inbox.md), read only, for the calendar and agenda
   async readInbox() {
     try {
-      const f = this.app.vault.getAbstractFileByPath('Inbox.md'); if (!(f instanceof TFile)) return [];
+      const f = this.app.vault.getAbstractFileByPath(pagePath(this, 'Inbox.md')); if (!(f instanceof TFile)) return [];
       const out = [];
       for (const line of (await this.app.vault.cachedRead(f)).split('\n')) {
         const m = /^\s*[-*] \[(.)\] (.*)$/.exec(line); if (!m) continue;
@@ -604,18 +875,26 @@ module.exports = class StudentTrackerPlugin extends Plugin {
     } catch (e) { return []; }
   }
 
-  open(path) { const f = this.app.vault.getAbstractFileByPath(path); if (f instanceof TFile) this.app.workspace.getLeaf(false).openFile(f); }
+  open(path) {
+    if (path in PAGES) return openPath(this, path);
+    const f = this.app.vault.getAbstractFileByPath(path);
+    if (f instanceof TFile) this.app.workspace.getLeaf(false).openFile(f);
+  }
 
   // ---------- read the vault into the core's input format ----------
   collect() {
     const R = { tasks: [], courses: [], components: [], terms: [], transactions: [], accounts: [], categories: [], goals: [], bills: [], dashboard: [] };
     const mc = this.app.metadataCache;
+    this.conflicts = [];
     for (const f of this.app.vault.getMarkdownFiles()) {
       let key = null;
       for (const [k, dir] of Object.entries(DB)) if (f.path.startsWith(dir + '/')) key = k;
       if (f.path === DASHBOARD) key = 'dashboard';
       if (!key) continue;
+      if (HQCore.isConflictCopy(f.path)) { this.conflicts.push(f.path); continue; }
       const fm = Object.assign({}, (mc.getFileCache(f) || {}).frontmatter || {});
+      // A note of the user's own that happens to sit in this folder is left alone
+      if (key !== 'dashboard' && !RECORD_KEYS[key].some((k) => k in fm)) continue;
       for (const rel of RELATIONS[key] || []) {
         const vals = Array.isArray(fm[rel]) ? fm[rel] : fm[rel] ? [fm[rel]] : [];
         fm[rel] = vals.map((v) => { const t = linkTarget(v); const dest = t && mc.getFirstLinkpathDest(t, f.path); return dest ? dest.path : null; }).filter(Boolean);
@@ -629,14 +908,21 @@ module.exports = class StudentTrackerPlugin extends Plugin {
     if (this.running) { this.again = true; return; }
     this.running = true;
     try {
+      await whenIndexed(this);
       const R = this.collect();
       this.records = R;
+      // Records arrived (typed or synced) before any settings did: work out where this device stands first
+      if (this.share.state === 'new' && hasRecords(R)) await shareStart(this);
       this.personal = await this.readInbox();
-      const res = HQCore.computeAll(R, new Date(), { grading: CFG.grading, fmtMoney });
+      // Settle a clash first, so the figures below are worked out with the settings that won
+      if (this.share.state === 'clash') await shareRecheck(this);
+      const scale = CFG.grading, res = HQCore.computeAll(R, new Date(), { grading: scale, fmtMoney });
       this.result = res;
+      if (shareReady(this)) shareGuard(this);
+      // Until the shared settings are certain, figures are only shown: nothing is written into notes
+      if (!shareReady(this)) return;
       const files = new Map(Object.entries(R).flatMap(([db, list]) => list.map((r) => [r.path, { rec: r, db }])));
-      this.writing = true;
-      let n = 0;
+      this.writing = true; let wrote = 0;
       for (const [p, vals] of res.fields) {
         const hit = files.get(p); if (!hit) continue;
         const { rec } = hit;
@@ -647,15 +933,18 @@ module.exports = class StudentTrackerPlugin extends Plugin {
         const changed = Object.entries(vals).filter(([k, v]) => !volatile.includes(k) && JSON.stringify(normal(cur[k])) !== JSON.stringify(normal(v)));
         const stale = volatile.filter((k) => k in cur); // left over from older versions: removed once
         if (!changed.length && !stale.length) continue;
-        n++;
+        // Another device's settings can arrive while this is still saving: stop, and work it out again
+        if (!shareReady(this) || CFG.grading !== scale) { this.again = true; break; }
+        wrote++;
         await this.app.fileManager.processFrontMatter(rec.file, (fm) => { for (const [k, v] of changed) fm[k] = v; for (const k of stale) delete fm[k]; });
       }
-      if (n) console.log(`Student Tracker: updated ${n} notes`);
+      // Every grade is on the chosen scale now, so the guard is back on
+      if (CFG.rescale && !wrote && !this.again && !HQCore.gradesFit(R, CFG.grading).clash.length) { CFG.rescale = null; await this.saveData(this.hqData); }
     } catch (e) {
       console.error('Student Tracker: calculation error', e);
       new Notice('Student Tracker: calculation error, see the developer console');
     } finally {
-      window.setTimeout(() => { this.writing = false; }, 400);
+      window.setTimeout(() => { this.writing = false; if (this.missed) { this.missed = false; this.queue(); } }, 400);
       this.running = false;
       for (const v of this.views) v.render();
       if (this.tickDecor) this.tickDecor();
@@ -664,7 +953,8 @@ module.exports = class StudentTrackerPlugin extends Plugin {
   }
 
   // ---------- record creation ----------
-  async saveSettings() { await this.saveData(this.hqData); FMT_CACHE.clear(); await this.recompute(); }
+  // Saves on this device and in the shared settings note, then recalculates
+  async saveSettings(approved) { FMT_CACHE.clear(); await shareSave(this, approved); await this.recompute(); }
   async createRecord(dir, base, lines) {
     // The folder may not exist yet in a new vault
     let folder = '';
@@ -686,30 +976,39 @@ function yamlValue(v) {
 }
 
 // =====================================================================
-// Dashboard blocks:  ```hq\n<kind>\n```
+// Dashboard blocks:  ```tracker\n<kind>\n```
 // =====================================================================
 class HQBlock extends MarkdownRenderChild {
   constructor(el, plugin, kind, ctx, opts) { super(el); this.plugin = plugin; this.kind = kind; this.ctx = ctx; this.opts = opts || {}; }
-  onload() { this.plugin.views.add(this); this.render(); }
-  onunload() { this.plugin.views.delete(this); }
+  onload() {
+    this.plugin.views.add(this);
+    const el = this.containerEl, note = (e) => { if (e.target.dataset && e.target.dataset.hqKey) { this.typedIn = e.target; this.typedAt = e.key === 'Enter' || e.key === 'Escape' ? 0 : Date.now(); } };
+    for (const ev of ['keydown', 'input']) el.addEventListener(ev, note, { capture: true });
+    this.render();
+  }
+  onunload() { this.plugin.views.delete(this); window.clearTimeout(this.later); }
+  // Someone is typing in a field here. A half-typed date cannot be put back after a redraw, so it is left alone until they move on.
+  typing() {
+    const x = this.typedIn; if (!x || !this.typedAt || (x.ownerDocument || activeDocument).activeElement !== x) return false;
+    return x.type === 'date' || Date.now() - this.typedAt < 1000;
+  }
   render() {
     const el = this.containerEl;
-    // Keep keyboard focus (and any unsaved text) on inline editors across recalculations
-    const ae = document.activeElement; let keep = null;
-    if (ae && el.contains(ae) && ae.dataset && ae.dataset.hqKey) { keep = { key: ae.dataset.hqKey, value: ae.value, dirty: ae.dataset.hqDirty === '1' || (ae.dataset.hqOrig !== undefined && ae.value !== ae.dataset.hqOrig) }; try { keep.s = ae.selectionStart; keep.e = ae.selectionEnd; } catch (e) { /* number inputs */ } }
+    if (this.typing()) { window.clearTimeout(this.later); this.later = window.setTimeout(() => this.render(), 250); return; }
+    const focus = keepFocus(el), folds = keepFolds(el), place = keepPlace(el);
     this.draw(el);
     try { dimZeros(el); } catch (e) { /* display only */ }
-    if (keep) {
-      const n = Array.from(el.querySelectorAll('[data-hq-key]')).find((x) => x.dataset.hqKey === keep.key);
-      if (n) { if (keep.dirty) { n.value = keep.value; n.dataset.hqDirty = '1'; } n.focus(); try { if (keep.s !== null && keep.s !== undefined) n.setSelectionRange(keep.s, keep.e); } catch (e) { /* number inputs */ } }
-    }
+    folds(); focus(); place();
   }
   draw(el) {
     el.empty(); el.addClass('hq-block');
     const res = this.plugin.result;
     if (!res) { el.createDiv({ cls: 'hq-muted', text: 'Working out the figures…' }); return; }
+    refreshTones(this.plugin);
+    // No known grading scale: the header shows the banner, and the other sections show nothing rather than a guess
+    if (this.kind !== 'header' && shareBlind(this.plugin)) return;
     const fn = RENDER[this.kind];
-    if (!fn) { el.createDiv({ cls: 'hq-failed', text: `There is no "${this.kind}" section. Check the name after hq in this code block.` }); return; }
+    if (!fn) { el.createDiv({ cls: 'hq-failed', text: `There is no "${this.kind}" section. Check the name after tracker in this code block.` }); return; }
     try { fn(el, this.plugin, res, this.opts, this.ctx); } catch (e) {
       // A plain sentence and a way out; the technical message stays in the tooltip and the console
       console.error(e); el.empty();
@@ -722,35 +1021,131 @@ class HQBlock extends MarkdownRenderChild {
 }
 
 
+// Redrawing a section replaces its contents. These two put the reader back where they were:
+// keyboard focus on the same control (with any unsaved text), and folds as they had them.
+const FOCUSABLE = 'a[href], button, input, select, textarea, summary, [tabindex]';
+const controlName = (x) => [x.tagName, x.getAttribute('aria-label') || x.textContent || ''].join('|').replace(/Mark (not )?done/, 'Done');
+function keepFocus(el) {
+  const doc = el.ownerDocument || activeDocument, ae = doc.activeElement;
+  // Text typed in other fields of an unfinished row, such as a name while the date is being picked
+  const drafts = Array.from(el.querySelectorAll('input[data-hq-key]')).filter((x) => x !== ae && x.dataset.hqDirty === '1' && x.value !== x.dataset.hqOrig).map((x) => [x.dataset.hqKey, x.value]);
+  const keep = () => { if (!drafts.length) return; const m = new Map(drafts); for (const x of el.querySelectorAll('input[data-hq-key]')) if (m.has(x.dataset.hqKey)) { x.value = m.get(x.dataset.hqKey); x.dataset.hqDirty = '1'; } };
+  if (!ae || !el.contains(ae)) return keep;
+  const all = Array.from(el.querySelectorAll(FOCUSABLE)), at = all.indexOf(ae), name = controlName(ae), key = ae.dataset.hqKey, cls = ae.classList[0];
+  const nth = all.filter((x) => controlName(x) === name).indexOf(ae), nthCls = all.filter((x) => x.classList[0] === cls).indexOf(ae);
+  const typed = 'value' in ae && ae.tagName !== 'BUTTON' ? { value: ae.value, dirty: ae.dataset.hqDirty === '1' || (ae.dataset.hqOrig !== undefined && ae.value !== ae.dataset.hqOrig) } : null;
+  if (typed) try { typed.s = ae.selectionStart; typed.e = ae.selectionEnd; } catch (e) { /* number inputs */ }
+  return () => {
+    keep();
+    if (at < 0 || el.contains(doc.activeElement)) return;
+    const now = Array.from(el.querySelectorAll(FOCUSABLE)), peers = now.filter((x) => x.classList[0] === cls);
+    const n = (key ? now.find((x) => x.dataset.hqKey === key) : now.filter((x) => controlName(x) === name)[nth]) || peers[Math.min(nthCls, peers.length - 1)];
+    if (!n) return;
+    if (typed && key && typed.dirty) { n.value = typed.value; n.dataset.hqDirty = '1'; }
+    n.focus({ preventScroll: true });
+    if (typed && key) try { if (typed.s !== null && typed.s !== undefined) n.setSelectionRange(typed.s, typed.e); } catch (e) { /* number inputs */ }
+  };
+}
+// The field being used stays at the same height on screen when rows are added above it
+function keepPlace(el) {
+  const doc = el.ownerDocument || activeDocument, ae = doc.activeElement;
+  if (!ae || !ae.dataset || !ae.dataset.hqKey || !el.contains(ae)) return () => {};
+  const was = ae.getBoundingClientRect().top, sc = el.closest('.markdown-preview-view, .markdown-source-view .cm-scroller');
+  return () => { const x = doc.activeElement; if (sc && x && x.dataset && x.dataset.hqKey === ae.dataset.hqKey && el.contains(x)) sc.scrollTop += x.getBoundingClientRect().top - was; };
+}
+function keepFolds(el) {
+  const name = (d) => ((d.querySelector('summary') || {}).textContent || '').replace(/[\d.,]+/g, '#');
+  const open = new Set(Array.from(el.querySelectorAll('details[open]')).map(name));
+  return () => { if (open.size) for (const d of el.querySelectorAll('details')) if (open.has(name(d))) d.open = true; };
+}
+
+// Watch for Obsidian tables and Full Calendar, in every window. Anything else that changes is ignored,
+// so typing in a note costs one cheap check.
+const TABLES = '.bases-view, .fc';
+function watchTables(plugin) {
+  const docs = new Map(); let timer = 0;
+  const tick = () => { timer = 0; for (const d of docs.keys()) if (d.querySelector(TABLES)) try { polishBases(d.body); markCalendarDone(plugin, d.body); } catch (e) { console.warn('Student Tracker: display polish', e); } };
+  plugin.tickDecor = () => { if (!timer) timer = window.setTimeout(tick, 120); };
+  const touches = (n) => n.nodeType === 1 && (n.closest(TABLES) || n.querySelector(TABLES));
+  const add = (d) => {
+    if (docs.has(d)) return;
+    const obs = new MutationObserver((list) => { if (list.some((m) => touches(m.target) && (m.target.closest(TABLES) || Array.from(m.addedNodes).some(touches)))) plugin.tickDecor(); });
+    obs.observe(d.body, { childList: true, subtree: true }); docs.set(d, obs);
+    const inside = (e) => { if (e.target.closest && e.target.closest(TABLES)) plugin.tickDecor(); };
+    plugin.registerDomEvent(d, 'scroll', inside, { capture: true, passive: true });
+    if (plugin.app.isMobile) plugin.registerDomEvent(d, 'scroll', tuckAdd, { capture: true, passive: true });
+    plugin.registerDomEvent(d, 'change', inside, { capture: true });
+  };
+  add(document);
+  plugin.registerEvent(plugin.app.workspace.on('window-open', (w) => add(w.doc)));
+  plugin.registerEvent(plugin.app.workspace.on('window-close', (w) => { const o = docs.get(w.doc); if (o) o.disconnect(); docs.delete(w.doc); }));
+  plugin.register(() => { for (const o of docs.values()) o.disconnect(); if (timer) window.clearTimeout(timer); });
+  plugin.tickDecor();
+}
+
 // ---------- application shell ----------
 const NAV = [
-  ['Home', 'home', 'Home.md'],
-  ['Academics', 'graduation-cap', 'Academics/Academics.md'],
-  ['Finance', 'wallet', 'Finance/Finance Overview.md'],
-  ['Calendar', 'calendar-days', 'Academics/Calendar.md'],
-  ['Tasks', 'list-checks', 'Academics/Tasks.md'],
-  ['Reports', 'bar-chart-3', 'Finance/Reports.md'],
+  ['Home', 'Home.md'], ['Courses', 'Academics/Courses.md'], ['Calendar', 'Academics/Calendar.md'],
+  ['Tasks', 'Academics/Tasks.md'], ['Money', 'Finance/Finance Overview.md'],
 ];
-const NAV_AUX = [['Review', 'clipboard-list', 'Review.md'], ['Inbox', 'inbox', 'Inbox.md'], ['Guide', 'book-open', 'Guide.md']];
-const SUBNAV = {
-  Academics: [['Overview', 'Academics/Academics.md'], ['Courses', 'Academics/Courses.md']],
-  Finance: [['Overview', 'Finance/Finance Overview.md'], ['Transactions', 'Finance/Transactions.md'], ['Accounts', 'Finance/Accounts.md'], ['Budget', 'Finance/Budget.md'], ['Goals', 'Finance/Savings Goals.md'], ['Bills', 'Finance/Bills & Recurring.md']],
-};
+// The sections of Money. The other tabs have one page each.
+const MONEY_TABS = [
+  ['Overview', 'Finance/Finance Overview.md'], ['Transactions', 'Finance/Transactions.md'], ['Budget', 'Finance/Budget.md'], ['Bills', 'Finance/Bills & Recurring.md'],
+  ['Goals', 'Finance/Savings Goals.md'], ['Accounts', 'Finance/Accounts.md'], ['Reports', 'Finance/Reports.md'],
+];
 function sectionOf(path) {
-  if (path === 'Home.md') return 'Home';
+  if (path === 'Home.md' || path === 'Review.md') return 'Home';
   if (path === 'Academics/Calendar.md') return 'Calendar';
-  if (path === 'Academics/Tasks.md') return 'Tasks';
-  if (path === 'Finance/Reports.md') return 'Reports';
-  if (path.startsWith('Academics/')) return 'Academics';
-  if (path.startsWith('Finance/')) return 'Finance';
+  if (path === 'Academics/Tasks.md' || path === 'Inbox.md') return 'Tasks';
+  if (path.startsWith('Academics/')) return 'Courses';
+  if (path.startsWith('Finance/')) return 'Money';
   return null;
 }
-function navItem(plugin, parent, label, icon, path, active) {
-  const a = parent.createEl('a', { cls: 'hq-nav-item' + (active ? ' is-active' : ''), href: '#', attr: { 'aria-current': active ? 'page' : null, title: label, 'aria-label': label, 'data-nav': label.toLowerCase() } });
-  const i = a.createSpan({ cls: 'hq-nav-icon' }); setIcon(i, icon);
-  a.createSpan({ cls: 'hq-nav-label', text: label });
+// Older page notes carry subtitles that only say the title again. They are not drawn.
+const OLD_SUBTITLES = new Set(['Things that need a decision', 'Class work, exams, bills and to-dos', 'Terms, courses, grading and assessments', 'Graded work and personal to-dos',
+  'Balances worked out from your transactions', 'Recurring bills and subscriptions', 'Monthly limits per category', 'What you can spend, and where it went', 'Month by month: what came in, what went out, and where it went',
+  'Money set aside stays in its account but is not free to spend', 'Search, filter, or click one to edit']);
+function navItem(plugin, parent, label, path, active, cls) {
+  const a = parent.createEl('a', { cls: 'hq-nav-item' + (active ? ' is-active' : '') + (cls ? ' ' + cls : ''), text: label, href: '#', attr: { 'aria-current': active ? 'page' : null } });
   openLink(plugin, a, path);
   return a;
+}
+// What the Add button offers, most likely first
+function addChoices(section) {
+  const more = { Courses: ['assessment', 'course'], Money: ['income', 'transfer', 'bill', 'goal', 'account', 'category'] }[section] || [];
+  return section === 'Money' ? ['expense', ...more, 'task'] : section === 'Courses' ? [...more, 'task', 'expense'] : section === 'Home' ? ['task', 'expense', 'assessment', 'income'] : ['task', 'expense', ...more];
+}
+// Phone: one Add button above Obsidian's toolbar. It belongs to the pane, not to a section,
+// because Obsidian takes sections off the page while they are scrolled out of view.
+function syncAddButton(plugin) {
+  const ws = plugin.app.workspace; if (!ws.getLeavesOfType) return;
+  for (const leaf of ws.getLeavesOfType('markdown')) {
+    const v = leaf.view, host = v && v.containerEl; if (!host) continue;
+    const path = v.file ? pageOf(v.file.path) : '', want = !!plugin.app.isMobile && path in PAGES && path !== 'Guide.md' && !!sectionOf(path);
+    const old = host.querySelector(':scope > .hq-fab');
+    if (old && (!want || old.dataset.hqPage !== path)) old.remove();
+    if (old && old.hasClass('is-away')) { // switching to a short view sends no scroll event
+      const s = Array.from(host.querySelectorAll('.markdown-preview-view, .cm-scroller')).find((x) => x.offsetHeight);
+      if (!s || s.scrollTop < 24 || s.scrollHeight - s.clientHeight - s.scrollTop < 24) old.removeClass('is-away');
+    }
+    if (!want || (old && old.isConnected)) continue;
+    const f = host.createDiv({ cls: 'hq-fab', attr: { 'data-hq-page': path } });
+    const b = f.createEl('button', { text: 'Add', attr: { 'aria-haspopup': 'menu' } });
+    b.addEventListener('click', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      const m = new Menu();
+      for (const A of addChoices(sectionOf(path)).map((k) => ACTIONS[k]).filter(Boolean)) menuItem(m, A[0], A[1], () => A[2](plugin));
+      const r = b.getBoundingClientRect(); m.showAtPosition({ x: r.left, y: r.top });
+    });
+  }
+}
+// Scrolling down tucks the Add button away so it covers nothing. Scrolling up, or reaching either end, brings it back.
+function tuckAdd(e) {
+  const s = e.target; if (!s || !s.closest || !s.matches('.markdown-preview-view, .cm-scroller')) return;
+  const host = s.closest('.workspace-leaf-content'), f = host && host.querySelector('.hq-fab'); if (!f) return;
+  const y = s.scrollTop, was = Number(f.dataset.hqY) || 0, end = s.scrollHeight - s.clientHeight - y < 24;
+  if (y < 24 || end) f.removeClass('is-away'); else if (Math.abs(y - was) < 6) return; else f.toggleClass('is-away', y > was);
+  f.dataset.hqY = String(y);
 }
 function openCalendar(plugin) {
   const cmds = Object.values(plugin.app.commands.commands || {});
@@ -764,141 +1159,12 @@ const ACTIONS = {
   goal: ['Add goal', 'plus', (p) => new GoalModal(p).open()],
   calendar: ['Reschedule', 'calendar-days', (p) => openCalendar(p)], // opens Full Calendar, where tasks can be dragged to new dates
   expense: ['Add expense', 'plus', (p) => new PrefilledTxnModal(p, { type: 'Expense', date: todayStr() }, 'Add expense').open()],
+  income: ['Add income', 'plus', (p) => new PrefilledTxnModal(p, { type: 'Income', date: todayStr() }, 'Add income').open()],
+  transfer: ['Move between accounts', 'arrow-right-left', (p) => new PrefilledTxnModal(p, { type: 'Transfer', date: todayStr() }, 'Transfer').open()],
   account: ['Add account', 'plus', (p) => new AccountModal(p).open()],
   category: ['Add category', 'plus', (p) => new CategoryModal(p).open()],
 };
-function panel(parent, title, opt = {}) {
-  const p = parent.createEl('section', { cls: 'hq-panel' + (opt.cls ? ' ' + opt.cls : '') });
-  const h = p.createDiv({ cls: 'hq-panel-head' });
-  if (opt.icon) { const i = h.createSpan({ cls: 'hq-panel-icon' }); setIcon(i, opt.icon); }
-  h.createEl('h3', { cls: 'hq-panel-title', text: title });
-  if (opt.count !== undefined) h.createSpan({ cls: 'hq-count', text: String(opt.count) });
-  if (opt.link) { const a = h.createEl('a', { cls: 'hq-panel-link', text: opt.link[0], href: '#' }); openLink(opt.plugin, a, opt.link[1]); }
-  return p.createDiv({ cls: 'hq-panel-body' });
-}
-function linkLabel(v) {
-  const x = Array.isArray(v) ? v[0] : v; if (typeof x !== 'string') return '';
-  const m = /\|([^\]]+)\]\]/.exec(x); if (m) return m[1];
-  const t = linkTarget(x); return t ? t.split('/').pop().replace(/\.md$/, '') : '';
-}
 
-// ---------- small DOM helpers ----------
-function figures(parent) { return parent.createDiv({ cls: 'hq-figures' }); }
-function fig(grid, label, value, sub, opt = {}) {
-  const t = grid.createDiv({ cls: 'hq-fig' + (opt.domain ? ' ' + opt.domain : '') });
-  t.createDiv({ cls: 'hq-fig-label', text: label });
-  t.createDiv({ cls: 'hq-fig-value' + (opt.tone ? ' hq-' + opt.tone : ''), text: value });
-  if (sub) t.createDiv({ cls: 'hq-fig-sub', text: sub });
-  if (opt.path) openLink(opt.plugin, t, opt.path);
-  return t;
-}
-function openLink(plugin, el, path) {
-  el.addClass('hq-clickable');
-  // Rows and spans that open a note are reachable by Tab and open with Enter, like a link
-  if (!/^(A|BUTTON|INPUT|SELECT|TEXTAREA)$/.test(el.tagName)) {
-    if (!el.hasAttribute('tabindex')) el.setAttr('tabindex', '0');
-    if (!el.hasAttribute('role')) el.setAttr('role', 'link');
-    el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target === el) { e.preventDefault(); plugin.app.workspace.openLinkText(path, '', !!(e.metaKey || e.ctrlKey)); } });
-  }
-  // Cmd/Ctrl-click or middle-click opens a new tab, as everywhere else in Obsidian
-  el.addEventListener('click', (e) => { e.preventDefault(); plugin.app.workspace.openLinkText(path, '', !!(e.metaKey || e.ctrlKey)); });
-  el.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); plugin.app.workspace.openLinkText(path, '', true); } });
-}
-function noteLink(plugin, parent, text, path) {
-  const a = parent.createEl('a', { text, href: '#', cls: 'hq-item-text' });
-  openLink(plugin, a, path);
-  return a;
-}
-function actionButton(parent, label, icon, cb, primary) {
-  const b = parent.createEl('button', { cls: 'hq-action' + (primary ? ' is-primary' : '') });
-  b.createSpan({ text: label });
-  b.addEventListener('click', cb);
-  return b;
-}
-function taskKind(plugin, t) {
-  const comp = (t.fm.component || [])[0];
-  const c = comp && plugin.records.components.find((r) => r.path === comp);
-  const name = (c && c.fm.component) || '';
-  const title = t.fm.title || '';
-  // The title decides first; the component only when the title says nothing.
-  if (/quiz/i.test(title)) return 'quiz';
-  if (/\b(exams?|finals|midterms?|prelims?|long test|LT ?\d+)\b/i.test(title)) return 'exam';
-  if (/\b(exams?|finals|midterms?|long exams?|long tests?)\b/i.test(name) && !/quiz/i.test(name)) return 'exam';
-  if (/quiz/i.test(name)) return 'quiz';
-  return 'task';
-}
-// "CS 101 CS 101 FINALS" -> "CS 101 FINALS"
-function taskLabel(t) {
-  const c = courseCode(t), ti = String(t.fm.title || '').trim();
-  return c && !ti.toUpperCase().startsWith(c.toUpperCase()) ? `${c} ${ti}` : ti || c;
-}
-function courseCode(t) { return t.fm.category || ''; }
-const DAY_MS = 86400000;
-// External calendar events from Full Calendar Remastered's in-memory cache (read-only).
-// Local calendars (tasks, bills) are skipped because the HQ already shows them.
-function externalEvents(plugin, from, to) {
-  try {
-    const fc = plugin.app.plugins.plugins['full-calendar-remastered'];
-    const cache = fc && (fc.cache || (fc.getCache && fc.getCache()));
-    if (!cache || !cache.getAllEvents) return [];
-    const sources = (fc.settings && fc.settings.calendarSources) || [];
-    const out = [];
-    for (const group of cache.getAllEvents()) {
-      const src = sources.find((s) => s.id === group.id);
-      if (!src || src.type === 'local') continue;
-      for (const e of group.events || []) {
-        const ev = e.event || e;
-        if (ev.type && ev.type !== 'single') continue; // recurring series are shown in the calendar view itself
-        const d = ev.date && HQCore.parseDate(ev.date);
-        if (!d || d < from || d > to) continue;
-        out.push({ date: d, title: ev.title || '(untitled)', time: ev.allDay ? '' : (ev.startTime || ''), cal: src.name || src.type });
-      }
-    }
-    return out;
-  } catch (e) { console.warn('Student Tracker: could not read calendar cache', e); return []; }
-}
-
-// ---------- shared page primitives (same language as Home) ----------
-async function setTaskDone(plugin, path, done) {
-  const f = plugin.app.vault.getAbstractFileByPath(path);
-  if (!(f instanceof TFile)) return;
-  await plugin.app.fileManager.processFrontMatter(f, (fm) => { fm.done = done; });
-}
-function componentName(plugin, t) {
-  const comp = (t.fm.component || [])[0];
-  const c = comp && plugin.records.components.find((r) => r.path === comp);
-  return c ? String(c.fm.component || '').replace(/^.*·\s*/, '') : '';
-}
-// A fixed identifier hue per course code, from Obsidian's own palette (status colours are never used)
-const COURSE_TONES = ['var(--color-blue)', 'var(--color-cyan)', 'var(--color-purple)', 'var(--color-green)', 'var(--color-pink)', 'var(--color-orange)', 'var(--color-yellow)'];
-function courseTone(code) {
-  const c = String(code || '').trim().toUpperCase(); if (!c) return null;
-  let h = 0; for (const ch of c) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-  return COURSE_TONES[h % COURSE_TONES.length];
-}
-function taskCourseCode(plugin, path) {
-  const t = plugin.records && plugin.records.tasks.find((x) => x.path === path); if (!t) return null;
-  const c = t.fm.course && t.fm.course[0]; return c ? c.split('/').pop().replace(/\.md$/, '') : null;
-}
-// Zero values (0.00 in any currency, 0%, 0) step back to a dimmer text colour
-const ZERO_RE = /^[+\u2212-]?[^\d]{0,4}?\s*0+(?:[.,]0+)?\s*[^\d]{0,4}$/;
-function dimZeros(root) {
-  for (const n of root.querySelectorAll('.hq-stat-value, .hq-fig-value, .hq-acct-bal, .hq-split-val, .hq-io-val, .hq-act-amt, .hq-row-trail, .hq-meter-val, .hq-bud-left, .hq-ws-fig-v, .hq-ledger-v, .hq-lrow-val, .hq-txn-sum span, .hq-cgrid-cell.num, .hq-arow-pct, .hq-count, .hq-wallet-total, .hq-insp-value.is-num, table.hq-table td.num, table.hq-table td, table.hq-t td.num, .hq-kv-v, .hq-m-val, .hq-lr-amt')) {
-    if (n.children.length) continue;
-    const z = ZERO_RE.test((n.textContent || '').trim());
-    if (n.classList.contains('hq-zero') !== z) n.classList.toggle('hq-zero', z);
-    const words = !/\d/.test(n.textContent || '');   // "Official", "Paused": words, not figures
-    if (n.classList.contains('is-text') !== words) n.classList.toggle('is-text', words);
-  }
-}
-
-function personalItems(plugin) { return (plugin.personal || []).filter((p) => !p.done && p.date); }
-
-function openTxn(plugin, preset) {
-  const m = new TransactionModal(plugin);
-  Object.assign(m.v, preset || {});
-  m.open();
-}
 // ---------- Bases tables: column roles and value tones (display only, never writes) ----------
 const TONE_COLS = /^(type|status|due status|days left|fix needed|goal status|honors|frequency|kind|active)$/i;
 function toneOf(col, v) {
@@ -947,306 +1213,305 @@ function polishBases(root) {
     [...head.querySelectorAll('.bases-td')].forEach((td, i) => { const m = moneyCols.has(i); if (m !== !!td.dataset.hqMoney) { if (m) td.dataset.hqMoney = '1'; else delete td.dataset.hqMoney; } });
   }
 }
-// ---------- Full Calendar: show a task's own `done` on its event (display only) ----------
-function markCalendarDone(plugin, root) {
-  const els = root.querySelectorAll('.fc-event[data-event-id]'); if (!els.length || !plugin.records) return { events: 0, mapped: 0 };
-  // Read-only: each Full Calendar view keeps a FullCalendar instance whose events carry the note path as extendedProps.uid.
-  const calendars = [];
-  plugin.app.workspace.iterateAllLeaves((leaf) => { const c = leaf.view && leaf.view.fullCalendarView; if (c && typeof c.getEventById === 'function') calendars.push(c); });
-  if (!calendars.length) return { events: els.length, mapped: 0 };
-  const pathOf = (id) => { for (const c of calendars) { try { const ev = c.getEventById(id); const uid = ev && ev.extendedProps && ev.extendedProps.uid; if (uid) return String(uid); } catch (e) { /* ignore */ } } return null; };
-  const done = new Set(plugin.records.tasks.filter((t) => t.fm.done === true).map((t) => t.path));
-  let mapped = 0;
-  for (const el of els) {
-    const p = pathOf(el.getAttribute('data-event-id'));
-    if (p) mapped++;
-    const isDone = !!p && done.has(p);
-    if (el.classList.contains('hq-event-done') !== isDone) { el.classList.toggle('hq-event-done', isDone); el.classList.toggle('is-completed', isDone); }
-    const tone = p ? courseTone(taskCourseCode(plugin, p)) : null;
-    if ((el.style.getPropertyValue('--hq-ev') || null) !== tone) { if (tone) el.style.setProperty('--hq-ev', tone); else el.style.removeProperty('--hq-ev'); }
-    const harness = el.closest('.fc-daygrid-event-harness, .fc-timegrid-event-harness, .fc-list-event');
-    if (harness && harness.classList.contains('hq-event-done') !== isDone) { harness.classList.toggle('hq-event-done', isDone); harness.classList.toggle('is-completed', isDone); }
-  }
-  return { events: els.length, mapped };
-}
 
-// Page sections (```hq <kind>```). Only the shell, the calendar and the academic trend live here;
-// every other section is defined in manage.js, refine.js, whatif.js, review.js or actions.js.
+// Page sections (```hq <kind>```). Only the shell lives here;
+// every other section is defined in home.js, courses.js, calendar.js, tasks.js, money.js or review.js.
 const RENDER = {
   // =================================================================
   // Application shell: top navigation + page header (+ section tabs)
   // =================================================================
   header(el, plugin, res, opts, ctx) {
-    const path = (ctx && ctx.sourcePath) || '';
+    const path = pageOf((ctx && ctx.sourcePath) || '');
     const section = sectionOf(path);
     el.addClass('hq-shell');
     const nav = el.createEl('nav', { cls: 'hq-nav', attr: { 'aria-label': 'Student Tracker' } });
-    const main = nav.createDiv({ cls: 'hq-nav-main' });
-    for (const [label, icon, p] of NAV) navItem(plugin, main, label, icon, p, section === label);
-    const aux = nav.createDiv({ cls: 'hq-nav-aux' });
-    for (const [label, icon, p] of NAV_AUX) {
-      const a = navItem(plugin, aux, label, icon, p, path === p);
-      if (label === 'Review') { const n = reviewCount(plugin, res); if (n) { a.addClass('has-count'); a.createSpan({ cls: 'hq-nav-count', text: String(n) }); a.setAttr('title', `Review: ${n} ${n === 1 ? 'item needs' : 'items need'} a decision`); a.setAttr('aria-label', `Review, ${n} ${n === 1 ? 'item' : 'items'}`); } }
+    for (const [label, p] of NAV) navItem(plugin, nav, label, p, section === label);
+    navItem(plugin, nav, 'Guide', 'Guide.md', path === 'Guide.md', 'hq-nav-end');
+    try { shareBanner(el, plugin); } catch (e) { console.error(e); }
+    if (section === 'Money') {
+      const t = el.createEl('nav', { cls: 'hq-tabs', attr: { 'aria-label': 'Money' } });
+      for (const [label, p] of MONEY_TABS) openLink(plugin, t.createEl('a', { cls: 'hq-tab' + (p === path ? ' is-active' : ''), text: label, href: '#', attr: { 'aria-current': p === path ? 'page' : null } }), p);
     }
-    // On a narrow pane the nav scrolls sideways: keep the current page in view and show a fade where more items wait
-    const fit = () => {
-      const on = nav.querySelector('.is-active');
-      if (on && nav.scrollWidth > nav.clientWidth + 1) { const l = on.offsetLeft - nav.offsetLeft; if (l + on.offsetWidth > nav.scrollLeft + nav.clientWidth || l < nav.scrollLeft) nav.scrollLeft = Math.max(0, l - 24); }
-      nav.toggleClass('is-scroll-l', nav.scrollLeft > 2); nav.toggleClass('is-scroll-r', nav.scrollLeft + nav.clientWidth < nav.scrollWidth - 2);
-    };
-    window.requestAnimationFrame(fit); nav.addEventListener('scroll', () => { nav.toggleClass('is-scroll-l', nav.scrollLeft > 2); nav.toggleClass('is-scroll-r', nav.scrollLeft + nav.clientWidth < nav.scrollWidth - 2); }, { passive: true });
 
-    const head = el.createDiv({ cls: 'hq-head' });
-    const txt = head.createDiv({ cls: 'hq-head-text' });
-    const now = new Date();
+    const bar = el.createDiv({ cls: 'hq-head' });
+    const txt = bar.createDiv({ cls: 'hq-head-text' });
+    const blind = shareBlind(plugin);
     const fill = (s) => (s || '').replace('{school}', CFG.schoolName || '')
       .replace('{term}', ((activeTerm(plugin, res) || {}).term) || 'This term')
-      .replace('{status}', () => homeStatus(plugin, res))
-      .replace('{date}', fmtDate(now, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }))
+      .replace('{status}', () => (blind ? 'Home' : homeHeadline(plugin, res).title))
+      .replace('{date}', fmtDate(new Date(), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }))
       .replace(/^\s*·\s*|\s*·\s*$/g, '');
-    txt.createEl('h1', { cls: 'hq-title', text: fill(opts.title) || (path.split('/').pop() || '').replace(/\.md$/, '') });
-    if (opts.subtitle) txt.createDiv({ cls: 'hq-subtitle', text: fill(opts.subtitle) });
-    const acts = (opts.actions || '').split(',').map((x) => x.trim()).filter(Boolean);
-    if (acts.length) {
-      const bar = head.createDiv({ cls: 'hq-actions' });
-      const known = acts.map((a) => ACTIONS[a]).filter(Boolean);
-      if (opts.buttons === 'split' && known.length > 1) known.forEach((A, i) => { const b = actionButton(bar, A[0], i ? null : A[1], () => A[2](plugin), i === 0); if (i) b.addClass('is-quiet'); });
-      else if (known.length === 1) actionButton(bar, known[0][0], known[0][1], () => known[0][2](plugin), true);
-      else if (known.length > 1) {
-        // One Add button; the type is chosen from a menu (keyboard: Enter opens it, arrows pick)
-        const b = actionButton(bar, 'Add', 'plus', null, true);
-        b.setAttr('aria-haspopup', 'menu');
-        b.addEventListener('click', (e) => {
-          e.preventDefault(); e.stopPropagation();
-          const m = new Menu();
-          for (const A of known) m.addItem((it) => it.setTitle(A[0].replace(/^Add /, '').replace(/^./, (c) => c.toUpperCase())).setIcon(A[1]).onClick(() => A[2](plugin)));
-          const r = b.getBoundingClientRect(); m.showAtPosition({ x: r.left, y: r.bottom + 4 });
-        });
-      }
-    }
-    const tabs = SUBNAV[section];
-    if (tabs) {
-      const t = el.createDiv({ cls: 'hq-tabs', attr: { role: 'tablist' } });
-      for (const [label, p] of tabs) {
-        const a = t.createEl('a', { cls: 'hq-tab' + (p === path ? ' is-active' : ''), text: label, href: '#', attr: { role: 'tab', 'aria-selected': String(p === path) } });
-        openLink(plugin, a, p);
-      }
-    }
-  },
-
-
-  // =================================================================
-  // Calendar: month grid (academic, exams, bills, personal, connected calendars)
-  // =================================================================
-  month(el, plugin, res) {
-    const R = plugin.records, F = res.fields;
-    const today = HQCore.parseDate(todayStr());
-    const off = plugin.calOffset || 0;
-    const first = new Date(today.getFullYear(), today.getMonth() + off, 1);
-    const last = new Date(first.getFullYear(), first.getMonth() + 1, 0);
-    const ws = CFG.weekStart || 0, lead = (first.getDay() - ws + 7) % 7, tail = (ws + 6 - last.getDay() + 7) % 7;
-    const start = new Date(first); start.setDate(1 - lead);
-    const end = new Date(last); end.setDate(last.getDate() + tail);
-    const key = (d) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
-    const map = new Map(); const add = (d, it) => { if (!d || d < start || d > end) return; const k = key(d); if (!map.has(k)) map.set(k, []); map.get(k).push(it); };
-    for (const t of R.tasks) { if (!t.fm.date) continue; const k = taskKind(plugin, t); add(HQCore.parseDate(t.fm.date), { kind: k === 'exam' ? 'exam' : 'acad', text: taskLabel(t), code: courseCode(t), title: titleOf(t), path: t.path, done: !!t.fm.done }); }
-    for (const b of R.bills) { const nd = F.get(b.path).next_due; if (!nd || b.fm.active === false) continue; add(HQCore.parseDate(nd), { kind: 'fin', text: `${b.fm.bill} ${fmtMoney(b.fm.amount)}`, path: b.path }); }
-    for (const p of (plugin.personal || []).filter((x) => x.date)) add(HQCore.parseDate(p.date), { kind: 'personal', text: p.text, path: 'Inbox.md', done: p.done });
-    for (const e of externalEvents(plugin, start, end)) add(e.date, { kind: 'event', text: (e.time ? e.time + ' ' : '') + e.title });
-
-    const head = el.createDiv({ cls: 'hq-cal-head' });
-    head.createEl('h2', { cls: 'hq-cal-title', text: fmtDate(first, { month: 'long', year: 'numeric' }) });
-    const navb = head.createDiv({ cls: 'hq-cal-nav' });
-    const go = (d) => { plugin.calOffset = d; el.empty(); RENDER.month(el, plugin, res); };
-    const b1 = navb.createEl('button', { cls: 'hq-icon-btn', attr: { 'aria-label': 'Previous month' } }); setIcon(b1, 'chevron-left'); b1.addEventListener('click', () => go(off - 1));
-    const bt = navb.createEl('button', { cls: 'hq-textbtn', text: 'Today' }); bt.disabled = off === 0; bt.addEventListener('click', () => go(0));
-    const b2 = navb.createEl('button', { cls: 'hq-icon-btn', attr: { 'aria-label': 'Next month' } }); setIcon(b2, 'chevron-right'); b2.addEventListener('click', () => go(off + 1));
-    // The legend names only the kinds this month actually has
-    const present = new Set([...map.values()].flat().map((i) => i.kind));
-    const legend = head.createDiv({ cls: 'hq-legend' });
-    for (const [k, l] of [['acad', 'Academic'], ['exam', 'Exam'], ['fin', 'Bill'], ['personal', 'To-do'], ['event', 'Calendar event']]) { if (!present.has(k)) continue; const s = legend.createSpan({ cls: 'hq-legend-item' }); s.createSpan({ cls: 'hq-dot k-' + k }); s.appendText(l); }
-
-    // A plain grid of days: each item is a link, so Tab reaches it and Enter opens it
-    const grid = el.createDiv({ cls: 'hq-cal' });
-    weekdayNames('short').forEach((n, i) => { const h = grid.createDiv({ cls: 'hq-cal-dow', attr: { 'aria-hidden': 'true' } }); h.createSpan({ cls: 'hq-dow-long', text: n }); h.createSpan({ cls: 'hq-dow-short', text: weekdayNames('narrow')[i] }); });
-    for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
-      const items = map.get(key(d)) || [];
-      const out = d.getMonth() !== first.getMonth(), isToday = d.getTime() === today.getTime(), past = d < today;
-      const dayName = fmtDate(d, { weekday: 'long', month: 'long', day: 'numeric' });
-      const cell = grid.createDiv({ cls: 'hq-cal-cell' + (out ? ' is-out' : '') + (isToday ? ' is-today' : '') + (past ? ' is-past' : '') + (items.length ? ' has-items' : '') });
-      // The day number picks the day; its full list shows under the grid (on a phone the cells only fit dots)
-      const sel = (plugin.calDay || key(today)) === key(d);
-      if (sel) cell.addClass('is-selected');
-      const nb = cell.createEl('button', { cls: 'hq-cal-num', text: String(d.getDate()), attr: { 'aria-label': `${dayName}${isToday ? ', today' : ''}, ${items.length ? items.length + (items.length === 1 ? ' item' : ' items') : 'nothing'}`, 'aria-pressed': sel ? 'true' : 'false' } });
-      const dk = key(d); nb.addEventListener('click', () => { plugin.calDay = dk; el.empty(); RENDER.month(el, plugin, res); el.querySelector('.hq-cal-day')?.scrollIntoView({ block: 'nearest' }); });
-      items.sort((a, b) => (a.done ? 1 : 0) - (b.done ? 1 : 0));
-      const show = items.slice(0, 3);
-      for (const it of show) {
-        const e = it.path ? cell.createEl('a', { href: '#', cls: 'hq-cal-ev k-' + it.kind + (it.done ? ' is-done' : ''), attr: { title: it.text, 'aria-label': `${it.text}, ${dayName}${it.done ? ', done' : ''}` } })
-          : cell.createDiv({ cls: 'hq-cal-ev k-' + it.kind, attr: { title: it.text } });
-        // no per-course tint here: the kind dot carries the meaning; course codes name the course
-        e.createSpan({ cls: 'hq-dot k-' + it.kind, attr: { 'aria-hidden': 'true' } });
-        // A finished task strikes its title, never its course code
-        const tx = e.createSpan({ cls: 'hq-cal-ev-text' });
-        if (it.code && it.title) { tx.createSpan({ cls: 'hq-cal-ev-code', text: it.code + ' ' }); tx.createSpan({ cls: 'hq-cal-ev-title', text: it.title }); } else tx.createSpan({ cls: 'hq-cal-ev-title', text: it.text });
-        if (it.path) openLink(plugin, e, it.path);
-      }
-      if (items.length > 3) {
-        const rest = items.slice(3);
-        const mb = cell.createEl('button', { cls: 'hq-cal-more', attr: { 'aria-label': `${rest.length} more on ${dayName}`, 'aria-haspopup': 'menu' } });
-        mb.dataset.d = String(+d); mb.createSpan({ text: `+${rest.length}` }); mb.createSpan({ cls: 'hq-cal-more-word', text: ' more' });
-        mb.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); if (ev.detail === 0 || el.offsetWidth < 600) { plugin.calDay = key(new Date(+mb.dataset.d)); el.empty(); RENDER.month(el, plugin, res); return; } const m = new Menu(); for (const it of rest) m.addItem((mi) => { mi.setTitle(it.text + (it.done ? ' (done)' : '')); if (it.path) mi.onClick(() => plugin.open(it.path)); else mi.setDisabled(true); }); const r = mb.getBoundingClientRect(); m.showAtPosition({ x: r.left, y: r.bottom + 4 }); });
-      }
-    }
-    // The selected day (today by default), with anything overdue when it is today
-    const dkSel = plugin.calDay || key(today);
-    let selDate = null; for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) if (key(d) === dkSel) selDate = new Date(d);
-    if (!selDate) { plugin.calDay = null; selDate = today; }
-    const box = el.createEl('section', { cls: 'hq-cal-day', attr: { 'aria-live': 'polite' } });
-    const isT = selDate.getTime() === today.getTime();
-    box.createEl('h3', { cls: 'hq-cal-day-h', text: (isT ? 'Today · ' : '') + fmtDate(selDate, { weekday: 'long', month: 'long', day: 'numeric' }) });
-    const listOf = (items) => { const ul = box.createDiv({ cls: 'hq-cal-daylist' }); for (const it of items) {
-      const r = it.path ? ul.createEl('a', { href: '#', cls: 'hq-cal-dayrow k-' + it.kind + (it.done ? ' is-done' : '') }) : ul.createDiv({ cls: 'hq-cal-dayrow k-' + it.kind });
-      r.createSpan({ cls: 'hq-dot k-' + it.kind, attr: { 'aria-hidden': 'true' } });
-      const tx = r.createSpan({ cls: 'hq-cal-ev-text' });
-      if (it.code && it.title) { tx.createSpan({ cls: 'hq-cal-ev-code', text: it.code + ' ' }); tx.createSpan({ cls: 'hq-cal-ev-title', text: it.title }); } else tx.createSpan({ cls: 'hq-cal-ev-title', text: it.text });
-      r.createSpan({ cls: 'hq-cal-dayrow-kind', text: { acad: 'Class work', exam: 'Exam', fin: 'Bill', personal: 'To-do', event: 'Event' }[it.kind] + (it.done ? ' · done' : '') });
-      if (it.path) openLink(plugin, r, it.path); } };
-    if (isT) {
-      const late = R.tasks.filter((t) => !t.fm.done && t.fm.date && taskInActiveTerm(plugin, t) && HQCore.parseDate(t.fm.date) < today).map((t) => ({ kind: taskKind(plugin, t) === 'exam' ? 'exam' : 'acad', text: taskLabel(t), code: courseCode(t), title: titleOf(t), path: t.path }));
-      if (late.length) { box.createDiv({ cls: 'hq-cal-day-sub hq-bad', text: `Overdue (${late.length})` }); listOf(late); }
-    }
-    const its = (map.get(key(selDate)) || []);
-    if (its.length) listOf(its); else box.createDiv({ cls: 'hq-quiet', text: 'Nothing on this day.' });
-  },
-
-  // Reports: academic work by month (count, completion, average raw score)
-  'acad-trend'(el, plugin, res) {
+    let title = fill(opts.title) || (path.split('/').pop() || '').replace(/\.md$/, '');
+    let subtitle = opts.subtitle && !OLD_SUBTITLES.has(opts.subtitle.trim()) ? fill(opts.subtitle) : '';
+    if (/\{status\}/.test(opts.title || '') && !subtitle && !blind) subtitle = homeHeadline(plugin, res).sub;
+    if (path === 'Finance/Finance Overview.md' && title === 'Finance') title = 'Money';
+    if (path === 'Academics/Academics.md' && title === 'Academics') title = 'Compare courses';
+    if (path === 'Academics/Courses.md' && title === 'Courses' && !blind) { const h = coursesHeadline(plugin, res); title = h.title; subtitle = subtitle || h.sub; }
+    txt.createEl('h1', { cls: 'hq-title', text: title });
+    if (subtitle && subtitle !== title) txt.createDiv({ cls: 'hq-subtitle', text: subtitle });
+    // At most two buttons, the last one the usual next step
+    let acts = (opts.actions || '').split(',').map((x) => x.trim()).filter((a) => ACTIONS[a]);
     const R = plugin.records;
-    const by = new Map();
-    for (const t of R.tasks) {
-      if (!t.fm.date) continue; const m = String(t.fm.date).slice(0, 7);
-      if (!by.has(m)) by.set(m, { m, total: 0, done: 0, scored: 0, pct: 0 });
-      const o = by.get(m); o.total++; if (t.fm.done) o.done++;
-      const raw = Number(t.fm.raw_score), tot = Number(t.fm.total_score);
-      if (t.fm.raw_score !== null && t.fm.raw_score !== undefined && t.fm.raw_score !== '' && tot > 0) { o.scored++; o.pct += raw / tot; }
-    }
-    const rows = [...by.values()].sort((a, b) => a.m.localeCompare(b.m));
-    if (!rows.length) { el.createDiv({ cls: 'hq-empty', text: 'No dated academic work yet.' }); return; }
-    const max = Math.max(...rows.map((r) => r.total));
-    const table = el.createDiv({ cls: 'hq-scroll' }).createEl('table', { cls: 'hq-table hq-table-compact' });
-    const h = table.createEl('thead').createEl('tr'); for (const c of ['Month', 'Work due', 'Completed', 'Scored items', 'Average score']) h.createEl('th', { text: c });
-    const body = table.createEl('tbody');
-    for (const r of rows) {
-      const [yy, mm] = r.m.split('-'); const tr = body.createEl('tr');
-      tr.createEl('td', { text: `${monthName(+mm - 1)} ${yy}` });
-      const c = tr.createEl('td'); const bw = c.createSpan({ cls: 'hq-inbar' }); bw.createSpan({ cls: 'hq-inbar-fill', attr: { style: `width:${(r.total / max) * 100}%` } }); c.appendText(String(r.total));
-      tr.createEl('td', { text: `${r.done} of ${r.total}` });
-      tr.createEl('td', { text: String(r.scored) });
-      tr.createEl('td', { text: r.scored ? `${Math.round((r.pct / r.scored) * 1000) / 10}%` : '–', cls: r.scored ? '' : 'hq-faint' });
-    }
+    if (path === 'Home.md' && !R.terms.length && !R.courses.length && !R.accounts.length) acts = []; // setup is the one next step
+    // Before the first course or account, the page itself offers the one next step
+    if (['Academics/Courses.md', 'Academics/Academics.md', 'Academics/Tasks.md'].includes(path) && !R.courses.length) acts = [];
+    if (section === 'Money' && !R.accounts.length) acts = [];
+    if (path === 'Home.md') acts = acts.slice().reverse().sort((a, b) => (a === 'task') - (b === 'task'));
+    if (path === 'Academics/Courses.md' && R.courses.length && !acts.includes('assessment')) acts.push('assessment');
+    else if (acts.length === 2 && path !== 'Home.md') acts.reverse();
+    if (acts.length) { const box = bar.createDiv({ cls: 'hq-actions' }); acts.slice(-2).forEach((a, i, l) => actionButton(box, ACTIONS[a][0], null, () => ACTIONS[a][2](plugin), i === l.length - 1)); }
+    syncAddButton(plugin);
   },
 };
 
-async function setReportMonth(plugin, ym) {
-  const f = plugin.app.vault.getAbstractFileByPath(DASHBOARD);
-  if (!(f instanceof TFile)) return;
-  await plugin.app.fileManager.processFrontMatter(f, (fm) => { fm.report_month = ym ? ym + '-01' : null; });
-  plugin.queue();
-}
 
 // =====================================================================
 // Quick-add forms
 // =====================================================================
 function options(records, key) { return records.map((r) => [r, r.fm[key] || r.path.split('/').pop().replace(/\.md$/, '')]).sort((a, b) => String(a[1]).localeCompare(String(b[1]))); }
+const PAGES = {
+ "Academics/Academics.md": "---\ncssclasses: [hq-page, hq-acad, wide]\n---\n```tracker\nheader\ntitle: Academics\nsubtitle: {term}\nactions: task\n```\n\n```tracker\nacad-strip\n```\n\n```tracker\nacad-overview\ndays: 14\n```\n\n> [!summary]- Work by month\n> ```tracker\n> acad-trend\n> ```\n\n> [!summary]- All records as tables\n> ![[Tasks.base#Do next: overdue and next 7 days]]\n> ![[Courses.base#All Courses]]\n> ![[Terms.base#All Terms]]\n> ![[Grade Components.base#All Components]]\n",
+ "Academics/Calendar.md": "---\ncssclasses: [hq-page, hq-acad, wide]\n---\n```tracker\nheader\ntitle: Calendar\nsubtitle: Class work, exams, bills and to-dos\nactions: task\n```\n\n```tracker\nmonth\n```\n",
+ "Academics/Courses.md": "---\ncssclasses: [hq-page, hq-acad, wide]\n---\n```tracker\nheader\ntitle: Courses\nsubtitle: Terms, courses, grading and assessments\nactions: course\n```\n\n```tracker\nacad-manager\n```\n\n> [!summary]- Every course, component and term as a table\n> ![[Courses.base#Courses]]\n> ![[Grade Components.base#All Components]]\n> ![[Terms.base#All Terms]]\n",
+ "Academics/Data/Courses.base": "filters:\n  and:\n    - file.inFolder(\"Academics/Data/Courses\")\n    - file.ext == \"md\"\nproperties:\n  file.name:\n    displayName: Course Code\n  note.term:\n    displayName: Term\n  note.units:\n    displayName: Units\n  note.final_grade:\n    displayName: Final Grade\n  note.official_grade:\n    displayName: Official Grade\n  note.calc_grade:\n    displayName: Calculated Grade\n  note.live_grade:\n    displayName: Projected Grade (live)\n  note.course_grade:\n    displayName: Earned So Far\n  note.weighted_so_far:\n    displayName: Weighted So Far\n  note.weighted_points:\n    displayName: Weighted Points\n  note.completed:\n    displayName: Completed\n  note.pending:\n    displayName: Pending\n  note.instructor:\n    displayName: Instructor\n  note.section:\n    displayName: Section\n  note.room:\n    displayName: Room\n  note.grade_points:\n    displayName: Grade Points\n  note.live_pct:\n    displayName: Live %\nviews:\n  - type: table\n    name: Courses\n    order:\n      - file.name\n      - final_grade\n      - live_grade\n      - weighted_so_far\n      - units\n      - completed\n      - pending\n      - official_grade\n      - instructor\n    columnSize:\n      file.name: 190\n      note.weighted_so_far: 160\n      note.instructor: 220\n  - type: table\n    name: All Courses\n    order:\n      - file.name\n      - term\n      - units\n      - live_grade\n      - course_grade\n      - final_grade\n      - official_grade\n      - weighted_points\n      - completed\n      - pending\n    sort:\n      - property: file.name\n        direction: ASC\n    summaries:\n      units: Sum\n      weighted_points: Sum\n    columnSize:\n      file.name: 190\n  - type: table\n    name: By grade points\n    filters:\n      and:\n        - note.units\n    order:\n      - file.name\n      - final_grade\n      - live_grade\n      - weighted_so_far\n      - pending\n      - completed\n    sort:\n      - property: grade_points\n        direction: ASC\n      - property: live_pct\n        direction: ASC\n    columnSize:\n      file.name: 190\n  - type: table\n    name: This term\n    filters:\n      and:\n        - note.term == this\n    order:\n      - file.name\n      - units\n      - final_grade\n      - official_grade\n      - live_grade\n      - weighted_points\n    sort:\n      - property: file.name\n        direction: ASC\n    summaries:\n      units: Sum\n      weighted_points: Sum\n    columnSize:\n      file.name: 190\n",
+ "Academics/Data/Grade Components.base": "filters:\n  and:\n    - 'file.inFolder(\"Academics/Data/Grade Components\")'\n    - 'file.ext == \"md\"'\nformulas:\n  weight_pct: 'if(note.weight, (note.weight * 100).round(2) + \"%\", \"\")'\nproperties:\n  file.name:\n    displayName: 'Component'\n  note.course:\n    displayName: 'Course'\n  note.weight:\n    displayName: 'Weight'\n  note.task_count:\n    displayName: 'Task Count'\n  note.graded_count:\n    displayName: 'Graded Count'\n  note.avg_score:\n    displayName: 'Avg Score'\n  note.weighted_pts:\n    displayName: 'Weighted Pts'\n  note.actual_pts:\n    displayName: 'Actual Pts'\n  formula.weight_pct:\n    displayName: 'Weight'\nviews:\n  - type: table\n    name: 'All Components'\n    groupBy:\n      property: note.course\n      direction: ASC\n    order:\n      - file.name\n      - note.course\n      - formula.weight_pct\n      - note.task_count\n      - note.graded_count\n      - note.avg_score\n      - note.weighted_pts\n      - note.actual_pts\n    columnSize:\n      file.name: 190\n      note.course: 130\n    summaries:\n      note.weight: Sum\n  - type: table\n    name: 'This course'\n    filters:\n      and:\n        - 'note.course == this'\n    order:\n      - file.name\n      - formula.weight_pct\n      - note.weight\n      - note.task_count\n      - note.graded_count\n      - note.avg_score\n      - note.weighted_pts\n      - note.actual_pts\n    columnSize:\n      file.name: 190\n    summaries:\n      note.weight: Sum\n",
+ "Academics/Data/Tasks.base": "filters:\n  and:\n    - 'file.inFolder(\"Academics/Data/Tasks\")'\n    - 'file.ext == \"md\"'\nformulas:\n  days_left: 'if(note.done == true, \"Done\", if(!note.date, \"No date\", if(((number(note.date) - number(today())) / 86400000).round() < 0, \"Overdue\", if(((number(note.date) - number(today())) / 86400000).round() == 0, \"Due today\", if(((number(note.date) - number(today())) / 86400000).round() == 1, \"Due tomorrow\", ((number(note.date) - number(today())) / 86400000).round() + \" days\")))))'\n  task: 'file.asLink(note.title)'\nproperties:\n  formula.task:\n    displayName: 'Task'\n  note.title:\n    displayName: 'Task (title)'\n  note.date:\n    displayName: 'Date'\n  note.course:\n    displayName: 'Course'\n  note.component:\n    displayName: 'Component'\n  note.submission:\n    displayName: 'Submission'\n  note.done:\n    displayName: 'Done'\n  note.raw_score:\n    displayName: 'Raw Score'\n  note.total_score:\n    displayName: 'Total Score'\n  note.percentage:\n    displayName: 'Percentage'\n  note.task_grade:\n    displayName: 'Task Grade'\n  note.weighting:\n    displayName: 'Weighting'\n  note.actual:\n    displayName: 'Actual'\n  formula.days_left:\n    displayName: 'Days Left'\nviews:\n  - type: table\n    name: 'Do next: overdue and next 7 days'\n    filters:\n      and:\n        - 'note.done != true'\n        - 'note.date'\n        - 'note.date <= today() + \"7d\"'\n    order:\n      - note.done\n      - formula.task\n      - note.date\n      - note.course\n      - formula.days_left\n    columnSize:\n      formula.task: 300\n      note.date: 130\n      note.course: 130\n      formula.days_left: 110\n    sort:\n      - property: note.date\n        direction: ASC\n  - type: table\n    name: 'All Tasks'\n    order:\n      - formula.task\n      - note.course\n      - note.component\n      - note.date\n      - note.done\n      - note.raw_score\n      - note.total_score\n      - note.percentage\n      - note.task_grade\n      - note.weighting\n      - note.actual\n      - formula.days_left\n    columnSize:\n      formula.task: 300\n      note.course: 130\n      note.component: 220\n      note.date: 130\n      formula.days_left: 110\n    sort:\n      - property: note.date\n        direction: ASC\n  - type: table\n    name: 'All tasks, newest first'\n    order:\n      - formula.task\n      - note.date\n      - note.course\n      - note.component\n      - note.submission\n      - note.done\n      - note.raw_score\n      - note.total_score\n      - note.task_grade\n    columnSize:\n      formula.task: 300\n      note.date: 130\n      note.course: 130\n      note.component: 220\n      note.submission: 140\n    sort:\n      - property: note.date\n        direction: DESC\n  - type: table\n    name: 'Open tasks by course'\n    filters:\n      and:\n        - 'note.done != true'\n    groupBy:\n      property: note.course\n      direction: ASC\n    order:\n      - note.done\n      - formula.task\n      - note.date\n      - note.component\n      - formula.days_left\n    columnSize:\n      formula.task: 300\n      note.date: 130\n      note.component: 220\n      formula.days_left: 110\n    sort:\n      - property: note.date\n        direction: ASC\n  - type: table\n    name: 'Completed tasks'\n    filters:\n      and:\n        - 'note.done == true'\n    order:\n      - formula.task\n      - note.course\n      - note.component\n      - note.date\n      - note.raw_score\n      - note.total_score\n      - note.percentage\n      - note.task_grade\n      - note.actual\n    columnSize:\n      formula.task: 300\n      note.course: 130\n      note.component: 220\n      note.date: 130\n    sort:\n      - property: note.date\n        direction: DESC\n  - type: table\n    name: 'This course'\n    filters:\n      and:\n        - 'note.course == this'\n    order:\n      - note.done\n      - formula.task\n      - note.date\n      - note.component\n      - note.raw_score\n      - note.total_score\n      - note.percentage\n      - note.task_grade\n      - note.weighting\n      - note.actual\n      - formula.days_left\n    columnSize:\n      formula.task: 300\n      note.date: 130\n      note.component: 220\n      formula.days_left: 110\n    sort:\n      - property: note.date\n        direction: ASC\n  - type: table\n    name: 'This component'\n    filters:\n      and:\n        - 'note.component == this'\n    order:\n      - note.done\n      - formula.task\n      - note.date\n      - note.raw_score\n      - note.total_score\n      - note.percentage\n      - note.task_grade\n      - note.actual\n    columnSize:\n      formula.task: 300\n      note.date: 130\n    sort:\n      - property: note.date\n        direction: ASC\n",
+ "Academics/Data/Terms.base": "filters:\n  and:\n    - 'file.inFolder(\"Academics/Data/Terms\")'\n    - 'file.ext == \"md\"'\nproperties:\n  file.name:\n    displayName: 'Term'\n  note.average:\n    displayName: 'Average'\n  note.total_points:\n    displayName: 'Total Points'\n  note.graded_units:\n    displayName: 'Graded Units'\n  note.total_units:\n    displayName: 'Total Units'\n  note.units_without_grade:\n    displayName: 'Units Without Grade'\n  note.honors:\n    displayName: 'Honors'\nviews:\n  - type: table\n    name: 'All Terms'\n    order:\n      - file.name\n      - note.average\n      - note.total_points\n      - note.graded_units\n      - note.total_units\n      - note.units_without_grade\n      - note.honors\n    columnSize:\n      file.name: 190\n      note.honors: 150\n    sort:\n      - property: file.name\n        direction: DESC\n",
+ "Academics/Tasks.md": "---\ncssclasses: [hq-page, hq-acad, wide]\n---\n```tracker\nheader\ntitle: Tasks\nsubtitle: Graded work and personal to-dos\nactions: task\n```\n\n```tracker\ntaskboard\n```\n\n```tracker\ntodos\n```\n\n> [!summary]- Every academic task as a table\n> ![[Tasks.base#All tasks, newest first]]\n",
+ "Finance/Accounts.md": "---\ncssclasses: [hq-page, hq-fin, wide]\n---\n```tracker\nheader\ntitle: Accounts\nsubtitle: Balances worked out from your transactions\nactions: account, transaction\n```\n\n```tracker\naccounts\n```\n",
+ "Finance/Bills & Recurring.md": "---\ncssclasses: [hq-page, hq-fin, wide]\n---\n```tracker\nheader\ntitle: Bills\nsubtitle: Recurring bills and subscriptions\nactions: bill, transaction\n```\n\n```tracker\nbills\n```\n",
+ "Finance/Budget.md": "---\ncssclasses: [hq-page, hq-fin, wide]\n---\n```tracker\nheader\ntitle: Budget\nsubtitle: Monthly limits per category\nactions: category, transaction\n```\n\n```tracker\nbudget\n```\n",
+ "Finance/Data/Accounts.base": "filters:\n  and:\n    - 'file.inFolder(\"Finance/Data/Accounts\")'\n    - 'file.ext == \"md\"'\nformulas:\n  start_fmt: 'if(note.starting_balance || note.starting_balance == 0, note.starting_balance.toFixed(2).replace(/\\B(?=(\\d{3})+(?!\\d))/g, \",\"), \"\")'\n  actual_fmt: 'if(note.actual_balance || note.actual_balance == 0, note.actual_balance.toFixed(2).replace(/\\B(?=(\\d{3})+(?!\\d))/g, \",\"), \"\")'\nproperties:\n  file.name:\n    displayName: 'Account'\n  note.kind:\n    displayName: 'Kind'\n  formula.start_fmt:\n    displayName: 'Starting Balance'\n  note.balance:\n    displayName: 'Balance'\n  note.in_goals:\n    displayName: 'In Goals'\n  note.free:\n    displayName: 'Free'\n  formula.actual_fmt:\n    displayName: 'Actual Balance'\n  note.actual_balance:\n    displayName: 'Actual Balance (type what your app shows)'\n  note.gap_vs_actual:\n    displayName: 'Gap vs Actual'\nviews:\n  - type: table\n    name: 'Account balances'\n    order:\n      - file.name\n      - note.balance\n      - note.free\n    columnSize:\n      file.name: 190\n    sort:\n      - property: note.kind\n        direction: ASC\n  - type: table\n    name: 'Accounts'\n    order:\n      - file.name\n      - note.kind\n      - note.balance\n      - note.in_goals\n      - note.free\n      - note.actual_balance\n      - note.gap_vs_actual\n    columnSize:\n      file.name: 190\n    sort:\n      - property: note.kind\n        direction: ASC\n  - type: table\n    name: 'Accounts with starting balances'\n    order:\n      - file.name\n      - note.kind\n      - formula.start_fmt\n      - note.balance\n      - note.in_goals\n      - note.free\n      - formula.actual_fmt\n      - note.gap_vs_actual\n    columnSize:\n      file.name: 190\n",
+ "Finance/Data/Bills.base": "filters:\n  and:\n    - 'file.inFolder(\"Finance/Data/Bills\")'\n    - 'file.ext == \"md\"'\nformulas:\n  days_until_due: 'if(!note.next_due, \"\", ((number(note.next_due) - number(today())) / 86400000).round())'\n  due_status: 'if(note.active != true, \"Paused\", if(!note.next_due, \"Upcoming\", if(((number(note.next_due) - number(today())) / 86400000).round() < 0, \"Overdue\", if(((number(note.next_due) - number(today())) / 86400000).round() <= 7, \"Due soon\", \"Upcoming\"))))'\n  amount_fmt: 'if(note.amount || note.amount == 0, note.amount.toFixed(2).replace(/\\B(?=(\\d{3})+(?!\\d))/g, \",\"), \"\")'\n  monthly_fmt: 'if(note.monthly_equivalent || note.monthly_equivalent == 0, note.monthly_equivalent.toFixed(2).replace(/\\B(?=(\\d{3})+(?!\\d))/g, \",\"), \"\")'\nproperties:\n  file.name:\n    displayName: 'Bill / Subscription'\n  formula.amount_fmt:\n    displayName: 'Amount'\n  note.amount:\n    displayName: 'Amount (editable)'\n  note.frequency:\n    displayName: 'Frequency'\n  note.first_due:\n    displayName: 'First / Next Due Date'\n  note.next_due:\n    displayName: 'Next Due'\n  formula.days_until_due:\n    displayName: 'Days Until Due'\n  formula.due_status:\n    displayName: 'Due Status'\n  note.pay_from:\n    displayName: 'Pay From'\n  note.budget_category:\n    displayName: 'Category'\n  formula.monthly_fmt:\n    displayName: 'Monthly Equivalent'\n  note.active:\n    displayName: 'Active'\nviews:\n  - type: table\n    name: 'Bills and subscriptions'\n    order:\n      - file.name\n      - note.amount\n      - note.frequency\n      - note.first_due\n      - note.next_due\n      - formula.days_until_due\n      - formula.due_status\n      - note.pay_from\n      - note.budget_category\n      - formula.monthly_fmt\n      - note.active\n    columnSize:\n      file.name: 190\n      note.amount: 160\n      note.frequency: 110\n      note.next_due: 130\n    sort:\n      - property: note.first_due\n        direction: ASC\n    summaries:\n      note.monthly_equivalent: Sum\n  - type: table\n    name: 'Bills due within 7 days'\n    filters:\n      and:\n        - 'note.active == true && note.next_due >= today() && note.next_due <= today() + \"7d\"'\n    order:\n      - file.name\n      - formula.amount_fmt\n      - note.next_due\n      - formula.days_until_due\n      - note.pay_from\n    columnSize:\n      file.name: 190\n      formula.amount_fmt: 120\n      note.next_due: 130\n    sort:\n      - property: note.next_due\n        direction: ASC\n",
+ "Finance/Data/Categories.base": "filters:\n  and:\n    - 'file.inFolder(\"Finance/Data/Categories\")'\n    - 'file.ext == \"md\"'\nformulas:\n  limit_fmt: 'if(note.monthly_limit || note.monthly_limit == 0, note.monthly_limit.toFixed(2).replace(/\\B(?=(\\d{3})+(?!\\d))/g, \",\"), \"\")'\nproperties:\n  note.category:\n    displayName: 'Category'\n  file.name:\n    displayName: 'Category'\n  note.kind:\n    displayName: 'Kind'\n  formula.limit_fmt:\n    displayName: 'Monthly Limit'\n  note.monthly_limit:\n    displayName: 'Monthly Limit (editable)'\n  note.spent:\n    displayName: 'Spent'\n  note.left:\n    displayName: 'Left'\n  note.pct_used:\n    displayName: '% Used'\n  note.status:\n    displayName: 'Status'\nviews:\n  - type: table\n    name: 'Budget this month'\n    filters:\n      and:\n        - 'note.kind == \"Expense\"'\n    order:\n      - file.name\n      - formula.limit_fmt\n      - note.spent\n      - note.left\n      - note.pct_used\n      - note.status\n    columnSize:\n      file.name: 190\n      note.status: 130\n    sort:\n      - property: note.monthly_limit\n        direction: DESC\n  - type: table\n    name: 'Monthly budgets'\n    order:\n      - file.name\n      - note.kind\n      - note.monthly_limit\n      - note.spent\n      - note.left\n      - note.pct_used\n      - note.status\n    columnSize:\n      file.name: 190\n      note.status: 130\n    sort:\n      - property: note.kind\n        direction: ASC\n      - property: note.monthly_limit\n        direction: DESC\n    summaries:\n      note.monthly_limit: Sum\n  - type: table\n    name: 'Over budget or near limit'\n    filters:\n      or:\n        - 'note.status == \"OVER BUDGET\"'\n        - 'note.status == \"Near limit\"'\n    order:\n      - file.name\n      - formula.limit_fmt\n      - note.spent\n      - note.left\n      - note.pct_used\n      - note.status\n    columnSize:\n      file.name: 190\n      note.status: 130\n",
+ "Finance/Data/Dashboard.md": "---\nreport_month:\n---\nThe month the finance pages show. Leave `report_month` blank for the current month; the month picker on Finance and Budget sets it for you.\n\n`next_allowance` and `allowance_every` are set from the Money page. They are used for the per-day figure.\n",
+ "Finance/Data/Savings Goals.base": "filters:\n  and:\n    - 'file.inFolder(\"Finance/Data/Savings Goals\")'\n    - 'file.ext == \"md\"'\nformulas:\n  target_fmt: 'if(note.target || note.target == 0, note.target.toFixed(2).replace(/\\B(?=(\\d{3})+(?!\\d))/g, \",\"), \"\")'\n  bar: 'if(note.target, \"▓\".repeat(min(max((note.progress_pct / 10).floor(), 0), 10)) + \"░\".repeat(10 - min(max((note.progress_pct / 10).floor(), 0), 10)), \"\")'\nproperties:\n  file.name:\n    displayName: 'Goal'\n  note.goal:\n    displayName: 'Goal'\n  formula.target_fmt:\n    displayName: 'Target'\n  note.target:\n    displayName: 'Target (editable)'\n  note.deadline:\n    displayName: 'Deadline'\n  note.saved:\n    displayName: 'Saved'\n  note.left_to_save:\n    displayName: 'Left to Save'\n  note.progress:\n    displayName: 'Progress'\n  note.months_left:\n    displayName: 'Months Left'\n  note.monthly_saving_needed:\n    displayName: 'Monthly Saving Needed'\n  note.goal_status:\n    displayName: 'Goal Status'\n  note.this_month:\n    displayName: 'This Month'\n  formula.bar:\n    displayName: 'Progress bar'\nviews:\n  - type: table\n    name: 'Savings goals'\n    filters:\n      and:\n        - 'note.goal'\n    order:\n      - file.name\n      - note.saved\n      - formula.target_fmt\n      - note.progress\n      - note.goal_status\n    columnSize:\n      file.name: 190\n      note.goal_status: 130\n  - type: table\n    name: 'All goal details'\n    filters:\n      and:\n        - 'note.goal'\n    order:\n      - file.name\n      - note.target\n      - note.deadline\n      - note.saved\n      - note.left_to_save\n      - note.progress\n      - formula.bar\n      - note.months_left\n      - note.monthly_saving_needed\n      - note.goal_status\n      - note.this_month\n    columnSize:\n      file.name: 190\n      note.goal_status: 130\n",
+ "Finance/Data/Transactions.base": "filters:\n  and:\n    - 'file.inFolder(\"Finance/Data/Transactions\")'\n    - 'file.ext == \"md\"'\nformulas:\n  txn: 'file.asLink(if(note.description, note.description, file.name))'\n  amount_fmt: 'if(note.amount || note.amount == 0, note.amount.toFixed(2).replace(/\\B(?=(\\d{3})+(?!\\d))/g, \",\"), \"\")'\nproperties:\n  formula.txn:\n    displayName: 'Description'\n  note.date:\n    displayName: 'Date'\n  note.type:\n    displayName: 'Type'\n  formula.amount_fmt:\n    displayName: 'Amount'\n  note.amount:\n    displayName: 'Amount (editable)'\n  note.category:\n    displayName: 'Category'\n  note.account:\n    displayName: 'Account (From)'\n  note.to_account:\n    displayName: 'To Account'\n  note.savings_goal:\n    displayName: 'Savings Goal'\n  note.fix_needed:\n    displayName: 'Fix Needed'\n  note.notes:\n    displayName: 'Notes'\n  note.month:\n    displayName: 'Month'\nviews:\n  - type: table\n    name: 'All transactions'\n    order:\n      - note.date\n      - formula.txn\n      - note.type\n      - note.amount\n      - note.category\n      - note.account\n      - note.to_account\n      - note.savings_goal\n      - note.fix_needed\n      - note.notes\n    columnSize:\n      note.date: 130\n      formula.txn: 250\n      note.type: 130\n      note.amount: 160\n      note.category: 170\n      note.account: 140\n      note.to_account: 140\n      note.fix_needed: 230\n    sort:\n      - property: note.date\n        direction: DESC\n  - type: table\n    name: 'Last 7 days'\n    filters:\n      and:\n        - 'note.date >= today() - \"7d\"'\n    order:\n      - note.date\n      - formula.txn\n      - note.type\n      - formula.amount_fmt\n      - note.category\n      - note.account\n      - note.to_account\n    columnSize:\n      note.date: 130\n      formula.txn: 250\n      note.type: 130\n      formula.amount_fmt: 120\n      note.category: 170\n      note.account: 140\n      note.to_account: 140\n    sort:\n      - property: note.date\n        direction: DESC\n  - type: table\n    name: 'Transactions needing fixes'\n    filters:\n      and:\n        - 'note.fix_needed != \"OK\"'\n    order:\n      - formula.txn\n      - note.date\n      - note.type\n      - formula.amount_fmt\n      - note.fix_needed\n    columnSize:\n      formula.txn: 250\n      note.date: 130\n      note.type: 130\n      formula.amount_fmt: 120\n      note.fix_needed: 230\n  - type: table\n    name: 'By month'\n    groupBy:\n      property: note.month\n      direction: ASC\n    order:\n      - note.date\n      - formula.txn\n      - note.type\n      - formula.amount_fmt\n      - note.category\n      - note.account\n      - note.to_account\n    columnSize:\n      note.date: 130\n      formula.txn: 250\n      note.type: 130\n      formula.amount_fmt: 120\n      note.category: 170\n      note.account: 140\n      note.to_account: 140\n    sort:\n      - property: note.date\n        direction: DESC\n  - type: table\n    name: 'This account'\n    filters:\n      or:\n        - 'note.account == this'\n        - 'note.to_account == this'\n    order:\n      - note.date\n      - formula.txn\n      - note.type\n      - formula.amount_fmt\n      - note.category\n      - note.account\n      - note.to_account\n      - note.savings_goal\n    columnSize:\n      note.date: 130\n      formula.txn: 250\n      note.type: 130\n      formula.amount_fmt: 120\n      note.category: 170\n      note.account: 140\n      note.to_account: 140\n    sort:\n      - property: note.date\n        direction: DESC\n  - type: table\n    name: 'This category'\n    filters:\n      and:\n        - 'note.category == this'\n    groupBy:\n      property: note.month\n      direction: ASC\n    order:\n      - note.date\n      - formula.txn\n      - note.type\n      - formula.amount_fmt\n      - note.category\n      - note.account\n      - note.to_account\n    columnSize:\n      note.date: 130\n      formula.txn: 250\n      note.type: 130\n      formula.amount_fmt: 120\n      note.category: 170\n      note.account: 140\n      note.to_account: 140\n    sort:\n      - property: note.date\n        direction: DESC\n  - type: table\n    name: 'This goal'\n    filters:\n      and:\n        - 'note.savings_goal == this'\n    order:\n      - note.date\n      - formula.txn\n      - note.type\n      - formula.amount_fmt\n      - note.category\n      - note.account\n      - note.to_account\n    columnSize:\n      note.date: 130\n      formula.txn: 250\n      note.type: 130\n      formula.amount_fmt: 120\n      note.category: 170\n      note.account: 140\n      note.to_account: 140\n    sort:\n      - property: note.date\n        direction: DESC\n",
+ "Finance/Finance Overview.md": "---\ncssclasses: [hq-page, hq-fin, wide]\n---\n```tracker\nheader\ntitle: Finance\nsubtitle: What you can spend, and where it went\nactions: transaction\n```\n\n```tracker\nwallet\n```\n\n```tracker\nfinance-checks\n```\n\n```tracker\nfinance-home\n```\n",
+ "Finance/Reports.md": "---\ncssclasses: [hq-page, hq-fin, wide]\n---\n```tracker\nheader\ntitle: Reports\nsubtitle: Month by month: what came in, what went out, and where it went\n```\n\n```tracker\nreport-summary\n```\n\n```tracker\ncategory-trend\n```\n\n```tracker\ncashflow-chart\n```\n\n```tracker\ncashflow\n```\n",
+ "Finance/Savings Goals.md": "---\ncssclasses: [hq-page, hq-fin, wide]\n---\n```tracker\nheader\ntitle: Savings goals\nsubtitle: Money set aside stays in its account but is not free to spend\nactions: goal, transaction\n```\n\n```tracker\ngoals\n```\n",
+ "Finance/Transactions.md": "---\ncssclasses: [hq-page, hq-fin, wide]\n---\n```tracker\nheader\ntitle: Transactions\nsubtitle: Search, filter, or click one to edit\nactions: transaction\n```\n\n```tracker\ntxn-history\n```\n\n> [!summary]- Every transaction as a table\n> ![[Transactions.base#All transactions]]\n",
+ "Guide.md": "---\ncssclasses: [hq-page]\n---\n```tracker\nheader\ntitle: Guide\n```\n\n## Getting started\n1. Setup opens by itself in a new vault and asks for your grading system, terms and currency. Change them later in **Settings → Student Tracker**.\n2. On **Courses**, use **Add course** for each class, with its grade components and weights from the syllabus. Setup makes your current term; use **New term** when the next one starts.\n3. Add assessments under each component. Type scores in place as they come back.\n4. **Money → Accounts → Add account** for each place your money is, and **Money → Budget → Add category** for what you spend on.\n\nTo look around first, run **Student Tracker: Load sample data** from the command palette. **Remove sample data** moves only the sample notes to the trash.\n\n## How grades are worked out\n- **Locked in, still open, lost:** the grade bar on a course. Locked in is what your scores have secured, still open is what unscored work can add, and lost can't come back. A blank score never counts as zero, and neither does one that isn't a plain number, such as `88/100`. Review lists those. Tables call locked in \"Earned So Far\".\n- **Projected:** your average on scored work, weighted by component and scaled to 100%. It assumes the rest goes the same way.\n- **Official:** the grade your school records. It replaces the calculated one.\n- **Cutoffs:** each course can list the minimum percentage for each grade (Edit course). Courses without their own cutoffs use the defaults in Settings. No grade is calculated where the cutoffs can't decide it; nothing is assumed.\n- **Term average** (GPA, GWA, QPI or whatever you call it): grade points × units, divided by graded units. Withdrawals leave a course out entirely. Other non-grades, such as incomplete, count as units without a grade.\n- **Honors** are optional. Add bands in Settings; a term with no graded units has no average and no honors.\n- **Estimates** for work not yet returned live in `Academics/Grade estimates.json`. They're never copied into your notes, and they're ignored once a real score is recorded.\n\n## Classes and absences\n- Add class times in **Edit course**. Your week then shows on Courses, and today's classes on Home, including on holidays. Absences show on the course after that.\n- **Mark absent** adds today to a course, and **Another date** adds any other day. The limit is the one you type; nothing is assumed about your school's rule.\n\n## Money\n- **Balance:** starting balance + income + refunds − expenses + transfers in − transfers out, plus or minus balance adjustments.\n- **Free to spend:** balance minus money set aside in savings goals. Money owed to you is kept apart.\n- **Transfers** between your own accounts are never income or spending.\n- **Balance adjustments** (a category of kind Adjustment) correct an account to match its app. They're never income, spending or budget.\n- **Check balance** on Accounts compares an account with what your bank or e-wallet app shows. It changes no balance. Don't store passwords, PINs or card numbers in this vault.\n- **Bills** roll their next due date forward from the first due date and how often they repeat. **Mark paid** logs a normal expense. A repeating bill you missed shows as overdue until halfway to the next one, then the tracker assumes you settled it and stops counting it.\n- **A day until your next allowance:** free to spend, minus unpaid bills due before that date, divided by the days left, counting today. Without a date there is no daily figure.\n- **Budget** has its own daily figure: what is left of this month's limits, divided by the days left in the month.\n\n## Dates and the calendar\n- To type a to-do in the Inbox yourself, start a line with `- [ ]`. For a date, end it with `due` and the date, such as `due 2030-03-10`.\n- Items with a date show on the Calendar: class work, exams, to-dos from the Inbox with a due date, and each bill at its next due date.\n- Days left and due status are worked out when a page is shown and aren't saved. A few saved figures do move with the date, such as a bill's next due date and this month's spending.\n- Pasting assessment rows reads dates as set in Settings; `2030-03-04` always works.\n\n## More than one device\nYour grading system, terms and currency are kept in `Student Tracker settings.md`, so every device works out the same grades. You don't need to edit it. If it is deleted, can't be read, doesn't match your grades, or has its grading part edited by hand, the tracker stops updating calculated grades and balances and tells you what to do. What you type is still saved. Keep the plugin at the same version on every device.\n\n## Your data\nEvery record is a Markdown note with properties in `Academics/Data` and `Finance/Data`. The plugin writes calculated properties (grades, balances) and updates them when their inputs change; edit the inputs, not those. **Export all data as CSV** writes one file per table to `System/Exports`.\n",
+ "Home.md": "---\ncssclasses: [hq-page, wide, hq-home-page]\n---\n```tracker\nheader\ntitle: {status}\nactions: expense, task\nbuttons: split\n```\n\n```tracker\nhome\n```\n",
+ "Inbox.md": "---\ncssclasses: [hq-page, hq-editable]\n---\n```tracker\nheader\ntitle: Inbox\nsubtitle: Personal to-dos. Graded work goes in Add task\nactions: task\n```\nAdd to-dos on Tasks and they show up here. The Guide says how to type them yourself.\n\n\n",
+ "Review.md": "---\ncssclasses: [hq-page, wide]\n---\n```tracker\nheader\ntitle: Review\nsubtitle: Things that need a decision\n```\n\n```tracker\nreview\n```\n"
+};
 
-class TransactionModal extends Modal {
-  constructor(plugin) { super(plugin.app); this.plugin = plugin; this.v = { type: 'Expense', date: todayStr(), amount: '', description: '', account: window.localStorage.getItem('hq-last-account') || null, to_account: null, category: null, savings_goal: null, notes: '' }; }
-  onOpen() { this.titleEl.setText('Add transaction'); this.modalEl.addClass('hq-modal'); this.modalEl.addClass('hq-modal-txn'); this.scope.register(['Mod'], 'Enter', (e) => { e.preventDefault(); if (!this.saving) this.save(false); return false; }); this.draw(); }
-  draw() {
-    const { contentEl: c } = this; c.empty();
-    const R = this.plugin.collect(); const v = this.v;
-    const seg = c.createDiv({ cls: 'hq-seg' });
-    const SHORT = { 'Savings Deposit': 'To savings', 'Savings Withdrawal': 'From savings' };
-    for (const t of TXN_TYPES) { const b = seg.createEl('button', { text: SHORT[t] || t, cls: v.type === t ? 'is-active' : '', attr: { title: t } }); b.addEventListener('click', () => { v.type = t; this.draw(); }); }
-    new Setting(c).setName(amountLabel('Amount')).addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = '0.01'; x.setValue(String(v.amount)).onChange((s) => (v.amount = s)); window.setTimeout(() => x.inputEl.focus(), 30); });
-    new Setting(c).setName('Description').addText((x) => x.setValue(v.description).onChange((s) => (v.description = s)));
-    new Setting(c).setName('Date').addText((x) => { x.inputEl.type = 'date'; x.setValue(v.date).onChange((s) => (v.date = s)); });
-    const pick = (name, key, list, label) => new Setting(c).setName(name).addDropdown((dd) => { dd.addOption('', '—'); for (const [r, l] of list) dd.addOption(r.path, l); dd.setValue(v[key] || '').onChange((s) => (v[key] = s || null)); });
-    const accts = options(R.accounts, 'account');
-    pick(v.type === 'Transfer' ? 'From account' : 'Account', 'account', accts);
-    if (v.type === 'Transfer') pick('To account', 'to_account', accts);
-    if (v.type === 'Savings Deposit' || v.type === 'Savings Withdrawal') pick('Savings goal', 'savings_goal', options(R.goals.filter((g) => g.fm.goal), 'goal'));
-    const kind = v.type === 'Income' ? 'Income' : v.type === 'Expense' || v.type === 'Refund' ? 'Expense' : null;
-    pick('Category' + (kind ? '' : ' (optional)'), 'category', options(kind ? R.categories.filter((k) => k.fm.kind === kind || k.fm.kind === 'Adjustment') : R.categories, 'category'));
-    new Setting(c).setName('Notes').addText((x) => x.setValue(v.notes).onChange((s) => (v.notes = s)));
-    this.msg = c.createDiv({ cls: 'hq-form-msg' });
-    const foot = c.createDiv({ cls: 'hq-form-foot' });
-    foot.createSpan({ cls: 'hq-faint', text: '⌘↵ to save' });
-    const save = foot.createEl('button', { text: 'Save transaction', cls: 'mod-cta' }); save.addEventListener('click', () => this.save(false));
-    const again = foot.createEl('button', { text: 'Save and add another' }); again.addEventListener('click', () => this.save(true));
-  }
-  async save(again) {
-    if (this.saving) return; this.saving = true;
-    try { await this._save(again); } finally { this.saving = false; }
-  }
-  async _save(again) {
-    const v = this.v, R = this.plugin.collect();
-    const fm = { date: v.date, type: v.type, amount: v.amount === '' ? null : Number(v.amount), account: v.account ? [v.account] : [], to_account: v.to_account ? [v.to_account] : [], category: v.category ? [v.category] : [], savings_goal: v.savings_goal ? [v.savings_goal] : [] };
-    const chk = HQCore.txnDerived({ fm }).fix;
-    if (!(fm.amount > 0)) { this.msg.setText('Enter an amount greater than zero.'); return; }
-    if (chk !== 'OK') { this.msg.setText(chk); return; }
-    const find = (list, p) => list.find((r) => r.path === p);
-    const L = (list, p, key) => { const r = p && find(list, p); return r ? this.plugin.linkTo(r, r.fm[key] || r.path.split('/').pop().replace(/\.md$/, '')) : null; };
-    const desc = v.description.trim() || v.type;
-    await this.plugin.createRecord(DB.transactions, `${v.date} ${desc}`, [
-      ['description', desc], ['date', v.date], ['type', v.type], ['amount', fm.amount],
-      ['category', L(R.categories, v.category, 'category')], ['account', L(R.accounts, v.account, 'account')],
-      ['to_account', L(R.accounts, v.to_account, 'account')], ['savings_goal', L(R.goals, v.savings_goal, 'goal')], ['notes', v.notes.trim() || null],
-    ]);
-    if (v.account) window.localStorage.setItem('hq-last-account', v.account);
-    new Notice(`Saved: ${v.type} ${fmtMoney(fm.amount)}`);
-    if (again) { this.v = Object.assign({}, v, { amount: '', description: '', notes: '' }); this.draw(); } else this.close();
+// =====================================================================
+// Shared settings and tracker pages.
+//
+// Grading, currency and region live in one note in the vault, so every device
+// that syncs it agrees. The last settings that worked are also kept in this
+// device's plugin data. Calculated values are written into notes only while
+// the shared settings are certain (state "ok"). Every other state shows a
+// banner, keeps the stored grades as they are, and offers a way out:
+//   new       no records and no settings yet: setup
+//   unknown   records exist, but this device was never told the settings
+//   missing   the note was here before and is gone (deleted, or not synced yet)
+//   broken    the note cannot be read, or a value in it makes no sense
+//   newer     a newer version of the plugin saved the note: this device must update, and never writes it
+//   edited    the grading part was changed by hand: confirm before using it
+//   clash     the note does not match the grades stored in the vault
+// =====================================================================
+const SHARED_PATH = 'Student Tracker settings.md';
+const SHARED_BODY = `
+Student Tracker keeps the settings that all your devices share in this note. Change them in **Settings → Student Tracker**, not here.
+
+If this note is deleted or edited by mistake, your grades stay as they are. Open any tracker page and choose what to do.
+`;
+const shareReady = (P) => P.share.state === 'ok';
+const shareHeld = (P) => ['unknown', 'missing', 'broken', 'newer', 'edited', 'clash'].includes(P.share.state);
+// Nothing on this device says how grades work here, so no figure can be trusted
+const shareBlind = (P) => shareHeld(P) && !P.hqData.noteSeen;
+const hasRecords = (R) => Object.entries(R).some(([k, l]) => k !== 'dashboard' && l.length);
+const systemRegion = () => { try { return new Intl.NumberFormat().resolvedOptions().locale; } catch (e) { return ''; } };
+
+function yamlBlock(o) {
+  const v = (x) => (x === null ? '' : typeof x === 'string' ? ' ' + JSON.stringify(x) : ' ' + String(x));
+  return ['---', ...Object.entries(o).flatMap(([k, x]) => (Array.isArray(x) ? (x.length ? [`${k}:`, ...x.map((i) => `  -${v(i)}`)] : [`${k}: []`]) : [`${k}:${v(x)}`])), '---', ''].join('\n');
+}
+const FM_RE = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
+// Right after a cold start Obsidian is still reading notes in. Half a vault would fit any settings, so wait for all
+// of it. If a note never gets read, stop waiting after 30 seconds without progress.
+const unread = (P) => P.app.vault.getMarkdownFiles().filter((f) => (f.path === DASHBOARD || Object.values(DB).some((d) => f.path.startsWith(d + '/'))) && !P.app.metadataCache.getFileCache(f)).length;
+async function whenIndexed(P) {
+  for (let last = -1, still = 0; still < 300;) {
+    const n = unread(P); if (!n) return;
+    if (n === last) still++; else { still = 0; last = n; }
+    await new Promise((r) => window.setTimeout(r, 100));
   }
 }
+async function shareRead(P) {
+  const f = P.app.vault.getAbstractFileByPath(SHARED_PATH);
+  if (!(f instanceof TFile)) return null;
+  const text = await P.app.vault.read(f), m = FM_RE.exec(text);
+  let fm = null; try { fm = m ? parseYaml(m[1]) : null; } catch (e) { fm = null; }
+  return Object.assign({ text }, HQCore.settingsFromNote(fm));
+}
+// Use settings on this device and remember them as the last ones that worked
+async function shareAdopt(P, s) {
+  Object.assign(CFG, s, { onboarded: true, noteSeen: true });
+  const key = HQCore.gradingKey(CFG); if (CFG.rescale && CFG.rescale !== key) CFG.rescale = null;
+  FMT_CACHE.clear(); P.share = { state: 'ok', problems: [], pending: null, text: P.share.text, key };
+  keepGood(P); await P.saveData(P.hqData);
+}
+// The last settings that worked, to go back to when a change is refused
+function keepGood(P) { const s = HQCore.settingsFromNote(HQCore.noteFromSettings(CFG)).settings; if (s) P.goodSettings = deepCopy(s); }
+// Settings that could not be read back are never saved. The message says what to change.
+class SettingsError extends Error { constructor(problems) { super(problems.join(' ')); this.problems = problems; } }
+// Write the current settings to the note. Text you added below the settings is kept.
+// `approved` means a person chose these settings knowing they do not match the stored grades. So does changing
+// the grading here. Only then may stored grades be replaced (CFG.rescale, kept until every note is done).
+// `approved` = 'chosen' means a person picked these settings while saving was on hold, and they fit the grades.
+async function shareSave(P, approved) {
+  const refuse = (why) => { if (P.goodSettings) Object.assign(CFG, deepCopy(P.goodSettings)); FMT_CACHE.clear(); throw new SettingsError([why]); };
+  if (P.share.state === 'newer') refuse(SHARE_TEXT.newer[1]);
+  // On hold, a change made elsewhere (a Settings window left open, say) must not settle the question by accident
+  if (shareHeld(P) && !approved) refuse('Saving is paused. Open Home or Settings and choose which settings are right first.');
+  // A note that arrived a moment ago has not been looked at yet, so it is not written over
+  const now = await shareRead(P), top = (t) => (FM_RE.exec(t || '') || [''])[0].trim();
+  if (now && shareReady(P) && P.share.text && top(now.text) !== top(P.share.text)) refuse('The settings just changed on another device. Look at them, then try again.');
+  if (!CFG.locale) CFG.locale = systemRegion(); // a blank region means something different on each device
+  const block = yamlBlock(HQCore.noteFromSettings(CFG)), back = HQCore.settingsFromNote(parseYaml(FM_RE.exec(block)[1]));
+  if (!back.settings) throw new SettingsError(back.problems);
+  const f = P.app.vault.getAbstractFileByPath(SHARED_PATH);
+  const put = (old) => { const t = block + (FM_RE.test(old) ? old.replace(FM_RE, '') : old); P.share.text = t; return t; };
+  if (f instanceof TFile) await P.app.vault.process(f, put);
+  else await P.app.vault.create(SHARED_PATH, put(SHARED_BODY));
+  CFG.noteSeen = true;
+  const key = HQCore.gradingKey(CFG); if (approved === true || (P.share.key && P.share.key !== key)) CFG.rescale = key;
+  P.share.key = key; P.share.state = 'ok'; P.share.problems = []; P.share.pending = null; keepGood(P);
+  await P.saveData(P.hqData);
+}
+// Decide what a note that was just read means for this device
+async function shareJudge(P, got) {
+  const s = P.share, hold = (state, problems) => { s.state = state; s.problems = problems || []; s.pending = got.settings; };
+  s.text = got.text;
+  if (!got.settings) return hold(got.newer ? 'newer' : 'broken', got.problems);
+  if (!got.checked) return hold('edited');
+  await whenIndexed(P);
+  const fit = HQCore.gradesFit(P.collect(), got.settings.grading);
+  const mine = CFG.rescale && CFG.rescale === HQCore.gradingKey(got.settings); // chosen here, and still being applied
+  if (fit.clash.length && !mine) return hold('clash', fit.clash);
+  await shareAdopt(P, got.settings);
+}
+async function shareStart(P) {
+  keepGood(P);
+  try { await shareDecide(P); } catch (e) { console.error('Student Tracker: settings note', e); P.share.state = 'broken'; P.share.problems = e.problems || ['The note could not be opened.']; }
+}
+async function shareDecide(P) {
+  const got = await shareRead(P);
+  if (got) return shareJudge(P, got);
+  await whenIndexed(P);
+  const R = (P.records = P.collect()), raw = P.savedRaw;
+  if (CFG.noteSeen) { P.share.state = 'missing'; return; }
+  if (!hasRecords(R)) { P.share.state = 'new'; return; }
+  // Upgrading from a version without the note: start it from this device's own settings, if they
+  // were really set here or already explain the stored grades, and nothing contradicts them
+  const fit = HQCore.gradesFit(R, CFG.grading);
+  if (raw && raw.grading && !fit.clash.length && (raw.onboarded === true || fit.agree > 0)) { await shareSave(P); return; }
+  P.share.state = 'unknown'; P.share.problems = raw && raw.onboarded ? fit.clash : [];
+}
+// The note was created, edited, synced, renamed or deleted
+function shareChanged(P) {
+  P.shareQ = (P.shareQ || Promise.resolve()).then(async () => {
+    const got = await shareRead(P);
+    if (got && got.text === P.share.text && shareReady(P)) return; // our own save
+    if (got) await shareJudge(P, got); else if (P.share.state !== 'new') { P.share.state = CFG.noteSeen ? 'missing' : 'unknown'; P.share.problems = []; P.share.pending = null; P.share.text = null; }
+    await P.recompute();
+  }).catch((e) => { console.error('Student Tracker: settings note', e); P.share.state = 'broken'; P.share.problems = ['The note could not be opened.']; });
+  return P.shareQ;
+}
+// A clash can settle itself: another device changed the scale, and its new grades have now synced too
+// Stored grades that do not fit the settings in use were worked out somewhere else, such as on a device whose new
+// settings have not arrived yet. Hold, and keep the settings in use ready in case the grades come back.
+function shareGuard(P) {
+  if (CFG.rescale) return;
+  const fit = HQCore.gradesFit(P.records, CFG.grading, P.cutsEdited); if (!fit.clash.length) return;
+  Object.assign(P.share, { state: 'clash', problems: fit.clash, pending: HQCore.settingsFromNote(HQCore.noteFromSettings(CFG)).settings });
+}
+async function shareRecheck(P) {
+  if (P.share.pending && !HQCore.gradesFit(P.records, P.share.pending.grading).clash.length) { await shareAdopt(P, P.share.pending); }
+}
 
-class TaskModal extends Modal {
-  constructor(plugin) { super(plugin.app); this.plugin = plugin; this.v = { title: '', course: null, component: null, date: '', submission: '', raw: '', total: '', done: false }; }
-  onOpen() { this.titleEl.setText('Add academic task'); this.modalEl.addClass('hq-modal'); this.modalEl.addClass('hq-modal-task'); this.scope.register(['Mod'], 'Enter', (e) => { e.preventDefault(); if (!this.saving) this.save(false); return false; }); this.draw(); }
-  draw() {
-    const { contentEl: c } = this; c.empty();
-    const R = this.plugin.collect(); const v = this.v;
-    new Setting(c).setName('Task').addText((x) => { x.setValue(v.title).onChange((s) => (v.title = s)); window.setTimeout(() => x.inputEl.focus(), 30); });
-    new Setting(c).setName('Course').addDropdown((dd) => { dd.addOption('', '—'); for (const [r, l] of options(R.courses.filter((x) => inActiveTerm(this.plugin, x)), 'course_code')) dd.addOption(r.path, l); dd.setValue(v.course || '').onChange((s) => { v.course = s || null; v.component = null; this.draw(); }); });
-    const comps = R.components.filter((g) => v.course && (g.fm.course || []).includes(v.course));
-    new Setting(c).setName('Grade component').setDesc(v.course ? '' : 'Pick a course first').addDropdown((dd) => { dd.addOption('', '—'); for (const [r, l] of options(comps, 'component')) dd.addOption(r.path, `${l}${r.fm.weight ? ' (' + Math.round(r.fm.weight * 1000) / 10 + '%)' : ''}`); dd.setValue(v.component || '').onChange((s) => (v.component = s || null)); });
-    new Setting(c).setName('Due date').addText((x) => { x.inputEl.type = 'date'; x.setValue(v.date).onChange((s) => (v.date = s)); });
-    if (CFG.submissionTypes.length) new Setting(c).setName('Submission').addDropdown((dd) => { dd.addOption('', '—'); for (const s of CFG.submissionTypes) dd.addOption(s, s); dd.setValue(v.submission).onChange((s) => (v.submission = s)); });
-    new Setting(c).setName('Score').setDesc('Optional: raw / total').addText((x) => { x.inputEl.type = 'number'; x.setPlaceholder('raw').setValue(v.raw).onChange((s) => (v.raw = s)); }).addText((x) => { x.inputEl.type = 'number'; x.setPlaceholder('total').setValue(v.total).onChange((s) => (v.total = s)); });
-    new Setting(c).setName('Done').addToggle((t) => t.setValue(v.done).onChange((b) => (v.done = b)));
-    this.msg = c.createDiv({ cls: 'hq-form-msg' });
-    const foot = c.createDiv({ cls: 'hq-form-foot' });
-    foot.createSpan({ cls: 'hq-faint', text: '⌘↵ to save' });
-    const save = foot.createEl('button', { text: 'Save task', cls: 'mod-cta' }); save.addEventListener('click', () => this.save(false));
-    const again = foot.createEl('button', { text: 'Save and add another' }); again.addEventListener('click', () => this.save(true));
+const SHARE_TEXT = {
+  unknown: ['This device does not know your grading settings yet', 'Your grades are safe and nothing has been changed. If you use Student Tracker on another device, update it there, open it once, and let your vault sync. Otherwise choose your settings here.'],
+  missing: ['The settings note is missing', 'Your grades are safe. If your vault is still syncing, wait a moment. If the note was deleted, put it back.'],
+  broken: ['The settings note cannot be read', 'Your grades are safe and stay as they are until this is fixed.'],
+  newer: ['Update Student Tracker on this device', 'Another device saved the settings with a newer version. Your grades are safe and stay as they are here until you update.'],
+  edited: ['The grading settings were edited by hand', 'Your grades have not been recalculated. Was this change on purpose?'],
+  clash: ['Your settings do not match your stored grades', 'Two devices may have used different settings, or a course lost its cutoffs. Nothing has been changed. Choose which settings are right. Grades that do not fit them will be worked out again or left blank.'],
+};
+// Records were added before setup was done, and no grade is stored yet: this is a new student, not a second device
+const setupSkipped = (P) => P.share.state === 'unknown' && !CFG.onboarded && !P.records.courses.some((c) => !blank(c.fm.final_grade) || !blank(c.fm.calc_grade));
+function shareBanner(el, P, after) {
+  const s = P.share, fresh = setupSkipped(P), t = fresh ? ['Finish setup to see your courses', 'Choose your grading system, so your grades can be worked out. What you have added is saved.'] : SHARE_TEXT[s.state]; if (!t) return;
+  const b = el.createDiv({ cls: 'hq-hold', attr: { role: 'alert' } });
+  b.createEl('strong', { text: t[0] }); b.createEl('p', { text: t[1] });
+  if (s.state === 'newer') return; // nothing here may write the note
+  if (s.problems.length) b.createEl('p', { cls: 'hq-hold-why', text: s.state === 'broken' ? s.problems.slice(0, 3).join(' ') : `Grades that do not match: ${s.problems.slice(0, 5).join(', ')}${s.problems.length > 5 ? ` and ${s.problems.length - 5} more` : ''}.` });
+  const bar = b.createDiv({ cls: 'hq-hold-acts' });
+  const btn = (text, run, main) => { const x = bar.createEl('button', { cls: main ? 'mod-cta' : '', text }); x.addEventListener('click', async () => { x.disabled = true; try { await run(); } catch (e) { console.error(e); new Notice(e.problems ? `Not saved. ${e.message}` : 'Could not save the settings note'); } x.disabled = false; if (after) after(); }); };
+  const known = CFG.noteSeen || CFG.onboarded;
+  // Grades are only replaced from a banner that has already said they do not match
+  const told = s.state === 'clash' || (s.state === 'unknown' && s.problems.length > 0);
+  // Only the settings that were picked stay in line. Declined ones must not come back by themselves later.
+  const fits = (x) => { const fit = HQCore.gradesFit(P.collect(), x.grading); if (told || !fit.clash.length) return true; Object.assign(s, { state: 'clash', problems: fit.clash, pending: x === CFG ? deepCopy(P.goodSettings) : x }); rerender(P); return false; };
+  const other = s.pending && !(s.state === 'clash' && HQCore.gradingKey(s.pending) === HQCore.gradingKey(CFG)); // the note says something else
+  if (other) btn(s.state === 'edited' ? 'Use the edited settings' : 'Use the settings in the note', async () => { if (!fits(s.pending)) return; await shareAdopt(P, s.pending); await P.saveSettings(told ? true : 'chosen'); }, !known);
+  if (known) btn(s.state === 'missing' ? 'Put it back' : s.state === 'unknown' ? 'Use this device’s settings' : 'Keep the last working settings', async () => { if (fits(CFG)) await P.saveSettings(told ? true : 'chosen'); }, true);
+  if (!known || ['unknown', 'broken'].includes(s.state) || (s.state === 'clash' && !other)) btn(fresh ? 'Finish setup' : 'Choose settings', async () => new SetupModal(P).open(), !known && !s.pending);
+}
+
+// ---------- pages ----------
+// PAGES is filled in by build.sh from vault/: the notes and tables that make up the tracker's screens.
+// If your vault already has a different note at one of these paths, ours goes in this folder instead.
+const ALT_ROOT = 'Student Tracker/';
+const pageOf = (path) => (path.startsWith(ALT_ROOT) && path.slice(ALT_ROOT.length) in PAGES ? path.slice(ALT_ROOT.length) : path);
+function pagePath(P, path) { return path in PAGES && P.app.vault.getAbstractFileByPath(ALT_ROOT + path) ? ALT_ROOT + path : path; }
+// Is the note at a page's path our page, or a note of yours that happens to have the same name?
+async function isOurPage(P, page) {
+  const f = P.app.vault.getAbstractFileByPath(pagePath(P, page)); if (!f) return false;
+  if (f.path !== page || !page.endsWith('.md') || page === DASHBOARD) return true; // tables and the month setting are only ever ours
+  const css = [].concat(((P.app.metadataCache.getFileCache(f) || {}).frontmatter || {}).cssclasses || []);
+  return css.includes('hq-page') || /```tracker/.test(f instanceof TFile ? await P.app.vault.cachedRead(f) : '');
+}
+async function openPath(P, path, newTab) {
+  // Obsidian would create a blank note for a missing page; offer the real one instead
+  if (path in PAGES && !(await isOurPage(P, path))) { await offerPages(P, true, path); return; }
+  await P.app.workspace.openLinkText(pagePath(P, path), '', !!newTab);
+}
+const missingPages = (P) => Object.keys(PAGES).filter((p) => !P.app.vault.getAbstractFileByPath(pagePath(P, p)));
+// What would be created, and where. A path already used by another note is never written to.
+async function planPages(P) {
+  const out = [];
+  for (const p of Object.keys(PAGES)) {
+    if (await isOurPage(P, p)) continue;
+    const taken = !!P.app.vault.getAbstractFileByPath(p);
+    out.push({ page: p, path: taken ? ALT_ROOT + p : p, taken });
   }
-  async save(again) {
-    if (this.saving) return; this.saving = true;
-    try { await this._save(again); } finally { this.saving = false; }
+  return out;
+}
+async function createPages(P, plan) {
+  let n = 0;
+  for (const x of plan) {
+    if (P.app.vault.getAbstractFileByPath(x.path)) continue;
+    let folder = '';
+    for (const part of x.path.split('/').slice(0, -1)) { folder = folder ? `${folder}/${part}` : part; if (!P.app.vault.getAbstractFileByPath(folder)) await P.app.vault.createFolder(folder); }
+    await P.app.vault.create(x.path, PAGES[x.page]); n++;
   }
-  async _save(again) {
-    const v = this.v, R = this.plugin.collect();
-    if (!v.title.trim()) { this.msg.setText('Give the task a name.'); return; }
-    if (!v.course) { this.msg.setText('Pick a course so the task counts toward its grade.'); return; }
-    const course = R.courses.find((r) => r.path === v.course), comp = R.components.find((r) => r.path === v.component);
-    await this.plugin.createRecord(DB.tasks, `${v.date ? v.date + ' ' : ''}${v.title.trim()}`, [
-      ['title', v.title.trim()], ['date', v.date || null],
-      ['course', this.plugin.linkTo(course, course.fm.course_code)], ['component', comp ? this.plugin.linkTo(comp, comp.fm.component) : null],
-      ['submission', v.submission || null], ['done', v.done], ['raw_score', v.raw === '' ? null : Number(v.raw)], ['total_score', v.total === '' ? null : Number(v.total)], ['allDay', true],
-    ]);
-    new Notice('Task added');
-    if (again) { this.v = Object.assign({}, v, { title: '', date: '', raw: '', total: '', done: false }); this.draw(); } else this.close();
-  }
+  return n;
+}
+async function offerPages(P, asked, then) {
+  const plan = await planPages(P);
+  if (!plan.length) { if (then) P.open(then); else if (asked) new Notice('Every tracker page is already in this vault.'); return; }
+  const taken = plan.filter((x) => x.taken).length;
+  new ConfirmModal(P, {
+    title: plan.length === 1 ? 'Create 1 tracker page?' : `Create ${plan.length} tracker pages?`, confirm: plan.length === 1 ? 'Create page' : 'Create pages',
+    body: ['These notes are the tracker’s screens. Nothing you already have is changed or replaced.', ...(taken ? [taken === 1 ? 'You already have a note with one of these names, so ours goes in the "Student Tracker" folder.' : `You already have notes with ${taken} of these names, so ours go in the "Student Tracker" folder.`] : [])],
+    list: plan.map((x) => x.path), note: 'You can delete them any time',
+    run: async () => { const n = await createPages(P, plan); new Notice(n === 1 ? 'Created 1 page' : `Created ${n} pages`); P.open(then || 'Home.md'); },
+  }).open();
 }
 // =====================================================================
 // Settings: school, grading system, terms, money and dates; the settings
@@ -1282,11 +1547,16 @@ const DEFAULT_SETTINGS = {
   datePaste: 'MDY', // how pasted dates like 03/04/2030 are read: MDY or DMY
   submissionTypes: ['In person', 'Online'],
   onboarded: false,
+  setupLater: false, // this device only: setup was put off
+  rescale: null, // this device only: the grading a person chose here, while stored grades are being moved to it
+  noteSeen: false, // this device only: the shared settings note has been read or written here
   dismissed: {},
 };
 // The live settings object (the plugin's saved data). Replaced on load.
 let CFG = deepCopy(DEFAULT_SETTINGS);
 
+const validCurrency = (c) => !c || /^[A-Z]{3}$/.test(c);
+const validRegion = (r) => { if (!r) return true; try { new Intl.NumberFormat(r); return true; } catch (e) { return false; } };
 function normalizeSettings(raw) {
   const s = Object.assign(deepCopy(DEFAULT_SETTINGS), raw || {});
   const base = HQCore.GRADING_PRESETS[s.gradingPreset] || HQCore.GRADING_PRESETS.gpa4;
@@ -1294,6 +1564,10 @@ function normalizeSettings(raw) {
   if (!Array.isArray(s.grading.scale)) s.grading.scale = deepCopy(base.scale);
   if (!Array.isArray(s.grading.honors)) s.grading.honors = [];
   if (!Array.isArray(s.grading.dropped)) s.grading.dropped = ['W'];
+  // Values an older version accepted but the settings note cannot hold. They already had no effect.
+  if (!validCurrency(s.currency)) s.currency = '';
+  if (!validRegion(s.locale)) s.locale = '';
+  const seen = new Set(); s.grading.scale = s.grading.scale.filter((r) => { const k = String((r && r.label) || '').toUpperCase(); if (!k) return true; if (seen.has(k)) return false; seen.add(k); return true; });
   if (!Array.isArray(s.termPeriods) || !s.termPeriods.length) s.termPeriods = TERM_PRESETS.semesters.periods.slice();
   if (!Array.isArray(s.submissionTypes)) s.submissionTypes = [];
   if (!s.dismissed || typeof s.dismissed !== 'object') s.dismissed = {};
@@ -1389,10 +1663,28 @@ function emptyState(parent, text, action) {
 // =====================================================================
 class TrackerSettingTab extends PluginSettingTab {
   constructor(app, plugin) { super(app, plugin); this.plugin = plugin; }
-  async save(redraw) { await this.plugin.saveSettings(); if (redraw) this.display(); }
+  // Typing saves once, shortly after the last key; buttons and menus save at once
+  async save(redraw) {
+    window.clearTimeout(this.saveT); this.saveT = 0;
+    if (redraw) { await this.put(); this.display(); return; }
+    this.saveT = window.setTimeout(() => { this.saveT = 0; this.put(); }, 600);
+  }
+  // If a value cannot be saved, say why and go back to what the note holds, so grades never use it
+  async put() {
+    try { await this.plugin.saveSettings(); } catch (e) {
+      console.error(e); new Notice(e.problems ? `Not saved. ${e.message}` : 'Could not save the settings note', 8000);
+      if (!e.problems) return;
+      if (this.plugin.goodSettings) Object.assign(CFG, deepCopy(this.plugin.goodSettings));
+      FMT_CACHE.clear(); await this.plugin.recompute(); if (this.containerEl.isConnected) this.display();
+    }
+  }
+  hide() { if (this.saveT) { window.clearTimeout(this.saveT); this.saveT = 0; this.put(); } super.hide && super.hide(); }
   display() {
     const c = this.containerEl; c.empty();
     const P = this.plugin;
+    // While the shared settings are in question, settle that first: a change here could overwrite the right ones
+    if (shareHeld(P)) { shareBanner(c, P, () => this.display()); return; }
+    c.createDiv({ cls: 'setting-item-description', text: `These settings are kept in the note "${SHARED_PATH}", so every device that syncs this vault uses the same ones.` });
 
     new Setting(c).setName('School').setDesc('Shown on Home. Optional.').addText((t) => t.setPlaceholder('School name').setValue(CFG.schoolName).onChange(async (v) => { CFG.schoolName = v.trim(); await this.save(); }));
 
@@ -1452,10 +1744,10 @@ class TrackerSettingTab extends PluginSettingTab {
 
     // ---- money and dates ----
     new Setting(c).setName('Money and dates').setHeading();
-    const curSet = new Setting(c).setName('Currency').addText((t) => t.setPlaceholder('e.g. USD, EUR, PHP').setValue(CFG.currency).onChange(async (v) => { CFG.currency = v.trim().toUpperCase(); FMT_CACHE.clear(); curSet.setDesc(curDesc()); await this.save(); }));
+    const curSet = new Setting(c).setName('Currency').addText((t) => t.setPlaceholder('e.g. USD, EUR, PHP').setValue(CFG.currency).onChange(async (v) => { const code = v.trim().toUpperCase(); if (!validCurrency(code)) { curSet.setDesc('Not saved yet. Type a three-letter code such as PHP, or leave it blank.'); return; } CFG.currency = code; FMT_CACHE.clear(); curSet.setDesc(curDesc()); await this.save(); }));
     const curDesc = () => `Three-letter code. Blank shows plain numbers. Example: ${fmtMoney(1234.5)}`;
     curSet.setDesc(curDesc());
-    const locSet = new Setting(c).setName('Language and region').addText((t) => t.setPlaceholder('system default').setValue(CFG.locale).onChange(async (v) => { CFG.locale = v.trim(); FMT_CACHE.clear(); locSet.setDesc(locDesc()); await this.save(); }));
+    const locSet = new Setting(c).setName('Language and region').addText((t) => t.setPlaceholder('system default').setValue(CFG.locale).onChange(async (v) => { if (!validRegion(v.trim())) { locSet.setDesc('Not saved yet. Type a code such as en-PH or en-US, or leave it blank.'); return; } CFG.locale = v.trim(); FMT_CACHE.clear(); locSet.setDesc(locDesc()); await this.save(); }));
     const locDesc = () => `For dates and numbers, such as en-US or en-GB. Example: ${fmtDate(new Date(), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}`;
     locSet.setDesc(locDesc());
     new Setting(c).setName('Week starts on').addDropdown((d) => { d.addOption('0', 'Sunday'); d.addOption('1', 'Monday'); d.setValue(String(CFG.weekStart)).onChange(async (v) => { CFG.weekStart = Number(v); await this.save(); }); });
@@ -1467,6 +1759,8 @@ class TrackerSettingTab extends PluginSettingTab {
     const n = sampleFiles(P).length;
     new Setting(c).setName('Sample data').setDesc(n ? `${n} sample notes are in the vault. Removing them moves only notes marked as sample to the trash.` : 'Made-up courses, scores and transactions to try things out. Every sample note is marked, so it can be removed in one step.')
       .addButton((b) => b.setButtonText(n ? 'Remove sample data' : 'Load sample data').onClick(() => (n ? clearSample(P, () => this.display()) : loadSample(P).then(() => this.display()))));
+    const miss = missingPages(P).length;
+    new Setting(c).setName('Pages').setDesc(miss ? `${miss} tracker pages are not in this vault.` : 'Every tracker page is in this vault.').addButton((b) => b.setButtonText('Create missing pages').onClick(() => offerPages(P, true)));
     new Setting(c).setName('Setup').setDesc('Walk through the first-run steps again.').addButton((b) => b.setButtonText('Open setup').onClick(() => new SetupModal(P).open()));
   }
 }
@@ -1478,7 +1772,8 @@ class SetupModal extends Modal {
   constructor(plugin) {
     super(plugin.app); this.plugin = plugin; this.step = 0;
     const y = new Date().getFullYear(), m = new Date().getMonth();
-    this.v = { school: CFG.schoolName, preset: CFG.gradingPreset, termPreset: CFG.termPreset, periods: CFG.termPeriods.join(', '), year: String(m < 6 ? y - 1 : y), period: '0', currency: CFG.currency, account: '', balance: '', category: '', limit: '', course: '', title: '', units: '' };
+    const t = ((activeTermRec(plugin) || {}).rec || { fm: {} }).fm;
+    this.v = { start: String(t.start || ''), end: String(t.end || ''), school: CFG.schoolName, preset: CFG.onboarded || CFG.noteSeen ? CFG.gradingPreset : '', termPreset: CFG.termPreset, periods: CFG.termPeriods.join(', '), year: String(m < 6 ? y - 1 : y), period: '0', currency: CFG.currency, account: '', balance: '', category: '', limit: '', course: '', title: '', units: '' };
   }
   onOpen() { this.modalEl.addClass('hq-modal'); this.modalEl.addClass('hq-setup'); this.draw(); }
   onClose() { this.contentEl.empty(); }
@@ -1489,12 +1784,12 @@ class SetupModal extends Modal {
     const text = (name, key, o = {}) => new Setting(c).setName(name).setDesc(o.desc || '').addText((x) => { if (o.type) x.inputEl.type = o.type; x.setPlaceholder(o.ph || '').setValue(v[key]).onChange((s) => (v[key] = s)); });
     if (this.step === 0) {
       text('School', 'school', { ph: 'Optional' });
-      new Setting(c).setName('Grading system').setDesc('You can adjust the scale, add cutoffs and honors later in Settings.').addDropdown((d) => { for (const [k, l] of GRADING_CHOICES.filter(([k]) => k !== 'custom')) d.addOption(k, l); d.setValue(HQCore.GRADING_PRESETS[v.preset] ? v.preset : 'gpa4').onChange((s) => (v.preset = s)); });
+      new Setting(c).setName('Grading system').setDesc('You can adjust the scale, add cutoffs and honors later in Settings.').addDropdown((d) => { if (!v.preset) d.addOption('', 'Choose one'); for (const [k, l] of GRADING_CHOICES.filter(([k]) => k !== 'custom' || v.preset === 'custom')) d.addOption(k, l); d.setValue(v.preset).onChange((s) => (v.preset = s)); });
       c.createDiv({ cls: 'hq-form-hint', text: 'Grade cutoffs are not filled in for you, because they differ by school and course. Add them per course from its syllabus, or as defaults in Settings.' });
       const s = c.createDiv({ cls: 'hq-setup-alt' });
       s.appendText('Just looking around? ');
       const b = s.createEl('button', { cls: 'hq-link-btn', text: 'Load sample data instead' });
-      b.addEventListener('click', async () => { await this.applyBasics(); CFG.onboarded = true; await P.saveSettings(); this.close(); await loadSample(P); });
+      b.addEventListener('click', async () => { v.preset = v.preset || CFG.gradingPreset; if (!(await this.applyBasics())) return; CFG.onboarded = true; await P.saveSettings(); this.close(); await loadSample(P); offerPages(P, false, 'Home.md'); });
     } else if (this.step === 1) {
       new Setting(c).setName('Term structure').addDropdown((d) => { for (const [k, x] of Object.entries(TERM_PRESETS)) d.addOption(k, x.label); d.setValue(v.termPreset).onChange((s) => { v.termPreset = s; if (TERM_PRESETS[s].periods) v.periods = TERM_PRESETS[s].periods.join(', '); this.draw(); }); });
       if (v.termPreset === 'custom') text('Periods', 'periods', { desc: 'In order, separated by commas' });
@@ -1502,6 +1797,8 @@ class SetupModal extends Modal {
       c.createDiv({ cls: 'hq-form-hint', text: 'Your current term:' });
       text('School year starts in', 'year', { type: 'number', desc: 'The calendar year the school year begins' });
       new Setting(c).setName('Period').addDropdown((d) => { periods.forEach((p, i) => d.addOption(String(i), p)); d.setValue(v.period).onChange((s) => (v.period = s)); });
+      text('Classes start', 'start', { type: 'date', desc: 'Optional. With both dates, Home shows your whole term.' });
+      text('Classes end', 'end', { type: 'date' });
     } else if (this.step === 2) {
       text('Currency', 'currency', { ph: 'e.g. USD, EUR, PHP', desc: 'Three-letter code. Leave blank for plain numbers.' });
       text('First account', 'account', { ph: 'e.g. Wallet or Bank', desc: 'Optional. More accounts can be added on the Accounts page.' });
@@ -1511,37 +1808,65 @@ class SetupModal extends Modal {
     } else {
       text('Course code', 'course', { ph: 'e.g. CS 101', desc: 'Optional. Add the rest on the Courses page, with grade components from each syllabus.' });
       text('Course title', 'title', { ph: 'e.g. Introduction to Programming' });
-      text('Units or credits', 'units', { type: 'number', ph: '3' });
+      text('Units or credits', 'units', { type: 'number', ph: 'e.g. 3' });
     }
-    this.msg = c.createDiv({ cls: 'hq-form-msg', attr: { role: 'alert' } });
-    const foot = c.createDiv({ cls: 'hq-form-foot' });
+    const foot = c.createDiv({ cls: 'hq-form-foot' }); formMsg(this, foot);
     if (this.step > 0) foot.createEl('button', { text: 'Back' }).addEventListener('click', () => { this.step--; this.draw(); });
-    else foot.createEl('button', { text: 'Later' }).addEventListener('click', () => this.close());
+    else foot.createEl('button', { text: 'Later' }).addEventListener('click', async () => { CFG.setupLater = true; await P.saveData(P.hqData); this.close(); new Notice('You can run setup any time from Settings, Student Tracker.'); });
     const next = foot.createEl('button', { cls: 'mod-cta', text: this.step === steps.length - 1 ? 'Finish' : 'Next' });
     next.addEventListener('click', async () => { next.disabled = true; try { await this.next(); } catch (e) { console.error(e); this.msg.setText('Could not save: ' + e.message); } finally { next.disabled = false; } });
   }
   async applyBasics() {
     const v = this.v;
+    // Never assumed: the wrong system would give wrong averages
+    if (!v.preset) { this.msg.setText('Choose the grading system your school uses.'); return false; }
+    // Grades already stored here must match the chosen scale; the first press explains, a second press goes ahead
+    const pick = v.preset === CFG.gradingPreset ? CFG.grading : HQCore.GRADING_PRESETS[v.preset];
+    const fit = pick ? HQCore.gradesFit(this.plugin.collect(), pick) : { clash: [] };
+    if (fit.clash.length && this.sure !== v.preset) {
+      this.sure = v.preset;
+      this.msg.setText(`The grades stored in this vault do not match this system (${fit.clash.slice(0, 3).join(', ')}). Pick the one your other device uses, or press again to use this one and recalculate every grade.`);
+      return false;
+    }
     CFG.schoolName = v.school.trim();
     if (HQCore.GRADING_PRESETS[v.preset] && v.preset !== CFG.gradingPreset) { CFG.gradingPreset = v.preset; CFG.grading = deepCopy(HQCore.GRADING_PRESETS[v.preset]); }
-    await this.plugin.saveSettings();
+    await this.plugin.saveSettings(fit.clash.length > 0 || 'chosen'); // replacing grades only after the second press
+    return true;
+  }
+  // Create a first record, or correct the one this setup made when someone comes back a step
+  async put(key, dir, list, name, patch, create) {
+    if (!name) return;
+    const P = this.plugin, made = (this.made = this.made || {}), f = made[key] && fileOf(P, made[key]);
+    if (!f) { if (!list.some((r) => String(r.fm[key] || '').toLowerCase() === name.toLowerCase())) made[key] = (await create()).path; return; }
+    await setFm(P, f.path, Object.assign({ [key]: name }, patch));
+    const want = normalizePath(`${dir}/${fileSafe(name)}.md`);
+    if (want !== f.path && !P.app.vault.getAbstractFileByPath(want)) { await P.app.fileManager.renameFile(f, want); made[key] = want; }
   }
   async next() {
     const v = this.v, P = this.plugin;
-    if (this.step === 0) { await this.applyBasics(); this.step++; this.draw(); return; }
+    if (this.step === 0) { if (!(await this.applyBasics())) return; this.step++; this.draw(); return; }
     if (this.step === 1) {
       const periods = v.periods.split(',').map((x) => x.trim()).filter(Boolean);
       const y = Number(v.year);
       if (!periods.length) { this.msg.setText('List at least one period.'); return; }
       if (!(y > 1900 && y < 2200)) { this.msg.setText('Enter the year as four digits.'); return; }
+      if (v.start && v.end && v.end <= v.start) { this.msg.setText('Classes must end after they start.'); return; }
       CFG.termPreset = v.termPreset; CFG.termPeriods = periods; await P.saveSettings();
-      if (!P.records.terms.length) await createTerm(P, y, Math.min(Number(v.period) || 0, periods.length - 1), true);
+      const idx = Math.min(Number(v.period) || 0, periods.length - 1), dates = { start: v.start || null, end: v.end || null };
+      const made = this.madeTerm && fileOf(P, this.madeTerm);
+      if (made) { // came back a step: correct the term this setup made
+        const name = termNameFor(y, idx), want = normalizePath(`${DB.terms}/${fileSafe(name)}.md`);
+        await setFm(P, made.path, Object.assign({ term: name, year: y, school_year: schoolYearText(y), period: periods[idx] || '' }, dates));
+        if (want !== made.path && !P.app.vault.getAbstractFileByPath(want)) { await P.app.fileManager.renameFile(made, want); this.madeTerm = want; }
+      } else if (!P.records.terms.length) this.madeTerm = (await createTerm(P, y, idx, true, dates)).path;
+      else if (activeTermRec(P) && (v.start || v.end)) await setFm(P, activeTermRec(P).path, Object.assign({}, v.start ? { start: v.start } : {}, v.end ? { end: v.end } : {}));
       this.step++; this.draw(); return;
     }
     if (this.step === 2) {
+      if (!validCurrency(v.currency.trim().toUpperCase())) { this.msg.setText('Currency is a three-letter code such as PHP or USD. Leave it blank for plain numbers.'); return; }
       CFG.currency = v.currency.trim().toUpperCase(); FMT_CACHE.clear(); await P.saveSettings();
-      if (v.account.trim() && !P.records.accounts.some((a) => String(a.fm.account || '').toLowerCase() === v.account.trim().toLowerCase())) await createAccount(P, { name: v.account.trim(), kind: 'Liquid', start: numOrNull(v.balance) || 0 });
-      if (v.category.trim() && !P.records.categories.some((k) => String(k.fm.category || '').toLowerCase() === v.category.trim().toLowerCase())) await createCategory(P, { name: v.category.trim(), kind: 'Expense', limit: numOrNull(v.limit) });
+      await this.put('account', DB.accounts, P.records.accounts, v.account.trim(), { starting_balance: numOrNull(v.balance) || 0 }, () => createAccount(P, { name: v.account.trim(), kind: 'Liquid', start: numOrNull(v.balance) || 0 }));
+      await this.put('category', DB.categories, P.records.categories, v.category.trim(), { monthly_limit: numOrNull(v.limit) }, () => createCategory(P, { name: v.category.trim(), kind: 'Expense', limit: numOrNull(v.limit) }));
       this.step++; this.draw(); return;
     }
     if (v.course.trim()) {
@@ -1555,7 +1880,8 @@ class SetupModal extends Modal {
     CFG.onboarded = true; await P.saveSettings();
     this.close();
     new Notice('All set. Add grade components on the Courses page.');
-    P.open(v.course.trim() ? 'Academics/Courses.md' : 'Home.md');
+    const go = v.course.trim() ? 'Academics/Courses.md' : 'Home.md';
+    offerPages(P, false, go); // opens the page at once when none are missing
   }
 }
 
@@ -1631,6 +1957,7 @@ function sampleFiles(plugin) {
 }
 async function loadSample(P) {
   if (sampleFiles(P).length) { new Notice('Sample data is already loaded.'); return; }
+  if (P.share.state === 'new') await shareSave(P); // an empty vault: start from the settings shown in setup
   const today = HQCore.parseDate(todayStr()), day = (n) => HQCore.ymd(new Date(today.getFullYear(), today.getMonth(), today.getDate() + n));
   const y = today.getMonth() < 6 ? today.getFullYear() - 1 : today.getFullYear();
   const sampleTag = { lines: SAMPLE };
@@ -1641,19 +1968,19 @@ async function loadSample(P) {
   const g = grading();
   const cut = g.kind === 'percentage' ? null : g.scale.slice(0, -1).map((r, i, a) => `${r.label} ${Math.round(95 - i * (40 / Math.max(1, a.length - 1)))}`).join(', ');
   const courses = [
-    { code: 'SAMPLE 101', title: 'Introduction to Programming', units: 3, comps: [['Exercises', 0.3, [[18, 20, -40], [17, 20, -26], [19, 20, -12], [null, 20, 3]]], ['Midterm exam', 0.3, [[71, 100, -20]]], ['Final project', 0.4, [[null, 100, 20]]]] },
-    { code: 'SAMPLE 102', title: 'Calculus I', units: 4, comps: [['Problem sets', 0.25, [[9, 10, -35], [8, 10, -21], [null, 10, 1]]], ['Quizzes', 0.25, [[14, 20, -28], [16, 20, -7]]], ['Exams', 0.5, [[62, 100, -18], [null, 100, 30]]]] },
-    { code: 'SAMPLE 103', title: 'Academic Writing', units: 3, comps: [['Essays', 0.6, [[88, 100, -30], [null, 100, 6]]], ['Participation', 0.4, [[38, 40, -1]]]] },
+    { code: 'SAMPLE 101', title: 'Introduction to Programming', units: 3, times: ['Tue 09:30-11:00, A102', 'Thu 09:30-11:00, A102'], limit: 6, absent: [-28, -7], comps: [['Exercises', 0.3, [[18, 20, -40], [17, 20, -26], [19, 20, -12], [null, 20, 3]]], ['Midterm exam', 0.3, [[71, 100, -20]]], ['Final project', 0.4, [[null, 100, 20]]]] },
+    { code: 'SAMPLE 102', title: 'Calculus I', units: 4, times: ['Tue 13:00-14:30, B204', 'Thu 13:00-14:30, B204', 'Fri 10:00-11:00, B204'], comps: [['Problem sets', 0.25, [[9, 10, -35], [8, 10, -21], [null, 10, 1]]], ['Quizzes', 0.25, [[14, 20, -28], [16, 20, -7]]], ['Exams', 0.5, [[62, 100, -18], [null, 100, 30]]]] },
+    { code: 'SAMPLE 103', title: 'Academic Writing', units: 3, times: ['Mon 10:00-11:30, C310', 'Wed 10:00-11:30, C310'], comps: [['Essays', 0.6, [[88, 100, -30], [null, 100, 6]]], ['Participation', 0.4, [[38, 40, -1]]]] },
   ];
   for (const c of courses) {
-    const cf = await P.createRecord(DB.courses, c.code, [['course_code', c.code], ['course_title', c.title], ['term', termLink], ['units', c.units], ['status', 'In progress'], ['official_grade', null], ['cutoffs', cut], ['instructor', null], ...SAMPLE]);
+    const cf = await P.createRecord(DB.courses, c.code, [['course_code', c.code], ['course_title', c.title], ['term', termLink], ['units', c.units], ['status', 'In progress'], ['official_grade', null], ['cutoffs', cut], ['instructor', null], ['class_times', c.times], ['absences', (c.absent || []).map(day)], ['absence_limit', c.limit || null], ...SAMPLE]);
     await appendBody(P, cf, '\n## Grade components\n\n![[Grade Components.base#This course]]\n\n## Tasks\n\n![[Tasks.base#This course]]\n');
     for (const [name, w, items] of c.comps) {
       const label = `${c.code} · ${name}`;
       const gf = await P.createRecord(DB.components, label, [['component', label], ['course', lk(cf.path, c.code)], ['weight', w], ...SAMPLE]);
       let i = 0;
       for (const [raw, tot, off] of items) {
-        i++; const title = items.length > 1 ? `${name.replace(/s$/, '')} ${i}` : name;
+        i++; const title = items.length > 1 ? `${name.replace(/(z)zes$|s$/, '$1')} ${i}` : name;
         await P.createRecord(DB.tasks, `${day(off)} ${c.code} ${title}`, [['title', title], ['date', day(off)], ['course', lk(cf.path, c.code)], ['component', lk(gf.path, label)], ['submission', null], ['done', off < 0], ['raw_score', raw], ['total_score', tot], ['remarks', null], ['priority', null], ['allDay', true], ...SAMPLE]);
       }
     }
@@ -1699,93 +2026,238 @@ function registerSettings(plugin) {
   plugin.addCommand({ id: 'add-category', name: 'Add category', callback: () => new CategoryModal(plugin).open() });
 }
 // =====================================================================
-// Record management: terms, courses, grade components, assessments,
-// transaction history, CSV export.
-//
-// Bundled after plugin.js by build.sh, so it shares its scope (RENDER, ACTIONS,
-// DB, helpers). Every write goes to an existing record's input properties or
-// creates a new record in the usual folder; calculated fields stay with core.js.
-// Deletions go through Obsidian's trash (fileManager.trashFile), never unlink.
+// Shared interface pieces: links, headings, rows, inline cells, dialogs.
+// Used by every page file; nothing here belongs to one page.
 // =====================================================================
 
-const TERM_STATUS = ['Planned', 'Active', 'Completed', 'Archived'];
-const COURSE_STATUS = ['In progress', 'Completed', 'Withdrawn'];
+function linkLabel(v) {
+  const x = Array.isArray(v) ? v[0] : v; if (typeof x !== 'string') return '';
+  const m = /\|([^\]]+)\]\]/.exec(x); if (m) return m[1];
+  const t = linkTarget(x); return t ? t.split('/').pop().replace(/\.md$/, '') : '';
+}
 
-const blank = (v) => v === null || v === undefined || v === '' || (Array.isArray(v) && v.length === 0);
-const baseName = (p) => p.split('/').pop().replace(/\.md$/, '');
-const lk = (path, label) => `[[${path.replace(/\.md$/, '')}|${label}]]`;
-const first = (v) => (Array.isArray(v) ? v[0] : v) || null;
-const numOrNull = (s) => { const t = String(s === null || s === undefined ? '' : s).trim(); if (t === '') return null; const n = Number(t); return isNaN(n) ? null : n; };
-const pctText = (w) => (blank(w) ? '' : String(Math.round(Number(w) * 100000) / 1000));
-function fileOf(plugin, path) { const f = plugin.app.vault.getAbstractFileByPath(path); return f instanceof TFile ? f : null; }
-async function setFm(plugin, path, patch) {
-  const f = fileOf(plugin, path); if (!f) return;
-  await plugin.app.fileManager.processFrontMatter(f, (fm) => { for (const [k, v] of Object.entries(patch)) fm[k] = v === '' || v === undefined ? null : v; });
+// ---------- small DOM helpers ----------
+function openLink(plugin, el, path) {
+  el.addClass('hq-clickable');
+  // Rows and spans that open a note are reachable by Tab and open with Enter, like a link
+  if (!/^(A|BUTTON|INPUT|SELECT|TEXTAREA)$/.test(el.tagName)) {
+    if (!el.hasAttribute('tabindex')) el.setAttr('tabindex', '0');
+    if (!el.hasAttribute('role')) el.setAttr('role', 'link');
+    el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target === el) { e.preventDefault(); openPath(plugin, path, !!(e.metaKey || e.ctrlKey)); } });
+  }
+  // Cmd/Ctrl-click or middle-click opens a new tab, as everywhere else in Obsidian
+  el.addEventListener('click', (e) => { e.preventDefault(); openPath(plugin, path, !!(e.metaKey || e.ctrlKey)); });
+  el.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); openPath(plugin, path, true); } });
 }
-function rerender(plugin) { for (const v of plugin.views) v.render(); }
-async function trash(plugin, paths) {
-  let n = 0;
-  for (const p of paths) { const f = fileOf(plugin, p); if (f) { await plugin.app.fileManager.trashFile(f); n++; } }
-  return n;
+function noteLink(plugin, parent, text, path) {
+  const a = parent.createEl('a', { text, href: '#', cls: 'hq-item-text' });
+  openLink(plugin, a, path);
+  return a;
 }
-async function appendBody(plugin, file, body) { await plugin.app.vault.append(file, body); }
-const store = {
-  get: (k) => { try { return window.localStorage.getItem('hq-' + k); } catch (e) { return null; } },
-  set: (k, v) => { try { if (v === null) window.localStorage.removeItem('hq-' + k); else window.localStorage.setItem('hq-' + k, v); } catch (e) { /* private mode */ } },
-};
+function actionButton(parent, label, icon, cb, primary) {
+  const b = parent.createEl('button', { cls: 'hq-action' + (primary ? ' is-primary' : '') });
+  b.createSpan({ text: label });
+  b.addEventListener('click', cb);
+  return b;
+}
+function taskKind(plugin, t) {
+  const comp = (t.fm.component || [])[0];
+  const c = comp && plugin.records.components.find((r) => r.path === comp);
+  const name = (c && c.fm.component) || '';
+  const title = t.fm.title || '';
+  // The title decides first; the component only when the title says nothing.
+  if (/quiz/i.test(title)) return 'quiz';
+  if (/\b(exams?|finals|midterms?|prelims?|long test|LT ?\d+)\b/i.test(title)) return 'exam';
+  if (/\b(exams?|finals|midterms?|long exams?|long tests?)\b/i.test(name) && !/quiz/i.test(name)) return 'exam';
+  if (/quiz/i.test(name)) return 'quiz';
+  return 'task';
+}
+// "CS 101 CS 101 FINALS" -> "CS 101 FINALS"
+function taskLabel(t) {
+  const c = courseCode(t), ti = String(t.fm.title || '').trim();
+  return c && !ti.toUpperCase().startsWith(c.toUpperCase()) ? `${c} ${ti}` : ti || c;
+}
+function courseCode(t) { return t.fm.category || ''; }
+const DAY_MS = 86400000;
 
-// ---------- terms ----------
-// A term note carries its own name, school year and period. Terms are ordered by school year,
-// then by the period's place in Settings, then by start date.
-function termInfo(plugin, rec) {
-  const fm = rec.fm;
-  const y = Number(fm.year) || Number((/(\d{4})/.exec(String(fm.school_year || '')) || [])[1]) || (fm.start ? HQCore.parseDate(String(fm.start)).getFullYear() : 0);
-  const idx = CFG.termPeriods.indexOf(fm.period);
-  return { rec, path: rec.path, code: fm.term || baseName(rec.path), year: fm.school_year || (y ? schoolYearText(y) : 'Other'), start: y, idx: idx < 0 ? 99 : idx, startDate: String(fm.start || ''), period: fm.period || '', status: fm.status || null };
+// ---------- shared page primitives (same language as Home) ----------
+async function setTaskDone(plugin, path, done) {
+  const f = plugin.app.vault.getAbstractFileByPath(path);
+  if (!(f instanceof TFile)) return;
+  await plugin.app.fileManager.processFrontMatter(f, (fm) => { fm.done = done; });
 }
-function sortedTerms(plugin) {
-  return (plugin.records.terms || []).map((r) => termInfo(plugin, r))
-    .sort((a, b) => a.start - b.start || a.idx - b.idx || a.startDate.localeCompare(b.startDate) || a.code.localeCompare(b.code));
+function componentName(plugin, t) {
+  const comp = (t.fm.component || [])[0];
+  const c = comp && plugin.records.components.find((r) => r.path === comp);
+  return c ? String(c.fm.component || '').replace(/^.*·\s*/, '') : '';
 }
-// The active term: the one marked status Active (latest if several), else the latest term.
-function activeTermRec(plugin) {
-  const ts = sortedTerms(plugin);
-  const act = ts.filter((t) => t.status === 'Active');
-  return (act.length ? act[act.length - 1] : ts[ts.length - 1]) || null;
+// Course colours. A course keeps the colour its code hashes to; if two courses in one term land on
+// the same colour, the one added later takes the next free one, so adding a course never recolours the others. Nine colours (--hq-c1 to --hq-c9), so up
+// to nine courses in a term are all different. Nothing is stored in the notes.
+const COURSE_COLOURS = 9;
+const TONES = { rec: null, path: new Map(), code: new Map() };
+const codeKey = (c) => String(c || '').trim().toUpperCase();
+function codeHash(c) { let h = 0; for (const ch of c) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return (h + 6) % COURSE_COLOURS; }
+function refreshTones(plugin) {
+  const R = plugin.records; if (!R || TONES.rec === R) return;
+  TONES.rec = R; TONES.path = new Map(); TONES.code = new Map();
+  const terms = new Map();
+  for (const c of R.courses) { const k = courseTerm(c) || ''; if (!terms.has(k)) terms.set(k, []); terms.get(k).push(c); }
+  const active = (activeTermRec(plugin) || {}).path || '', made = (c) => (c.file && c.file.stat && c.file.stat.ctime) || 0;
+  for (const [term, list] of terms) {
+    const used = new Set();
+    for (const c of list.sort((a, b) => made(a) - made(b) || a.path.localeCompare(b.path))) {
+      let n = codeHash(codeKey(c.fm.course_code || baseName(c.path)));
+      if (used.size < COURSE_COLOURS) while (used.has(n)) n = (n + 1) % COURSE_COLOURS;
+      used.add(n);
+      const tone = `var(--hq-c${n + 1})`, k = codeKey(c.fm.course_code || baseName(c.path));
+      TONES.path.set(c.path, tone);
+      if (!TONES.code.has(k) || term === active) TONES.code.set(k, tone); // the same code in an older term follows this term
+    }
+  }
 }
-function activeTerm(plugin, res) {
-  const a = plugin.records && activeTermRec(plugin);
-  return (a && res.terms.find((t) => t.path === a.path)) || res.terms[0];
+// The colour for a course code, or for one exact course when its note path is known
+function courseTone(code, path) {
+  if (path && TONES.path.has(path)) return TONES.path.get(path);
+  const k = codeKey(code); if (!k) return null;
+  return TONES.code.get(k) || `var(--hq-c${codeHash(k) + 1})`;
 }
-function statusOf(plugin, t) { const a = activeTermRec(plugin); return t.status || (a && a.path === t.path ? 'Active' : 'Completed'); }
-function viewedTermPath(plugin) {
-  const v = store.get('view-term');
-  if (v && plugin.records.terms.some((t) => t.path === v)) return v;
-  const a = activeTermRec(plugin); return a ? a.path : null;
+// Give any element a course's colour: its CSS can then use var(--hq-course), which is safe for text
+function tint(el, code, path) {
+  const tone = courseTone(code, path);
+  if (tone) { el.addClass('hq-c'); el.style.setProperty('--hq-ident', tone); }
+  return el;
 }
-const courseTerm = (c) => first(c.fm.term);
-function coursesIn(plugin, termPath) {
-  const a = activeTermRec(plugin);
-  return plugin.records.courses.filter((c) => courseTerm(c) === termPath || (!courseTerm(c) && a && termPath === a.path))
-    .sort((x, y) => String(x.fm.course_code || '').localeCompare(String(y.fm.course_code || '')));
+function taskCourseCode(plugin, path) {
+  const t = plugin.records && plugin.records.tasks.find((x) => x.path === path); if (!t) return null;
+  const c = t.fm.course && t.fm.course[0]; return c ? c.split('/').pop().replace(/\.md$/, '') : null;
 }
-function inActiveTerm(plugin, c) { const a = activeTermRec(plugin); return !a || courseTerm(c) === a.path || !courseTerm(c); }
-// Work that belongs on today's lists: its course is in the active term and not withdrawn.
-function taskInActiveTerm(plugin, t) {
-  const cp = first(t.fm.course); if (!cp) return true;
-  const c = plugin.records.courses.find((r) => r.path === cp);
-  return !c || (inActiveTerm(plugin, c) && c.fm.status !== 'Withdrawn');
+// Zero values (0.00 in any currency, 0%, 0) step back to a dimmer text colour
+const ZERO_RE = /^[+\u2212-]?[^\d]{0,4}?\s*0+(?:[.,]0+)?\s*[^\d]{0,4}$/;
+function dimZeros(root) {
+  for (const n of root.querySelectorAll('.hq-stat-value, .hq-fig-value, .hq-acct-bal, .hq-split-val, .hq-io-val, .hq-act-amt, .hq-row-trail, .hq-meter-val, .hq-bud-left, .hq-ws-fig-v, .hq-ledger-v, .hq-lrow-val, .hq-txn-sum span, .hq-cgrid-cell.num, .hq-arow-pct, .hq-count, .hq-wallet-total, .hq-insp-value.is-num, table.hq-table td.num, table.hq-table td, table.hq-t td.num, .hq-kv-v, .hq-m-val, .hq-lr-amt')) {
+    if (n.children.length) continue;
+    const z = ZERO_RE.test((n.textContent || '').trim());
+    if (n.classList.contains('hq-zero') !== z) n.classList.toggle('hq-zero', z);
+    const words = !/\d/.test(n.textContent || '');   // "Official", "Paused": words, not figures
+    if (n.classList.contains('is-text') !== words) n.classList.toggle('is-text', words);
+  }
 }
-const compsOf = (plugin, cp) => plugin.records.components.filter((g) => first(g.fm.course) === cp)
-  .sort((a, b) => (Number(b.fm.weight) || 0) - (Number(a.fm.weight) || 0) || String(a.fm.component).localeCompare(String(b.fm.component)));
-const tasksOf = (plugin, cp) => plugin.records.tasks.filter((t) => first(t.fm.course) === cp);
-const compShort = (g) => String(g.fm.component || baseName(g.path)).replace(/^.*·\s*/, '');
-function openCourse(plugin, path) {
-  const c = plugin.records.courses.find((r) => r.path === path);
-  if (c && courseTerm(c)) store.set('view-term', courseTerm(c));
-  store.set('view-course', path);
-  const leaf = plugin.app.workspace.getActiveViewOfType(MarkdownView);
-  if (leaf && leaf.file && leaf.file.path === 'Academics/Courses.md') rerender(plugin); else plugin.open('Academics/Courses.md');
+
+function personalItems(plugin) { return (plugin.personal || []).filter((p) => !p.done && p.date); }
+
+function openTxn(plugin, preset) {
+  const m = new TransactionModal(plugin);
+  Object.assign(m.v, preset || {});
+  m.open();
+}
+
+// ---------- shared vocabulary ----------
+const MINUS = '−';
+function money(v, opt = {}) {
+  const n = Number(v) || 0;
+  const s = fmtMoney(Math.abs(n));
+  if (opt.signed) return (n > 0 ? '+' : n < 0 ? MINUS : '') + s;
+  return (n < 0 ? MINUS : '') + s;
+}
+function shortDate(d, today, opt = {}) {
+  if (!d) return 'No date';
+  const n = Math.round((d - today) / DAY_MS);
+  if (!opt.plain) { if (n === 0) return 'Today'; if (n === 1) return 'Tomorrow'; if (n === -1) return 'Yesterday'; }
+  return fmtDate(d, { month: 'short', day: 'numeric', year: d.getFullYear() !== today.getFullYear() ? 'numeric' : undefined });
+}
+function weekdayDate(d, today) {
+  const n = Math.round((d - today) / DAY_MS);
+  if (n === 0) return 'Today'; if (n === 1) return 'Tomorrow'; if (n === -1) return 'Yesterday';
+  return fmtDate(d, { weekday: 'short', month: 'short', day: 'numeric' });
+}
+// Class times the way this region writes them: "1:00 PM" or "13:00". clockShort leaves out AM and PM.
+function use12h() { try { return new Intl.DateTimeFormat(CFG.locale || undefined, { hour: 'numeric' }).resolvedOptions().hour12 === true; } catch (e) { return false; } }
+const clock = (m) => HQCore.clockText(m, use12h());
+const clockShort = (m) => clock(m).replace(/ [AP]M$/, '');
+const roomText = (r) => (!r ? '' : /^[a-z]*\d+[a-z]?$/i.test(r) ? `Room ${r}` : r);
+const hasScore = (t) => HQCore.isScored({ raw_score: t.fm.raw_score, total_score: 1 });
+const isGradedWork = (t) => !!(t.fm.component && t.fm.component.length);
+// Finished, counts toward a grade, but no score recorded yet: not complete, not overdue either
+const awaitingScore = (t) => !!t.fm.done && isGradedWork(t) && !hasScore(t);
+// Once the school has recorded the official grade, a missing score changes nothing: optional, not a demand
+function hasOfficialGrade(plugin, t) { const cp = Array.isArray(t.fm.course) ? t.fm.course[0] : t.fm.course; const c = cp && plugin.records.courses.find((x) => x.path === cp); return !!(c && !blank(c.fm.official_grade)); }
+const needsScore = (plugin, t) => awaitingScore(t) && !hasOfficialGrade(plugin, t);
+const taskDate = (t) => (t.fm.date ? HQCore.parseDate(t.fm.date) : null);
+function titleOf(t) {
+  let tt = String(t.fm.title || t.path.split('/').pop().replace(/\.md$/, '')).trim();
+  const c = courseCode(t);
+  if (c && tt.toUpperCase().startsWith(c.toUpperCase() + ' ')) tt = tt.slice(c.length + 1);
+  return tt;
+}
+// Section heading in sentence case, with an optional quiet count and trailing link
+function head(parent, title, opt = {}) {
+  const h = parent.createDiv({ cls: 'hq-h' + (opt.tone ? ' is-' + opt.tone : '') });
+  h.createEl(opt.level || 'h2', { cls: 'hq-h-title', text: title });
+  if (opt.count !== undefined && opt.count !== null) h.createSpan({ cls: 'hq-h-count', text: String(opt.count) });
+  if (opt.note) h.createSpan({ cls: 'hq-h-note', text: opt.note });
+  if (opt.link) { const a = h.createEl('a', { cls: 'hq-h-link', text: opt.link[0], href: '#' }); openLink(opt.plugin, a, opt.link[1]); }
+  return h;
+}
+// A quiet figure: label above, value below. `lead` is the one figure a page exists to show.
+function figure(parent, label, value, opt = {}) {
+  const f = parent.createDiv({ cls: 'hq-f' + (opt.lead ? ' is-lead' : '') + (opt.cls ? ' ' + opt.cls : '') });
+  const l = f.createDiv({ cls: 'hq-f-label', text: label });
+  if (opt.define) l.setAttr('title', opt.define);
+  const v = f.createDiv({ cls: 'hq-f-value' + (opt.tone ? ' hq-' + opt.tone : ''), text: value });
+  if (opt.define) v.setAttr('title', opt.define);
+  if (opt.sub) f.createDiv({ cls: 'hq-f-sub', text: opt.sub });
+  if (opt.path) { f.setAttr('role', 'link'); f.setAttr('tabindex', '0'); openLink(opt.plugin, f, opt.path); f.addEventListener('keydown', (e) => { if (e.key === 'Enter') f.click(); }); }
+  return f;
+}
+// One line of text with figures emphasised: parts are strings or [text, cls]
+function lede(parent, parts, cls) {
+  const p = parent.createDiv({ cls: 'hq-lede' + (cls ? ' ' + cls : '') });
+  parts.filter(Boolean).forEach((x, i) => { if (i) p.createSpan({ cls: 'hq-sep', text: ' · ' }); if (Array.isArray(x)) p.createSpan({ cls: x[1], text: x[0] }); else p.appendText(x); });
+  return p;
+}
+// The course tag, used everywhere a course is named
+function courseDot(parent, code, path) { return tint(parent.createSpan({ cls: 'hq-code', text: code || '' }), code, path); }
+
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + 's'}`;
+
+// ---------- one academic task, one line ----------
+function workRow(plugin, parent, t, today, opt = {}) {
+  const d = taskDate(t), wait = awaitingScore(t), done = !!t.fm.done;
+  const row = parent.createDiv({ cls: 'hq-wr' + (done && !wait ? ' is-done' + (opt.fade === false ? '' : ' is-completed') : '') + (wait ? ' is-waiting' : '') });
+  // Finished work waiting for a score gets a static check: one stray click must not reopen it (Reopen stays in the menu)
+  if (wait) { const ck = row.createSpan({ cls: 'hq-donemark', attr: { role: 'img', 'aria-label': 'Done' } }); setIcon(ck, 'check'); }
+  else {
+    const box = row.createEl('button', { cls: 'hq-check', attr: { role: 'checkbox', 'aria-checked': String(done), 'aria-label': (done ? 'Mark not done: ' : 'Mark done: ') + (t.fm.title || '') } });
+    box.addEventListener('click', async (e) => { e.stopPropagation(); if (row.hasClass('is-saving')) return; row.addClass('is-saving'); await toggleDone(plugin, t); });
+  }
+  const late = !done && d && d < today, soon = !done && d && !late && d - today <= DAY_MS;
+  row.createSpan({ cls: 'hq-wr-when' + (late ? ' is-late' : soon ? ' is-soon' : ''), text: late ? (Math.round((today - d) / DAY_MS) === 1 ? 'Yesterday' : `${Math.round((today - d) / DAY_MS)}d late`) : opt.weekday && d ? weekdayDate(d, today) : shortDate(d, today) });
+  const main = row.createDiv({ cls: 'hq-wr-main' });
+  if (courseCode(t) && !opt.hideCourse) courseDot(main, courseCode(t));
+  const a = main.createEl('a', { cls: 'hq-wr-title hq-title-text', text: titleOf(t), href: '#', attr: { title: 'Edit (⌘-click opens the note)' } }); editLink(plugin, a, t.path, () => new AssessmentModal(plugin, { rec: t }).open());
+  if (taskKind(plugin, t) === 'exam') main.createSpan({ cls: 'hq-wr-kind', text: 'Exam' });
+  if (isHigh(t) && !done) { row.addClass('is-high'); main.createSpan({ cls: 'hq-wr-prio', text: 'High', attr: { title: 'High priority' } }); }
+  const trail = row.createDiv({ cls: 'hq-wr-trail' });
+  if (wait) {
+    const tot = Number(t.fm.total_score) > 0 ? Number(t.fm.total_score) : null;
+    const box = trail.createDiv({ cls: 'hq-score-in' });
+    const inp = cell(box, { key: 'score:' + t.path, value: '', label: `Score for ${t.fm.title || 'task'}${tot ? ` out of ${tot}` : ''}`, placeholder: tot ? 'score' : 'score/total', col: 'score', cls: 'hq-score-cell',
+      commit: (v) => {
+        const m = /^\s*(\d+(?:\.\d+)?)\s*(?:\/\s*(\d+(?:\.\d+)?))?\s*$/.exec(v);
+        if (!v.trim()) return;
+        if (!m || (!m[2] && !tot)) { inp.setAttr('aria-invalid', 'true'); inp.setAttr('title', tot ? 'Type a number, like 18' : 'Type score/total, like 18/20'); inp.removeClass('is-saving'); return; }
+        const patch = { raw_score: Number(m[1]) }; if (m[2]) patch.total_score = Number(m[2]);
+        return setFmUndoable(plugin, t.path, patch, `Scored ${t.fm.title || 'task'}: ${m[1]}/${m[2] || tot}`);
+      } });
+    inp.addEventListener('click', (e) => e.stopPropagation());
+    if (tot) box.createSpan({ cls: 'hq-score-tot', text: `/ ${tot}` });
+  }
+  else if (hasScore(t) && t.fm.total_score) trail.createSpan({ cls: 'hq-num', text: `${t.fm.raw_score}/${t.fm.total_score}` });
+  else if (!opt.hideComponent) trail.createSpan({ cls: 'hq-wr-comp', text: isGradedWork(t) ? componentName(plugin, t) || '' : 'Ungraded' });
+  moreButton(trail, `More for ${t.fm.title || 'task'}`, (m) => taskMenu(plugin, t, m));
+  rowMenu(row, (m) => taskMenu(plugin, t, m));
+  return row;
 }
 
 // ---------- small UI pieces ----------
@@ -1834,11 +2306,12 @@ class ConfirmModal extends Modal {
   }
   onClose() { this.contentEl.empty(); }
 }
+// What is wrong sits with the buttons, which stay in view while a long form scrolls
+const formMsg = (modal, foot) => { modal.msg = foot.createDiv({ cls: 'hq-form-msg', attr: { role: 'alert' } }); };
 function formFoot(modal, c, saveLabel, opt = {}) {
-  modal.msg = c.createDiv({ cls: 'hq-form-msg', attr: { role: 'alert' } });
-  const foot = c.createDiv({ cls: 'hq-form-foot' });
+  const foot = c.createDiv({ cls: 'hq-form-foot' }); formMsg(modal, foot);
   if (opt.del) { const d = foot.createEl('button', { text: opt.delLabel || 'Delete', cls: 'hq-danger-link' }); d.addEventListener('click', opt.del); }
-  foot.createSpan({ cls: 'hq-faint', text: '⌘↵ to save' });
+  foot.createSpan({ cls: 'hq-faint hq-kbd', text: '⌘↵ to save' });
   if (opt.again) foot.createEl('button', { text: 'Save and add another' }).addEventListener('click', () => modal.save(true));
   foot.createEl('button', { text: saveLabel, cls: 'mod-cta' }).addEventListener('click', () => modal.save(false));
 }
@@ -1847,6 +2320,134 @@ function modalBase(modal, title) {
   modal.scope.register(['Mod'], 'Enter', (e) => { e.preventDefault(); modal.save(false); return false; });
 }
 async function guardedSave(modal, again) { if (modal.saving) return; modal.saving = true; try { await modal._save(again); } catch (e) { console.error(e); if (modal.msg) modal.msg.setText('Could not save: ' + e.message); } finally { modal.saving = false; } }
+
+// =====================================================================
+// Inspector: an expanded row shows details in an inset panel, never a table.
+// Open rows are remembered so a recalculation does not collapse them.
+// =====================================================================
+const openRows = new Set();
+function buildInspector(after, o) {
+  const p = createDiv({ cls: 'hq-inspector' });
+  after.insertAdjacentElement('afterend', p);
+  if (o.ident) p.style.setProperty('--hq-ident', o.ident);
+  const g = p.createDiv({ cls: 'hq-insp-grid' });
+  for (const [label, value, opt = {}] of o.items) {
+    if (opt.skip) continue;
+    const it = g.createDiv({ cls: 'hq-insp-item' });
+    it.createDiv({ cls: 'hq-insp-label', text: label });
+    const empty = blank(value);
+    const v = it.createDiv({ cls: 'hq-insp-value' + (opt.num ? ' is-num' : '') + (empty ? ' is-empty' : '') + (opt.tone ? ' hq-' + opt.tone : '') });
+    if (!empty && opt.href) { const a = v.createEl('a', { text: String(value), href: opt.href, attr: { target: '_blank', rel: 'noopener' } }); a.addEventListener('click', (e) => e.stopPropagation()); }
+    else v.setText(empty ? '—' : String(value));
+  }
+  if (o.body) p.createDiv({ cls: 'hq-insp-body', text: o.body });
+  const f = p.createDiv({ cls: 'hq-insp-foot' });
+  for (const [label, icon, fn, primary] of o.actions || []) actionButton(f, label, icon, fn, primary);
+  return p;
+}
+// Make `row` toggle an inspector built by `make(row)`; `trigger` is the element that toggles (defaults to the row)
+function expandable(row, key, make, trigger) {
+  const t = trigger || row;
+  row.addClass('hq-xrow');
+  let panel = null;
+  const sync = () => { const on = openRows.has(key); row.toggleClass('is-open', on); t.setAttr('aria-expanded', String(on)); if (on && !panel) panel = make(row); if (!on && panel) { panel.remove(); panel = null; } };
+  t.addEventListener('click', (e) => { if (e.target.closest('input, a, .hq-check, .hq-icon-btn')) return; if (openRows.has(key)) openRows.delete(key); else openRows.add(key); sync(); });
+  sync();
+}
+function chevron(parent) { const c = parent.createSpan({ cls: 'hq-xchev', attr: { 'aria-hidden': 'true' } }); setIcon(c, 'chevron-right'); return c; }
+// =====================================================================
+// Record management: terms, courses, grade components, assessments,
+// transaction history, CSV export.
+//
+// Bundled after plugin.js by build.sh, so it shares its scope (RENDER, ACTIONS,
+// DB, helpers). Every write goes to an existing record's input properties or
+// creates a new record in the usual folder; calculated fields stay with core.js.
+// Deletions go through Obsidian's trash (fileManager.trashFile), never unlink.
+// =====================================================================
+
+const TERM_STATUS = ['Planned', 'Active', 'Completed', 'Archived'];
+const COURSE_STATUS = ['In progress', 'Completed', 'Withdrawn'];
+
+const blank = (v) => v === null || v === undefined || v === '' || (Array.isArray(v) && v.length === 0);
+const baseName = (p) => p.split('/').pop().replace(/\.md$/, '');
+const lk = (path, label) => `[[${path.replace(/\.md$/, '')}|${label}]]`;
+const first = (v) => (Array.isArray(v) ? v[0] : v) || null;
+const numOrNull = (s) => { const t = String(s === null || s === undefined ? '' : s).trim(); if (t === '') return null; const n = Number(t); return isNaN(n) ? null : n; };
+const pctText = (w) => (blank(w) ? '' : String(Math.round(Number(w) * 100000) / 1000));
+function fileOf(plugin, path) { const f = plugin.app.vault.getAbstractFileByPath(path); return f instanceof TFile ? f : null; }
+async function setFm(plugin, path, patch) {
+  const f = fileOf(plugin, path); if (!f) return;
+  await plugin.app.fileManager.processFrontMatter(f, (fm) => { for (const [k, v] of Object.entries(patch)) fm[k] = v === '' || v === undefined ? null : v; });
+}
+function rerender(plugin) { for (const v of plugin.views) v.render(); }
+async function trash(plugin, paths) {
+  let n = 0;
+  for (const p of paths) { const f = fileOf(plugin, p); if (f) { await plugin.app.fileManager.trashFile(f); n++; } }
+  return n;
+}
+async function appendBody(plugin, file, body) { await plugin.app.vault.append(file, body); }
+// Small choices this device remembers for this vault, such as the course you last viewed.
+// v0.1 kept them for every vault together; those are still read until a new choice is saved.
+const store = {
+  vault: '',
+  get: (k) => { try { const v = window.localStorage.getItem(`hq-${store.vault}:${k}`); return v === null ? window.localStorage.getItem('hq-' + k) : v || null; } catch (e) { return null; } },
+  set: (k, v) => { try { window.localStorage.setItem(`hq-${store.vault}:${k}`, v === null ? '' : v); } catch (e) { /* private mode */ } },
+};
+
+// ---------- terms ----------
+// A term note carries its own name, school year and period. Terms are ordered by school year,
+// then by the period's place in Settings, then by start date.
+function termInfo(plugin, rec) {
+  const fm = rec.fm;
+  const y = Number(fm.year) || Number((/(\d{4})/.exec(String(fm.school_year || '')) || [])[1]) || (HQCore.parseDate(String(fm.start || '')) || { getFullYear: () => 0 }).getFullYear();
+  const idx = CFG.termPeriods.indexOf(fm.period);
+  return { rec, path: rec.path, code: fm.term || baseName(rec.path), year: fm.school_year || (y ? schoolYearText(y) : 'Other'), start: y, idx: idx < 0 ? 99 : idx, startDate: String(fm.start || ''), period: fm.period || '', status: fm.status || null };
+}
+function sortedTerms(plugin) {
+  return (plugin.records.terms || []).map((r) => termInfo(plugin, r))
+    .sort((a, b) => a.start - b.start || a.idx - b.idx || a.startDate.localeCompare(b.startDate) || a.code.localeCompare(b.code));
+}
+// The active term: the one marked status Active (latest if several), else the latest term.
+function activeTermRec(plugin) {
+  const ts = sortedTerms(plugin);
+  const act = ts.filter((t) => t.status === 'Active');
+  return (act.length ? act[act.length - 1] : ts[ts.length - 1]) || null;
+}
+function activeTerm(plugin, res) {
+  const a = plugin.records && activeTermRec(plugin);
+  return (a && res.terms.find((t) => t.path === a.path)) || res.terms[0];
+}
+function statusOf(plugin, t) { const a = activeTermRec(plugin); return t.status || (a && a.path === t.path ? 'Active' : 'Completed'); }
+function viewedTermPath(plugin) {
+  const v = store.get('view-term');
+  if (v && plugin.records.terms.some((t) => t.path === v)) return v;
+  const a = activeTermRec(plugin); return a ? a.path : null;
+}
+const courseTerm = (c) => first(c.fm.term);
+function coursesIn(plugin, termPath) {
+  const a = activeTermRec(plugin);
+  return plugin.records.courses.filter((c) => courseTerm(c) === termPath || (!courseTerm(c) && a && termPath === a.path))
+    .sort((x, y) => String(x.fm.course_code || '').localeCompare(String(y.fm.course_code || '')));
+}
+function inActiveTerm(plugin, c) { const a = activeTermRec(plugin); return !a || courseTerm(c) === a.path || !courseTerm(c); }
+// Work that belongs on today's lists: its course is in the active term and not withdrawn.
+function taskInActiveTerm(plugin, t) {
+  const cp = first(t.fm.course); if (!cp) return true;
+  const c = plugin.records.courses.find((r) => r.path === cp);
+  return !c || (inActiveTerm(plugin, c) && c.fm.status !== 'Withdrawn');
+}
+const compsOf = (plugin, cp) => plugin.records.components.filter((g) => first(g.fm.course) === cp)
+  .sort((a, b) => (Number(b.fm.weight) || 0) - (Number(a.fm.weight) || 0) || String(a.fm.component).localeCompare(String(b.fm.component)));
+const tasksOf = (plugin, cp) => plugin.records.tasks.filter((t) => first(t.fm.course) === cp);
+const compShort = (g) => String(g.fm.component || baseName(g.path)).replace(/^.*·\s*/, '');
+function openCourse(plugin, path) {
+  const c = plugin.records.courses.find((r) => r.path === path);
+  if (c && courseTerm(c)) store.set('view-term', courseTerm(c));
+  store.set('view-course', path);
+  const leaf = plugin.app.workspace.getActiveViewOfType(MarkdownView);
+  if (leaf && leaf.file && pageOf(leaf.file.path) === 'Academics/Courses.md') rerender(plugin); else plugin.open('Academics/Courses.md');
+}
+
 
 // =====================================================================
 // Term modal: new term / every period of a school year / edit
@@ -1860,7 +2461,7 @@ class TermModal extends Modal {
       // Suggest the period after the latest one on record
       let start = new Date().getFullYear(), idx = 0;
       if (last && last.start) { start = last.start; idx = last.idx + 1; if (last.idx === 99 || idx >= CFG.termPeriods.length) { idx = 0; start = last.start + 1; } }
-      this.v = { start, key: String(idx), active: false, start_date: '', end_date: '' };
+      this.v = { start, key: String(idx), active: !activeTermRec(plugin), start_date: '', end_date: '' };
     }
   }
   onOpen() { modalBase(this, this.rec ? `Term ${this.rec.fm.term}` : 'New term'); this.draw(); }
@@ -1869,9 +2470,10 @@ class TermModal extends Modal {
     if (this.rec) {
       const t = termInfo(this.plugin, this.rec);
       c.createDiv({ cls: 'hq-form-hint', text: [t.period, t.year].filter(Boolean).join(' · ') });
-      new Setting(c).setName('Status').setDesc('Home and Overview follow the active term. Archived terms keep every record and grade.').addDropdown((d) => { TERM_STATUS.forEach((s) => d.addOption(s, s)); d.setValue(v.status).onChange((s) => (v.status = s)); });
+      new Setting(c).setName('Status').setDesc('Home and Courses follow the active term. Archived terms keep every record and grade.').addDropdown((d) => { TERM_STATUS.forEach((s) => d.addOption(s, s)); d.setValue(v.status).onChange((s) => (v.status = s)); });
     } else {
-      new Setting(c).setName('School year').setDesc(CFG.yearSpans ? `The year it starts, e.g. ${new Date().getFullYear()} for ${schoolYearText(new Date().getFullYear())}` : 'The year').addText((x) => { x.inputEl.type = 'number'; x.setValue(String(v.start)).onChange((s) => { v.start = s; this.preview(); }); window.setTimeout(() => x.inputEl.focus(), 30); });
+      if (this.hint) c.createDiv({ cls: 'hq-form-hint', text: this.hint });
+      new Setting(c).setName('School year').setDesc(CFG.yearSpans ? `The year it starts, e.g. ${new Date().getFullYear()}` : 'The year').addText((x) => { x.inputEl.type = 'number'; x.setValue(String(v.start)).onChange((s) => { v.start = s; this.preview(); }); window.setTimeout(() => x.inputEl.focus(), 30); });
       new Setting(c).setName('Period').addDropdown((d) => { CFG.termPeriods.forEach((p, i) => d.addOption(String(i), p)); if (CFG.termPeriods.length > 1) d.addOption('year', 'Every period in that school year'); d.setValue(v.key).onChange((s) => { v.key = s; this.preview(); }); });
       new Setting(c).setName('Make it the active term').setDesc('Home, Overview and new tasks follow the active term. The current one becomes Completed.').addToggle((t) => t.setValue(v.active).onChange((b) => (v.active = b)));
       this.pv = c.createDiv({ cls: 'hq-form-hint hq-preview' }); this.preview();
@@ -1910,6 +2512,7 @@ class TermModal extends Modal {
     }
     store.set('view-term', firstPath); store.set('view-course', null);
     new Notice(`Created ${cs.map((x) => x.name).join(', ')}`); this.close();
+    if (this.then) await this.then();
     window.setTimeout(() => rerender(P), 900);
   }
   remove() {
@@ -1931,13 +2534,20 @@ async function setActiveTerm(plugin, path) { await demoteActive(plugin, path); a
 // =====================================================================
 class CourseModal extends Modal {
   constructor(plugin, o = {}) {
-    super(plugin.app); this.plugin = plugin; this.rec = o.rec || null;
-    const f = this.rec ? this.rec.fm : {};
+    super(plugin.app); this.plugin = plugin; this.rec = o.rec || null; this.focus = o.focus || null;
+    const f = this.rec ? this.rec.fm : {}, lines = [].concat(blank(f.class_times) ? [] : f.class_times).map(String);
+    // Class times as rows: one row can cover several days. A line that cannot be read is kept as it is.
+    const times = []; this.oddTimes = lines.filter((x) => HQCore.parseMeetings(x).problems.length);
+    for (const m of HQCore.parseMeetings(lines.filter((x) => !this.oddTimes.includes(x))).meetings) {
+      const start = HQCore.clockText(m.start), end = HQCore.clockText(m.end), row = times.find((r) => r.start === start && r.end === end && r.room === m.room);
+      if (row) row.days.push(m.day); else times.push({ days: [m.day], start, end, room: m.room });
+    }
     this.v = {
       course_code: f.course_code || '', course_title: f.course_title || '', units: blank(f.units) ? '' : String(f.units),
       term: this.rec ? courseTerm(this.rec) : o.term || viewedTermPath(plugin), status: f.status || 'In progress', official_grade: blank(f.official_grade) ? '' : String(f.official_grade),
       section: f.section || '', room: f.room || '', schedule: f.schedule || '', instructor: f.instructor || '', contact: f.contact || '', consultation: f.consultation || '', meeting_space: f.meeting_space || '', syllabus: f.syllabus || '',
       cut: HQCore.parseCutoffs(f.cutoffs),
+      times, absence_limit: blank(f.absence_limit) ? '' : String(f.absence_limit),
       comps: [{ name: '', weight: '' }], copyFrom: '',
     };
   }
@@ -1949,17 +2559,18 @@ class CourseModal extends Modal {
     const text = (parent, name, key, o = {}) => new Setting(parent).setName(name).setDesc(o.desc || '').addText((x) => { if (o.type) x.inputEl.type = o.type; x.setPlaceholder(o.ph || '').setValue(v[key]).onChange((s) => (v[key] = s)); if (o.focus && firstDraw) window.setTimeout(() => x.inputEl.focus(), 30); });
     text(c, 'Course code', 'course_code', { ph: 'e.g. CS 101', focus: !this.rec });
     text(c, 'Course title', 'course_title', { ph: 'e.g. Introduction to Programming' });
-    text(c, 'Units or credits', 'units', { type: 'number', ph: '3' });
-    new Setting(c).setName('Term').addDropdown((d) => { for (const t of sortedTerms(P).reverse()) d.addOption(t.path, `${t.code} · ${t.period}`); d.setValue(v.term || '').onChange((s) => (v.term = s)); });
+    text(c, 'Units or credits', 'units', { type: 'number', ph: 'e.g. 3' });
+    new Setting(c).setName('Term').addDropdown((d) => { for (const t of sortedTerms(P).reverse()) d.addOption(t.path, String(t.code).includes(t.period) ? t.code : `${t.code}, ${t.period}`); d.setValue(v.term || '').onChange((s) => (v.term = s)); });
     new Setting(c).setName('Status').addDropdown((d) => { COURSE_STATUS.forEach((s) => d.addOption(s, s)); d.setValue(v.status).onChange((s) => (v.status = s)); });
 
-    const det = c.createEl('details', { cls: 'hq-form-sec' }); if (this.rec) det.open = true;
+    this.drawTimes(c, firstDraw);
+    const det = c.createEl('details', { cls: 'hq-form-sec' }); if (this.rec && !this.focus) det.open = true;
     det.createEl('summary', { text: 'Class details' });
-    text(det, 'Section', 'section'); text(det, 'Room', 'room'); text(det, 'Schedule', 'schedule', { ph: 'e.g. Tue/Thu 9:30–11:00' });
+    text(det, 'Section', 'section'); text(det, 'Room', 'room'); if (v.schedule) text(det, 'Schedule note', 'schedule', { desc: 'Shown when no class times are set' });
     text(det, 'Instructor', 'instructor'); text(det, 'Contact', 'contact'); text(det, 'Consultation', 'consultation');
     text(det, 'Meeting space', 'meeting_space', { ph: 'Link' }); text(det, 'Syllabus', 'syllabus', { ph: 'Link' });
 
-    const g = c.createEl('details', { cls: 'hq-form-sec' }); g.open = true;
+    const g = c.createEl('details', { cls: 'hq-form-sec' }); g.open = !!this.rec;
     const gs = grading();
     g.createEl('summary', { text: isPctGrading() ? 'Official grade' : 'Grade cutoffs and official grade' });
     if (!isPctGrading()) {
@@ -1979,12 +2590,51 @@ class CourseModal extends Modal {
     else c.createDiv({ cls: 'hq-form-hint', text: 'Grade components and assessments are edited in the course\'s grading table.' });
     formFoot(this, c, this.rec ? 'Save course' : 'Add course', this.rec ? { del: () => deleteCourse(P, this.rec, () => this.close()), delLabel: 'Delete course' } : {});
   }
+  // Class times and the absence limit
+  drawTimes(c, firstDraw) {
+    const v = this.v, sec = c.createEl('details', { cls: 'hq-form-sec' }); sec.open = this.timesOpen === undefined ? !!(v.times.length || this.focus) : this.timesOpen;
+    sec.addEventListener('toggle', () => { this.timesOpen = sec.open; });
+    sec.createEl('summary', { text: 'Class times and absences' });
+    if (this.focus === 'times' && !v.times.length) v.times.push({ days: [], start: '', end: '', room: '' });
+    const order = (CFG.weekStart || 0) === 0 ? [0, 1, 2, 3, 4, 5, 6] : [1, 2, 3, 4, 5, 6, 0];
+    v.times.forEach((t, i) => {
+      const r = sec.createDiv({ cls: 'hq-time-row' }), days = r.createDiv({ cls: 'hq-days', attr: { role: 'group', 'aria-label': 'Days' } });
+      for (const d of order) {
+        const b = days.createEl('button', { text: dayName(d, 'short').slice(0, 2), attr: { type: 'button', 'aria-label': dayName(d, 'long'), 'aria-pressed': String(t.days.includes(d)) } });
+        b.addEventListener('click', () => { t.days = t.days.includes(d) ? t.days.filter((x) => x !== d) : [...t.days, d]; b.setAttr('aria-pressed', String(t.days.includes(d))); });
+      }
+      const line = r.createDiv({ cls: 'hq-time-line' });
+      const time = (k, label) => { const x = line.createEl('input', { type: 'time', attr: { 'aria-label': label } }); x.value = t[k]; x.addEventListener('input', () => { t[k] = x.value; }); };
+      time('start', 'Starts'); line.createSpan({ text: 'to' }); time('end', 'Ends');
+      const room = line.createEl('input', { type: 'text', attr: { placeholder: 'Room', 'aria-label': 'Room' } }); room.value = t.room; room.addEventListener('input', () => { t.room = room.value; });
+      iconBtn(line, 'x', 'Remove this class time', () => { v.times.splice(i, 1); this.timesOpen = true; this.draw(); });
+    });
+    for (const x of this.oddTimes) sec.createDiv({ cls: 'hq-form-hint', text: `Not understood, kept as it is: ${HQCore.parseMeetings(x).problems[0]}` });
+    const add = sec.createEl('button', { cls: 'hq-link-btn', text: v.times.length ? 'Add another time' : 'Add a class time' });
+    add.addEventListener('click', () => { v.times.push({ days: [], start: '', end: '', room: '' }); this.timesOpen = true; this.draw(); window.setTimeout(() => { const d = this.contentEl.querySelectorAll('.hq-days'), b = d.length && d[d.length - 1].querySelector('button'); if (b) b.focus(); }, 0); });
+    new Setting(sec).setName('Absence limit').setDesc('The most absences your school allows for this course. Leave blank if you do not track it.').addText((x) => { x.inputEl.type = 'number'; x.inputEl.min = '0'; x.setPlaceholder('e.g. 6').setValue(v.absence_limit).onChange((s) => (v.absence_limit = s)); if (this.focus === 'limit' && firstDraw) window.setTimeout(() => { sec.scrollIntoView(); x.inputEl.focus(); }, 30); });
+    if (this.focus === 'times' && firstDraw) window.setTimeout(() => sec.scrollIntoView(), 30);
+  }
+  // The rows as the strings saved in class_times, or a message about what is wrong
+  timeLines() {
+    const out = [], mins = (s) => { const m = /^(\d{1,2}):(\d{2})/.exec(s || ''); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
+    for (const t of this.v.times) {
+      const start = mins(t.start), end = mins(t.end), room = t.room.trim().replace(/\s+/g, ' ');
+      if (!t.days.length && start === null && end === null && !room) continue;
+      if (!t.days.length) return { error: 'Pick at least one day for each class time.' };
+      if (start === null || end === null) return { error: 'Enter when each class starts and ends.' };
+      if (end <= start) return { error: 'A class has to end after it starts.' };
+      for (const day of t.days) out.push({ day, start, end, room });
+    }
+    out.sort((a, b) => ((a.day + 6) % 7) - ((b.day + 6) % 7) || a.start - b.start);
+    return { lines: [...new Set(out.map(HQCore.formatMeeting)), ...this.oddTimes] };
+  }
   drawComponents(c) {
     const v = this.v, P = this.plugin;
     const sec = c.createEl('details', { cls: 'hq-form-sec' }); sec.open = true;
     sec.createEl('summary', { text: 'Grade components' });
     const others = P.records.courses.filter((r) => compsOf(P, r.path).length);
-    if (others.length) new Setting(sec).setName('Start from').setDesc('Copy the component names and weights of another course').addDropdown((d) => {
+    if (others.length) new Setting(sec).setName('Start from').setDesc('Copy components from a course').addDropdown((d) => {
       d.addOption('', 'Blank');
       for (const r of others.sort((a, b) => String(a.fm.course_code).localeCompare(String(b.fm.course_code)))) d.addOption(r.path, `${r.fm.course_code} · ${(termInfo(P, P.records.terms.find((t) => t.path === courseTerm(r)) || { fm: {}, path: '' }).code) || ''}`);
       d.setValue(v.copyFrom).onChange((s) => { v.copyFrom = s; if (s) v.comps = compsOf(P, s).map((g) => ({ name: compShort(g), weight: pctText(g.fm.weight) })); this.draw(); });
@@ -1992,7 +2642,7 @@ class CourseModal extends Modal {
     const box = sec.createDiv({ cls: 'hq-comp-rows' });
     const head = box.createDiv({ cls: 'hq-comp-row is-head' }); head.createSpan({ text: 'Component' }); head.createSpan({ text: 'Weight %' }); head.createSpan();
     const total = sec.createDiv({ cls: 'hq-form-hint' });
-    const sumUp = () => { const s = v.comps.reduce((a, x) => a + (Number(x.weight) || 0), 0); total.setText(v.comps.some((x) => x.name.trim()) ? `Weights add up to ${Math.round(s * 1000) / 1000}%` + (Math.abs(s - 100) > 0.001 ? ', not 100%. That is fine while the syllabus is incomplete.' : '.') : 'Add the components from the syllabus, e.g. Quizzes 20, Midterms 25, Finals 30. You can also add them later.'); };
+    const sumUp = () => { const s = v.comps.reduce((a, x) => a + (Number(x.weight) || 0), 0); total.setText('Each item in a component counts equally. ' + (v.comps.some((x) => x.name.trim()) ? `Weights add up to ${Math.round(s * 1000) / 1000}%` + (Math.abs(s - 100) > 0.001 ? ', not 100%. That is fine while the syllabus is incomplete.' : '.') : 'Add the components from the syllabus, e.g. Quizzes 20, Midterms 25, Finals 30. You can also add them later.')); };
     v.comps.forEach((row, idx) => {
       const r = box.createDiv({ cls: 'hq-comp-row' });
       const n = r.createEl('input', { type: 'text', attr: { placeholder: 'e.g. Quizzes', 'aria-label': 'Component name' } }); n.value = row.name;
@@ -2003,7 +2653,7 @@ class CourseModal extends Modal {
       iconBtn(r, 'x', 'Remove component', () => { v.comps.splice(idx, 1); if (!v.comps.length) v.comps.push({ name: '', weight: '' }); this.draw(); });
     });
     const add = sec.createEl('button', { cls: 'hq-link-btn', text: 'Add component' });
-    add.addEventListener('click', () => { v.comps.push({ name: '', weight: '' }); this.draw(); });
+    add.addEventListener('click', () => { v.comps.push({ name: '', weight: '' }); this.draw(); window.setTimeout(() => { const ins = this.contentEl.querySelectorAll('.hq-comp-row input[type=text]'); if (ins.length) ins[ins.length - 1].focus(); }, 0); });
     sumUp();
   }
   save(again) { return guardedSave(this, again); }
@@ -2020,6 +2670,8 @@ class CourseModal extends Modal {
     for (const x of comps) if (x.weight !== '' && !(Number(x.weight) >= 0)) { this.msg.setText(`Weight for ${x.name} must be a number.`); return; }
     const names = comps.map((x) => x.name.trim().toUpperCase());
     if (new Set(names).size !== names.length) { this.msg.setText('Two components have the same name.'); return; }
+    const times = this.timeLines(); if (times.error) { this.msg.setText(times.error); return; }
+    if (v.absence_limit !== '' && !(Number(v.absence_limit) >= 0)) { this.msg.setText('The absence limit must be a number.'); return; }
     const order = (k) => { const i = grading().scale.findIndex((r) => r.label === k); return i < 0 ? 999 : i; };
     const cutText = Object.keys(v.cut).filter((k) => isFinite(v.cut[k])).sort((a, b) => order(a) - order(b)).map((k) => `${k} ${v.cut[k]}`).join(', ');
     const fields = [
@@ -2027,8 +2679,12 @@ class CourseModal extends Modal {
       ['section', v.section.trim() || null], ['room', v.room.trim() || null], ['instructor', v.instructor.trim() || null], ['contact', v.contact.trim() || null], ['consultation', v.consultation.trim() || null],
       ['schedule', v.schedule.trim() || null], ['syllabus', v.syllabus.trim() || null], ['meeting_space', v.meeting_space.trim() || null],
     ];
+    // Only written when used, so courses without them keep the properties they have
+    if (times.lines.length || (this.rec && 'class_times' in this.rec.fm)) fields.push(['class_times', times.lines.length ? times.lines : null]);
+    if (v.absence_limit !== '' || (this.rec && 'absence_limit' in this.rec.fm)) fields.push(['absence_limit', numOrNull(v.absence_limit)]);
     if (this.rec) {
       const old = this.rec, oldCode = old.fm.course_code;
+      (P.cutsEdited = P.cutsEdited || new Set()).add(old.path); // clearing cutoffs here may take the grade away on purpose
       await setFm(P, old.path, Object.fromEntries(fields));
       let path = old.path;
       if (code !== oldCode) path = await renameCourse(P, old, code);
@@ -2053,14 +2709,16 @@ async function createComponent(P, coursePath, code, name, weight) {
 // then rewrites the link labels on its components and assessments.
 async function renameCourse(P, rec, code) {
   let path = rec.path;
+  // Listed first: Obsidian may stop to ask about links, and until they are rewritten nothing points here
+  const comps = P.records.components.filter((x) => first(x.fm.course) === rec.path), tasks = P.records.tasks.filter((x) => first(x.fm.course) === rec.path);
   const file = fileOf(P, rec.path);
   const bn = baseName(rec.path);
   if (file && (bn === rec.fm.course_code || bn.startsWith(rec.fm.course_code + ' ('))) {
     let np = normalizePath(`${DB.courses}/${fileSafe(bn.replace(rec.fm.course_code, code))}.md`);
-    if (!fileOf(P, np)) { await P.app.fileManager.renameFile(file, np); path = np; }
+    if (!fileOf(P, np)) { await P.app.fileManager.renameFile(file, np); path = np; if (P.cutsEdited) P.cutsEdited.add(np); }
   }
-  for (const g of P.records.components.filter((x) => first(x.fm.course) === rec.path)) await setFm(P, g.path, { course: lk(path, code), component: `${code} · ${compShort(g)}` });
-  for (const t of P.records.tasks.filter((x) => first(x.fm.course) === rec.path)) await setFm(P, t.path, { course: lk(path, code) });
+  for (const g of comps) await setFm(P, g.path, { course: lk(path, code), component: `${code} · ${compShort(g)}` });
+  for (const t of tasks) await setFm(P, t.path, { course: lk(path, code) });
   return path;
 }
 async function renameComponent(P, g, name) {
@@ -2070,11 +2728,11 @@ async function renameComponent(P, g, name) {
   const code = course ? course.fm.course_code : '';
   if (compsOf(P, first(g.fm.course)).some((x) => x !== g && compShort(x).toUpperCase() === name.toUpperCase())) { new Notice(`${code} already has a component called ${name}.`); rerender(P); return; }
   const label = code ? `${code} · ${name}` : name;
-  let path = g.path; const file = fileOf(P, g.path);
+  let path = g.path; const file = fileOf(P, g.path), tasks = P.records.tasks.filter((x) => first(x.fm.component) === g.path);
   const np = normalizePath(`${DB.components}/${fileSafe(label)}.md`);
   if (file && !fileOf(P, np)) { await P.app.fileManager.renameFile(file, np); path = np; }
   await setFm(P, path, { component: label });
-  for (const t of P.records.tasks.filter((x) => first(x.fm.component) === g.path)) await setFm(P, t.path, { component: lk(path, label) });
+  for (const t of tasks) await setFm(P, t.path, { component: lk(path, label) });
 }
 function deleteCourse(P, rec, after) {
   const comps = P.records.components.filter((g) => first(g.fm.course) === rec.path);
@@ -2086,6 +2744,514 @@ function deleteCourse(P, rec, after) {
     note: 'Recoverable from the trash',
     run: async () => { const n = await trash(P, [...tasks.map((t) => t.path), ...comps.map((g) => g.path), rec.path]); store.set('view-course', null); new Notice(`Moved ${n} notes to the trash`); if (after) after(); },
   }).open();
+}
+
+
+// =====================================================================
+// CSV export (portability): one file per database in System/Exports
+// =====================================================================
+const CSV_NAMES = { tasks: 'Academic tasks', courses: 'Courses', components: 'Grade components', terms: 'Terms', transactions: 'Transactions', accounts: 'Accounts', categories: 'Categories', goals: 'Savings goals', bills: 'Bills' };
+async function exportCSV(plugin, keys, opt = {}) {
+  const R = plugin.collect(), mc = plugin.app.metadataCache;
+  const dir = 'System/Exports';
+  if (!plugin.app.vault.getAbstractFileByPath(dir)) await plugin.app.vault.createFolder(dir);
+  const esc = (v) => { if (v === null || v === undefined) return ''; if (Array.isArray(v)) v = v.map((x) => linkLabel(x) || x).join('; '); else if (typeof v === 'string' && /^\[\[/.test(v)) v = linkLabel(v); const s = String(v); return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+  const made = [];
+  for (const k of keys) {
+    const rows = R[k].filter((r) => !opt.only || opt.only.has(r.path)).map((r) => ({ path: r.path, fm: (mc.getFileCache(r.file) || {}).frontmatter || {} }));
+    const cols = ['file']; for (const r of rows) for (const c of Object.keys(r.fm)) if (!cols.includes(c) && c !== 'position') cols.push(c);
+    const csv = [cols.join(','), ...rows.map((r) => cols.map((c) => esc(c === 'file' ? baseName(r.path) : r.fm[c])).join(','))].join('\n') + '\n';
+    const p = normalizePath(`${dir}/${CSV_NAMES[k]} ${todayStr()}${opt.suffix || ''}.csv`);
+    const ex = plugin.app.vault.getAbstractFileByPath(p);
+    if (ex instanceof TFile) await plugin.app.vault.modify(ex, csv); else await plugin.app.vault.create(p, csv);
+    made.push(p);
+  }
+  new Notice(`Exported ${made.length === 1 ? made[0] : made.length + ' CSV files to ' + dir}`);
+  return made;
+}
+
+// ---------- wiring: header actions and commands ----------
+// A course needs a term: without one, ask for that first and then carry on
+function addCourse(p) {
+  if (p.records.terms.length) { new CourseModal(p, { term: viewedTermPath(p) }).open(); return; }
+  const m = new TermModal(p); m.hint = 'A course belongs to a term, so create the current one first.';
+  m.then = async () => {
+    for (let i = 0; i < 30 && !p.collect().terms.length; i++) await new Promise((r) => window.setTimeout(r, 100));
+    await p.recompute(); new CourseModal(p, { term: viewedTermPath(p) }).open();
+  };
+  m.open();
+}
+ACTIONS.course = ['Add course', 'plus', addCourse];
+ACTIONS.semester = ['New term', 'calendar-plus', (p) => new TermModal(p).open()];
+ACTIONS.assessment = ['Add assessment', 'plus', (p) => new AssessmentModal(p, { course: store.get('view-course') }).open()];
+function registerManage(plugin) {
+  plugin.addCommand({ id: 'add-course', name: 'Add course', callback: () => addCourse(plugin) });
+  plugin.addCommand({ id: 'new-term', name: 'New term', callback: () => new TermModal(plugin).open() });
+  plugin.addCommand({ id: 'add-assessment', name: 'Add assessment', callback: () => new AssessmentModal(plugin, { course: store.get('view-course') }).open() });
+  plugin.addCommand({ id: 'open-courses', name: 'Open Courses', callback: () => plugin.open('Academics/Courses.md') });
+  plugin.addCommand({ id: 'export-csv', name: 'Export all data as CSV', callback: () => exportCSV(plugin, Object.keys(CSV_NAMES)) });
+}
+// =====================================================================
+// Home: the next deadline, the whole term on one line, what is due,
+// and beside it today's classes, money and grades.
+// =====================================================================
+// Everything dated in the next 7 days (and anything overdue), shared by the status heading and the list
+function homeWeek(plugin, res, today) {
+  const R = plugin.records, F = res.fields;
+  const end = new Date(today.getTime() + 7 * DAY_MS);
+  const items = [];
+  for (const x of R.tasks) {
+    if (x.fm.done || !x.fm.date || !taskInActiveTerm(plugin, x)) continue; const v = taskDate(x); if (!v || v > end) continue;
+    items.push({ d: v, task: x });
+  }
+  for (const b of R.bills) { const nd = (F.get(b.path) || {}).next_due; if (!nd || b.fm.active === false) continue; const v = HQCore.parseDate(nd); if (v < today || v > end) continue; items.push({ d: v, bill: b }); }
+  for (const p of personalItems(plugin)) { const v = HQCore.parseDate(p.date); if (v <= end) items.push({ d: v, todo: p }); }
+  for (const e of externalEvents(plugin, today, end)) items.push({ d: e.date, ev: e });
+  return items.sort((a, b) => a.d - b.d);
+}
+// The heading: the next class deadline, by name. The line under it says what follows, and the date.
+function homeHeadline(plugin, res) {
+  const R = plugin.records, today = HQCore.parseDate(todayStr());
+  const date = `Today is ${fmtDate(today, { weekday: 'long', month: 'long', day: 'numeric' })}.`;
+  if (!R.terms.length && !R.courses.length && !R.accounts.length) return { title: 'Welcome to Student Tracker', sub: '' };
+  const open = R.tasks.filter((t) => !t.fm.done && t.fm.date && taskInActiveTerm(plugin, t)).map((t) => ({ t, d: taskDate(t) })).filter((o) => o.d).sort((a, b) => a.d - b.d);
+  const late = open.filter((o) => o.d < today), next = open.filter((o) => o.d >= today);
+  const days = (d) => Math.round((d - today) / DAY_MS);
+  const when = (d) => { const n = days(d); return n === 0 ? 'today' : n === 1 ? 'tomorrow' : n < 7 ? `on ${fmtDate(d, { weekday: 'long' })}` : `on ${fmtDate(d, { month: 'long', day: 'numeric' })}`; };
+  const due = (o) => `${titleOf(o.t)} is ${taskKind(plugin, o.t) === 'exam' ? '' : 'due '}${when(o.d)}`;
+  if (late.length) return { title: late.length === 1 ? `${titleOf(late[0].t)} is overdue` : `${plural(late.length, 'class task')} are overdue`, sub: `${next.length ? due(next[0]) + '. ' : ''}${date}` };
+  if (!next.length) return { title: 'No class deadlines ahead', sub: date };
+  if (days(next[0].d) > 7) return { title: 'No class deadlines this week', sub: `${due(next[0])}. ${date}` };
+  const more = next.slice(1).filter((o) => days(o.d) <= 7), last = more.length && more[more.length - 1].d;
+  const count = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'][more.length] || more.length;
+  const by = more.length && (days(last) === 0 ? 'today' : days(last) === 1 ? 'by tomorrow' : days(last) === 7 ? `by next ${fmtDate(last, { weekday: 'long' })}` : `by ${fmtDate(last, { weekday: 'long' })}`);
+  return { title: due(next[0]), sub: more.length ? `${count} more ${by}. ${date}` : date };
+}
+// Where the term stands: the term, how far through it, and how long is left
+function termClock(plugin, today) {
+  const rec = activeTermRec(plugin); if (!rec) return null;
+  const fm = rec.rec.fm, start = fm.start ? HQCore.parseDate(String(fm.start)) : null, end = fm.end ? HQCore.parseDate(String(fm.end)) : null;
+  const out = { code: rec.code, path: rec.path, start, end };
+  if (end) out.left = Math.round((end - today) / DAY_MS);
+  if (start && today >= start) out.week = Math.floor((today - start) / (7 * DAY_MS)) + 1;
+  return out;
+}
+// Is the term average official, calculated from scores, or a mix of both?
+function avgSource(plugin, t) {
+  const cs = coursesIn(plugin, t.path).filter((c) => c.fm.status !== 'Withdrawn');
+  const off = cs.filter((c) => !blank(c.fm.official_grade)).length;
+  return off === 0 ? 'Calculated' : off === cs.length ? 'Official' : 'Partly official';
+}
+// How much of the course grade one task carries, as a number of percent, or null when it is not known
+function gradeShare(res, t) { const w = parseFloat((res.fields.get(t.path) || {}).weighting); return isFinite(w) && w > 0 ? w : null; }
+const shareText = (w) => `${Math.round(w * 10) / 10}%`;
+
+// The term on one line: every graded item where it falls, taller when it is worth more, and today.
+function termRuler(plugin, res, parent, today) {
+  const c = termClock(plugin, today); if (!c) return;
+  if (!c.start || !c.end || !(c.end > c.start)) {
+    const q = parent.createDiv({ cls: 'hq-quiet hq-ruler-none' });
+    const b = q.createEl('button', { cls: 'hq-link-btn', text: 'Add the term’s start and end dates' });
+    b.addEventListener('click', () => new TermModal(plugin, activeTermRec(plugin).rec).open());
+    q.appendText(' to see your whole term here.'); return;
+  }
+  const span = (c.end - c.start) / DAY_MS + 1, at = (d) => (Math.round((d - c.start) / DAY_MS) + 0.5) / span * 100;
+  const items = plugin.records.tasks.filter((t) => t.fm.date && isGradedWork(t) && taskInActiveTerm(plugin, t)).map((t) => ({ t, d: taskDate(t), w: gradeShare(res, t) }))
+    .filter((o) => o.d && o.d >= c.start && o.d <= c.end).sort((a, b) => a.d - b.d);
+  const ahead = items.filter((o) => o.d >= today && !o.t.fm.done);
+  const max = Math.max(40, ...items.map((o) => o.w || 0)), weeks = Math.ceil(span / 7);
+  const el = parent.createDiv({ cls: 'hq-ruler' });
+  const plot = el.createDiv({ cls: 'hq-ruler-plot', attr: { role: 'img', 'aria-label': `Your term: ${plural(items.length, 'graded item')} over ${plural(weeks, 'week')}, ${ahead.length} still ahead${ahead.length ? `. Next: ${ahead.slice(0, 3).map((o) => `${titleOf(o.t)}, ${fmtDate(o.d, { month: 'short', day: 'numeric' })}`).join('; ')}` : ''}` } });
+  const onDay = new Map();
+  for (const o of items) {
+    o.x = at(o.d); o.h = o.w === null ? 5 : Math.max(6, o.w / max * 68);
+    const n = onDay.get(+o.d) || 0; onDay.set(+o.d, n + 1);
+    const b = plot.createSpan({ cls: 'hq-ruler-bar' + (o.d < today || o.t.fm.done ? ' is-past' : ''), attr: { title: `${taskLabel(o.t)}, ${fmtDate(o.d, { month: 'short', day: 'numeric' })}${o.w === null ? '' : `, ${shareText(o.w)} of the grade`}` } });
+    tint(b, courseCode(o.t), first(o.t.fm.course));
+    b.style.left = `calc(${o.x.toFixed(2)}% + ${n * 11}px)`; b.style.height = `${o.h.toFixed(1)}%`;
+  }
+  const now = today >= c.start && today <= c.end ? at(today) : null;
+  // Names for the biggest work ahead, where there is room for them
+  const placed = [];
+  for (const o of ahead.filter((x) => x.w !== null && x.w >= 15).sort((a, b) => b.w - a.w)) {
+    const name = titleOf(o.t), half = Math.min(name.length, 18) * 0.36 + 1;
+    if (placed.length >= 4 || placed.some((q) => Math.abs(q.x - o.x) < q.half + half) || o.x + half > 101 || (now !== null && o.x - half < now + 0.5)) continue;
+    placed.push({ x: o.x, half });
+    const l = plot.createSpan({ cls: 'hq-ruler-label' + (placed.length > 1 ? ' is-extra' : ''), text: name.length > 18 ? name.slice(0, 17) + '…' : name });
+    l.style.left = `${o.x.toFixed(2)}%`; l.style.bottom = `calc(${o.h.toFixed(1)}% + 4px)`;
+  }
+  if (now !== null) { const n = plot.createDiv({ cls: 'hq-ruler-now' + (now < 14 ? ' is-early' : '') }); n.style.left = `${now.toFixed(2)}%`; n.createEl('b', { text: `Week ${c.week}` }); }
+  const wk = el.createDiv({ cls: 'hq-ruler-weeks', attr: { 'aria-hidden': 'true' } });
+  const step = Math.ceil(weeks / 20);
+  for (let w = 1; w <= weeks; w += step) { const mid = ((w - 0.5) * 7) / span * 100; if (mid > 100) break; wk.createSpan({ cls: Math.floor((w - 1) / step) % 2 ? 'is-odd' : '', text: String(w) }).style.left = `${mid.toFixed(2)}%`; }
+  const left = c.left > 1 ? `${c.left} days left.` : c.left === 1 ? 'The last day of term is tomorrow.' : c.left === 0 ? 'Last day of term.' : 'The term has ended.';
+  const wait = Math.round((c.start - today) / DAY_MS);
+  el.createDiv({ cls: 'hq-cap', text: `${items.length ? 'Taller is worth more of the grade. ' : 'Dated class work will appear here. '}${wait > 0 ? `Classes start in ${plural(wait, 'day')}.` : left}` });
+}
+
+// Classes on today, kept current every minute while the page is open
+function todayClasses(plugin, side) {
+  const R = plugin.records, mine = R.courses.filter((c) => inActiveTerm(plugin, c) && c.fm.status !== 'Withdrawn');
+  if (!mine.length) return;
+  const sec = side.createEl('section', { cls: 'hq-group' });
+  if (!mine.some((c) => HQCore.parseMeetings(c.fm.class_times).meetings.length)) {
+    const b = sec.createEl('button', { cls: 'hq-link-btn', text: 'Add class times' });
+    b.addEventListener('click', () => plugin.open('Academics/Courses.md')); return;
+  }
+  const draw = () => {
+    sec.empty();
+    head(sec, 'Today’s classes', { link: ['Week', 'Academics/Courses.md'], plugin });
+    const now = new Date(), m = now.getHours() * 60 + now.getMinutes(), list = HQCore.classesOn(mine, now, R.terms);
+    const next = list.find((c) => c.start > m);
+    for (const c of list) {
+      const over = c.end <= m, on = c.start <= m && !over;
+      const r = sec.createDiv({ cls: 'hq-class' + (over ? ' is-past' : '') });
+      r.createSpan({ cls: 'hq-class-at', text: clockShort(c.start) });
+      const d = r.createDiv(), a = d.createEl('a', { href: '#' }); courseDot(a, c.code, c.path);
+      a.addEventListener('click', (e) => { e.preventDefault(); openCourse(plugin, c.path); });
+      const wait = c.start - m;
+      if (on || c === next) d.createSpan({ cls: 'hq-class-next', text: on ? 'now' : wait < 60 ? `in ${plural(wait, 'minute')}` : wait < 120 ? 'in about an hour' : `in ${Math.round(wait / 60)} hours` });
+      d.createDiv({ cls: 'hq-quiet', text: [roomText(c.room), over ? 'ended' : `until ${clockShort(c.end)}`].filter(Boolean).join(', ') });
+    }
+    if (!list.length) {
+      const n = HQCore.nextClass(mine, now, R.terms);
+      sec.createDiv({ cls: 'hq-quiet', text: `No classes today.${n ? ` Next is ${n.code}, ${fmtDate(n.date, { weekday: 'long' })} at ${clock(n.start)}.` : ''}` });
+    }
+  };
+  draw();
+  plugin.onMinute = () => { if (sec.isConnected && !sec.contains(activeDocument.activeElement)) draw(); };
+}
+
+// The term average and each course's grade
+function termStanding(plugin, res, side) {
+  const t = activeTerm(plugin, res); if (!t) return;
+  const cs = coursesIn(plugin, t.path).filter((c) => c.fm.status !== 'Withdrawn'); if (!cs.length) return;
+  const sec = side.createEl('section', { cls: 'hq-group' });
+  const honors = honorsOn() && t.average !== null ? t.honors || null : null;
+  const h = head(sec, t.average === null ? `Term ${avgName()}` : `Term ${avgName()} ${fmtAvg(t.average)}`);
+  h.createSpan({ cls: 'hq-h-note hq-h-end', text: t.average === null ? 'no grades yet' : [honors, avgSource(plugin, t).toLowerCase()].filter(Boolean).join(', ') });
+  for (const c of cs) {
+    const f = res.fields.get(c.path) || {}, r = sec.createEl('a', { cls: 'hq-std', href: '#' });
+    courseDot(r, c.fm.course_code || baseName(c.path), c.path);
+    r.createEl('b', { cls: isFail(f.final_grade) ? 'hq-bad' : '', text: fmtGrade(f.final_grade) || '–' });
+    r.addEventListener('click', (e) => { e.preventDefault(); openCourse(plugin, c.path); });
+  }
+}
+
+RENDER.home = function (el, plugin, res) {
+  const R = plugin.records, today = HQCore.parseDate(todayStr());
+  // A new, empty vault: one way forward instead of a page of zeros
+  if (!R.terms.length && !R.courses.length && !R.accounts.length) {
+    emptyState(el, 'Setup picks your grading system and currency, then creates your first term, course and account.', ['Open setup', () => new SetupModal(plugin).open()]);
+    const alt = el.createDiv({ cls: 'hq-setup-alt' }); alt.appendText('Or look around first: ');
+    const b = alt.createEl('button', { cls: 'hq-link-btn', text: 'load sample data' }); b.addEventListener('click', () => loadSample(plugin));
+    pageEnd(plugin, el); return;
+  }
+  termRuler(plugin, res, el, today);
+  urgentLines(plugin, el, res, null);
+  const cols = el.createDiv({ cls: 'hq-cols' });
+  const main = cols.createDiv({ cls: 'hq-col-main' }), side = cols.createDiv({ cls: 'hq-col-side' });
+  dueNext(plugin, res, main, today);
+  reviewPointer(plugin, main, res);
+  todayClasses(plugin, side);
+  if (R.accounts.length) { const m = side.createEl('section', { cls: 'hq-group' }); head(m, 'Money', { link: ['Details', 'Finance/Finance Overview.md'], plugin }); moneyToday(plugin, res, m); }
+  termStanding(plugin, res, side);
+  pageEnd(plugin, el);
+};
+// Phone: the pages the five tabs leave out
+function pageEnd(plugin, el) {
+  const n = el.createEl('nav', { cls: 'hq-end', attr: { 'aria-label': 'More' } });
+  for (const [t, p] of [['Guide', 'Guide.md'], ['Inbox', 'Inbox.md']]) openLink(plugin, n.createEl('a', { cls: 'hq-plain-link', text: t, href: '#' }), p);
+}
+
+// The next seven days with a date gutter, overdue first. A quiet week shows the next few deadlines instead.
+function dueNext(plugin, res, main, today) {
+  const R = plugin.records, wk = main.createEl('section', { cls: 'hq-group' });
+  head(wk, 'Due next', { link: ['Calendar', 'Academics/Calendar.md'], plugin });
+  const items = homeWeek(plugin, res, today);
+  if (!items.some((i) => i.task)) for (const x of R.tasks.filter((t) => !t.fm.done && taskDate(t) && taskInActiveTerm(plugin, t)).sort((a, b) => String(a.fm.date).localeCompare(String(b.fm.date))).slice(0, 3)) items.push({ d: taskDate(x), task: x });
+  items.sort((a, b) => a.d - b.d);
+  const undated = (plugin.personal || []).filter((p) => !p.done && !p.date);
+  if (!items.length && !undated.length) { wk.createDiv({ cls: 'hq-quiet', text: R.tasks.length ? 'Nothing is due. Finished work stays on Tasks.' : 'Nothing is due yet. Add a task to see it here.' }); return; }
+  let key = null, list = null;
+  const group = (k, small, big, cls, title) => {
+    if (k === key) return; key = k;
+    const g = wk.createDiv({ cls: 'hq-day' + (cls ? ' ' + cls : '') }), d = g.createDiv({ cls: 'hq-day-date', attr: { title: title || null } });
+    d.createSpan({ text: small }); d.createEl('b', { text: big });
+    list = g.createDiv({ cls: 'hq-day-items' });
+  };
+  const MAXIMUM = 14;
+  for (const it of items.slice(0, MAXIMUM)) {
+    const n = Math.round((it.d - today) / DAY_MS);
+    group(String(+it.d), n === 0 ? 'Today' : n < 0 || n > 7 ? fmtDate(it.d, { month: 'short' }) : fmtDate(it.d, { weekday: 'short' }), String(it.d.getDate()), n < 0 ? 'is-late' : '', fmtDate(it.d, { weekday: 'long', month: 'long', day: 'numeric' }));
+    if (it.task) dueRow(plugin, res, list, it.task, n);
+    else if (it.bill) billRow(plugin, res, list, it.bill, today);
+    else if (it.todo) todoLine(plugin, list, it.todo, n);
+    else { const r = dueLine(list, 'is-event'); r.main.createSpan({ cls: 'hq-wr-title', text: it.ev.title }); r.right.setText([it.ev.time, it.ev.cal].filter(Boolean).join(', ')); }
+  }
+  if (items.length > MAXIMUM) noteLink(plugin, wk.createDiv({ cls: 'hq-quiet hq-cap' }), `${items.length - MAXIMUM} more on Tasks`, 'Academics/Tasks.md');
+  if (undated.length) {
+    group('nodate', 'Any', 'day', 'is-nodate');
+    for (const p of undated.slice(0, 5)) todoLine(plugin, list, p, 0);
+    if (undated.length > 5) noteLink(plugin, list.createDiv({ cls: 'hq-quiet' }), `${undated.length - 5} more in Inbox`, 'Inbox.md');
+  }
+}
+// One line of the list: a mark (check or space), what it is, and a short note at the right
+function dueLine(list, cls) {
+  const row = list.createDiv({ cls: 'hq-due' + (cls ? ' ' + cls : '') });
+  const mark = row.createSpan({ cls: 'hq-due-mark' }), main = row.createDiv({ cls: 'hq-due-main' }), right = row.createDiv({ cls: 'hq-due-right' });
+  return { row, mark, main, right };
+}
+function dueRow(plugin, res, list, t, n) {
+  const { row, mark, main, right } = dueLine(list), name = t.fm.title || 'task';
+  const ck = mark.createEl('button', { cls: 'hq-check', attr: { role: 'checkbox', 'aria-checked': 'false', 'aria-label': `Mark done: ${name}` } });
+  ck.addEventListener('click', async () => { if (row.hasClass('is-saving')) return; row.addClass('is-saving'); await toggleDone(plugin, t); });
+  if (courseCode(t)) courseDot(main, courseCode(t), first(t.fm.course));
+  const a = main.createEl('a', { cls: 'hq-wr-title', text: titleOf(t), href: '#', attr: { title: 'Edit (⌘-click opens the note)' } });
+  editLink(plugin, a, t.path, () => new AssessmentModal(plugin, { rec: t }).open());
+  const w = gradeShare(res, t);
+  if (isHigh(t)) right.createSpan({ cls: 'hq-wr-prio', text: 'High' });
+  if (n < 0) right.createSpan({ cls: 'hq-bad', text: `${plural(-n, 'day')} late` });
+  else right.createSpan({ text: w !== null ? `${shareText(w)} of grade` : isGradedWork(t) ? '' : 'not graded' });
+  moreButton(right, `More for ${name}`, (m) => taskMenu(plugin, t, m));
+  rowMenu(row, (m) => taskMenu(plugin, t, m));
+}
+function billRow(plugin, res, list, b, today) {
+  const { row, main, right } = dueLine(list, 'is-bill'), st = billState(plugin, res, b, today);
+  const a = main.createEl('a', { cls: 'hq-wr-title', text: billName(b), href: '#', attr: { title: 'Edit bill (⌘-click opens the note)' } }); editLink(plugin, a, b.path, () => new BillModal(plugin, b).open());
+  right.createSpan({ text: `${money(b.fm.amount)} ${st.paid ? 'bill, paid' : 'bill'}` });
+  if (!st.paid) { const pb = right.createEl('button', { cls: 'hq-textbtn', text: 'Mark paid', attr: { title: `Log a ${money(b.fm.amount)} expense for ${billName(b)}` } }); pb.addEventListener('click', (e) => { e.stopPropagation(); payBill(plugin, b); }); }
+  rowMenu(row, (mm) => billMenu(plugin, res, b, mm));
+}
+// =====================================================================
+// Tasks: one list by date, overdue first. Class work comes from the task
+// notes, to-dos from the Inbox note; both can be ticked here.
+// =====================================================================
+const daysTo = (d, today) => Math.round((d - today) / DAY_MS);
+const dayWord = (d, today) => { const n = daysTo(d, today); return n === 0 ? 'today' : n === 1 ? 'tomorrow' : n > 1 && n < 7 ? `on ${fmtDate(d, { weekday: 'long' })}` : `on ${fmtDate(d, { month: 'long', day: 'numeric' })}`; };
+
+RENDER.taskboard = function (el, plugin, res) {
+  const R = plugin.records, today = HQCore.parseDate(todayStr());
+  const by = (a, b) => (a.d || 0) - (b.d || 0) || (a.x ? 0 : 1) - (b.x ? 0 : 1) || (a.x && b.x ? isHigh(b.x) - isHigh(a.x) : 0), byNew = (a, b) => (b.d || 0) - (a.d || 0);
+  const all = R.tasks.map((x) => ({ x, d: taskDate(x) }));
+  // Open work from past terms or withdrawn courses is set apart (below) instead of staying overdue forever
+  const mine = all.filter((o) => !o.x.fm.done && taskInActiveTerm(plugin, o.x));
+  const open = mine.concat(personalItems(plugin).map((p) => ({ p, d: HQCore.parseDate(p.date) })).filter((o) => o.d)).sort(by);
+  const late = open.filter((o) => o.d && daysTo(o.d, today) < 0), week = open.filter((o) => o.d && daysTo(o.d, today) >= 0 && daysTo(o.d, today) <= 7);
+  const later = open.filter((o) => o.d && daysTo(o.d, today) > 7), undated = open.filter((o) => !o.d);
+  const wait = all.filter((o) => needsScore(plugin, o.x)), optional = all.filter((o) => awaitingScore(o.x) && hasOfficialGrade(plugin, o.x));
+  const say = whatNext(plugin, res, mine, today);
+  if (say) el.createDiv({ cls: 'hq-say', text: say });
+  const cols = el.createDiv({ cls: 'hq-cols hq-tk' }), main = cols.createDiv({ cls: 'hq-col-main' }), side = cols.createDiv({ cls: 'hq-col-side' });
+  const group = (title, items, opt = {}) => {
+    if (!items.length) return;
+    const s = main.createEl('section', { cls: 'hq-group' });
+    head(s, title, { count: items.length, tone: opt.tone });
+    dayList(plugin, res, s, items, today);
+  };
+  group('Overdue', late, { tone: 'late' });
+  group('Next 7 days', week);
+  group('Later', later);
+  group('No date', undated);
+  if (!R.tasks.length) {
+    const s = main.createEl('section', { cls: 'hq-group' });
+    if (!R.courses.length) emptyState(s, 'No class work yet. Add your courses first, then their tasks.', ['Add course', () => addCourse(plugin)]);
+    else emptyState(s, 'No class work yet. Add a deadline, quiz or exam.', ['Add task', () => new TaskModal(plugin).open()]);
+  } else if (!open.length) main.createEl('section', { cls: 'hq-group' }).createDiv({ cls: 'hq-quiet', text: 'Nothing left to do. New tasks appear here.' });
+
+  // Finished work without a score, newest first, one run per course
+  const byCourse = (parent, items) => {
+    const m = new Map();
+    for (const o of [...items].sort(byNew)) { const k = courseCode(o.x) || 'No course'; if (!m.has(k)) m.set(k, []); m.get(k).push(o); }
+    for (const [code, its] of m) {
+      const g = parent.createDiv({ cls: 'hq-waitcourse' });
+      courseDot(g.createDiv({ cls: 'hq-waitcourse-h' }), code, first(its[0].x.fm.course));
+      const list = g.createDiv({ cls: 'hq-wlist' }); for (const { x } of its) workRow(plugin, list, x, today, { hideCourse: true });
+    }
+  };
+  // The scores that still change a grade are the job: an open section, not a fold
+  if (wait.length) { const s = main.createEl('section', { cls: 'hq-group hq-scores' }); head(s, 'Scores to enter', { count: wait.length }); byCourse(s, wait); }
+  const folds = main.createDiv({ cls: 'hq-folds' });
+  const fold = (title, n) => { const det = folds.createEl('details', { cls: 'hq-disclose' }); det.createEl('summary', { text: `${title} (${n})` }); return det; };
+  if (optional.length) byCourse(fold('Official grade in, scores optional', optional.length), optional);
+  const elsewhere = all.filter((o) => !o.x.fm.done && !taskInActiveTerm(plugin, o.x)).sort(byNew);
+  if (elsewhere.length) {
+    const det = fold('Still open from earlier terms or withdrawn courses', elsewhere.length);
+    det.createDiv({ cls: 'hq-quiet', text: 'Not counted as overdue. Tick them done or delete them to clear this list.' });
+    dayList(plugin, res, det, elsewhere, today, { calm: true });
+  }
+  const done = all.filter((o) => o.x.fm.done && !awaitingScore(o.x) && taskInActiveTerm(plugin, o.x))
+    .concat((plugin.personal || []).filter((p) => p.done).map((p) => ({ p, d: p.date ? HQCore.parseDate(p.date) : null }))).sort(byNew);
+  if (done.length) {
+    const det = fold('Finished', done.length);
+    dayList(plugin, res, det, done.slice(0, 40), today, { calm: true });
+    if (done.length > 40) det.createDiv({ cls: 'hq-quiet hq-cap', text: `The newest 40 of ${done.length}.` });
+  }
+
+  const td = side.createEl('section', { cls: 'hq-group' });
+  todoSection(plugin, res, td, (plugin.personal || []).filter((p) => !p.done && !(p.date && HQCore.parseDate(p.date))), today);
+};
+
+// The line under the title: what to do first, and the big one worth starting early
+function whatNext(plugin, res, open, today) {
+  const dated = open.filter((o) => o.d).map((o) => Object.assign({ n: daysTo(o.d, today), w: gradeShare(res, o.x) }, o)).sort((a, b) => a.d - b.d || (b.w || 0) - (a.w || 0));
+  if (!dated.length) return '';
+  const worth = (o) => (o.w === null ? '' : `${shareText(o.w)} of the ${courseCode(o.x) || 'course'} grade`), name = (o) => titleOf(o.x);
+  const late = dated.filter((o) => o.n < 0).sort((a, b) => (b.w || 0) - (a.w || 0) || a.d - b.d)[0], ahead = dated.filter((o) => o.n >= 0), next = ahead[0];
+  if (late) return `Start with ${name(late)}, ${plural(-late.n, 'day')} late${late.w === null ? '' : ` and worth ${worth(late)}`}.${next ? ` Next is ${name(next)}, ${dayWord(next.d, today).replace(/^on /, '')}.` : ''}`;
+  // The first one worth 20% or more; without one, the biggest of the next three weeks
+  const soon = ahead.filter((o) => o !== next && o.n > 1 && o.n <= 21 && o.w !== null && o.w >= 10 && o.w > (next.w || 0)), big = soon.find((o) => o.w >= 20) || soon.sort((a, b) => b.w - a.w)[0];
+  const say = `${name(next)} is next, ${dayWord(next.d, today).replace(/^on /, '')}${!big && next.w !== null ? `, worth ${worth(next)}` : ''}.`;
+  return big ? `${say} Start ${name(big)} early: it is worth ${worth(big)} and due ${dayWord(big.d, today)}.` : say;
+}
+
+// Rows under a date gutter, the same as Home's "Due next". Items: { x: task } or { p: to-do }, with d: date or null
+function dayList(plugin, res, parent, items, today, opt = {}) {
+  let key = null, list = null;
+  for (const o of items) {
+    const n = o.d ? daysTo(o.d, today) : null, k = o.d ? String(+o.d) : '';
+    if (k !== key) {
+      key = k;
+      const g = parent.createDiv({ cls: 'hq-day' + (!o.d ? ' is-nodate' : n < 0 && !opt.calm ? ' is-late' : '') }), d = g.createDiv({ cls: 'hq-day-date', attr: { title: o.d ? fmtDate(o.d, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }) : null } });
+      if (!o.d) { d.createSpan({ text: 'No' }); d.createEl('b', { text: 'date' }); }
+      else { d.createSpan({ text: n === 0 ? 'Today' : n > 0 && n <= 7 ? fmtDate(o.d, { weekday: 'short' }) : fmtDate(o.d, { month: 'short' }) }); d.createEl('b', { text: String(o.d.getDate()) }); }
+      list = g.createDiv({ cls: 'hq-day-items' });
+    }
+    if (o.p) todoLine(plugin, list, o.p, o.p.done || opt.calm ? 0 : n);
+    else if (o.x.fm.done) doneLine(plugin, list, o.x);
+    else dueRow(plugin, res, list, o.x, opt.calm ? 0 : n || 0);
+  }
+}
+// Finished class work: ticked, struck through, with its score
+function doneLine(plugin, list, t) {
+  const { row, mark, main, right } = dueLine(list, 'is-done'), name = t.fm.title || 'task';
+  tickBox(row, mark, true, name, () => toggleDone(plugin, t));
+  if (courseCode(t)) courseDot(main, courseCode(t), first(t.fm.course));
+  editLink(plugin, main.createEl('a', { cls: 'hq-wr-title', text: titleOf(t), href: '#' }), t.path, () => new AssessmentModal(plugin, { rec: t }).open());
+  right.createSpan({ text: hasScore(t) && Number(t.fm.total_score) > 0 ? `${t.fm.raw_score}/${t.fm.total_score}` : needsScore(plugin, t) ? 'no score yet' : '' });
+  moreButton(right, `More for ${name}`, (m) => taskMenu(plugin, t, m));
+  rowMenu(row, (m) => taskMenu(plugin, t, m));
+}
+function tickBox(row, mark, done, name, run) {
+  const ck = mark.createEl('button', { cls: 'hq-check', attr: { role: 'checkbox', 'aria-checked': String(!!done), 'aria-label': `${done ? 'Mark not done' : 'Mark done'}: ${name}` } });
+  ck.addEventListener('click', async (e) => { e.stopPropagation(); if (row.hasClass('is-saving')) return; row.addClass('is-saving'); try { await run(); } finally { row.removeClass('is-saving'); } });
+}
+
+// ---------- to-dos: lines in the Inbox note ----------
+const TODO_LINE = /^\s*[-*] \[(.)\] (.*)$/, TODO_DUE = /(📅\uFE0F?|\bdue:?)\s*\d{4}-\d{2}-\d{2}/iu;
+const inboxFile = (plugin) => { const f = plugin.app.vault.getAbstractFileByPath(pagePath(plugin, 'Inbox.md')); return f instanceof TFile ? f : null; };
+async function inboxChanged(plugin) { plugin.personal = await plugin.readInbox(); rerender(plugin); }
+// Change one line of the Inbox, only if it is still the line that was shown. Returns an undo, or null.
+async function editTodo(plugin, p, change) {
+  const f = inboxFile(plugin), nth = (plugin.personal || []).indexOf(p);
+  let was = null, now = null;
+  if (f && nth >= 0) await plugin.app.vault.process(f, (text) => {
+    const lines = text.split('\n'), at = lines.map((l, i) => (TODO_LINE.test(l) ? i : -1)).filter((i) => i >= 0)[nth], m = at === undefined ? null : TODO_LINE.exec(lines[at]);
+    if (!m || (m[1] !== ' ') !== p.done || (p.date && !m[2].includes(p.date)) || !p.text.split(/\s+/).every((w) => m[2].includes(w))) return text;
+    was = lines[at]; now = change(was); lines[at] = now; return lines.join('\n');
+  });
+  await inboxChanged(plugin);
+  if (was === null) { new Notice('The Inbox note changed in the meantime. Try again.'); return null; }
+  return async () => { let hit = false; await plugin.app.vault.process(f, (text) => { const lines = text.split('\n'), i = lines.indexOf(now); if (i < 0) return text; hit = true; lines[i] = was; return lines.join('\n'); }); await inboxChanged(plugin); if (!hit) throw new Error('the line changed'); };
+}
+async function toggleTodo(plugin, p) {
+  let repeats = false;
+  const undo = await editTodo(plugin, p, (l) => { if (!p.done && l.includes('🔁')) { repeats = true; return l; } return l.replace(/^(\s*[-*] \[).(\])/, `$1${p.done ? ' ' : 'x'}$2`); });
+  if (repeats) { new Notice('This to-do repeats. Tick it in the Inbox note, so its next date is kept.'); plugin.open('Inbox.md'); return; }
+  if (undo) toast(`${p.done ? 'Reopened' : 'Done'}: ${p.text}`, undo);
+}
+function changeTodoDate(plugin, p) {
+  new DateModal(plugin, { title: `Date for ${p.text}`, value: p.date || '', onPick: async (v) => {
+    const undo = await editTodo(plugin, p, (l) => (TODO_DUE.test(l) ? l.replace(TODO_DUE, (m, tag) => (v ? `${tag} ${v}` : '')).trimEnd() : v ? `${l.trimEnd()} due ${v}` : l));
+    if (undo) toast(v ? `Moved to ${fmtDate(HQCore.parseDate(v), { weekday: 'short', month: 'short', day: 'numeric' })}` : 'Date removed', undo);
+  } }).open();
+}
+// Adds a line at the end of the Inbox. False when there is no Inbox to add to.
+async function addTodo(plugin, text, date) {
+  const f = inboxFile(plugin), clean = text.replace(/\s+/g, ' ').replace(/^[-*] \[.\] /, '').trim();
+  // Never into a note of your own that is only called Inbox
+  if (!f || !(await isOurPage(plugin, 'Inbox.md'))) { offerPages(plugin, true); return false; }
+  await plugin.app.vault.process(f, (s) => {
+    const body = s.replace(/\s+$/, ''), last = body.split('\n').pop();
+    return `${body}\n${TODO_LINE.test(last) ? '' : '\n'}- [ ] ${clean}${date && !TODO_DUE.test(clean) ? ` due ${date}` : ''}\n`;
+  });
+  await inboxChanged(plugin);
+  return true;
+}
+function todoMenu(plugin, p, m) {
+  menuItem(m, p.done ? 'Reopen' : 'Mark done', p.done ? 'rotate-ccw' : 'check', () => toggleTodo(plugin, p));
+  menuItem(m, p.date ? 'Change date…' : 'Add a date…', 'calendar', () => changeTodoDate(plugin, p));
+  menuItem(m, 'Open Inbox', 'file-text', () => plugin.open('Inbox.md'));
+}
+function todoLine(plugin, list, p, n) {
+  const { row, mark, main, right } = dueLine(list, 'is-todo' + (p.done ? ' is-done' : ''));
+  tickBox(row, mark, p.done, p.text, () => toggleTodo(plugin, p));
+  noteLink(plugin, main, p.text, 'Inbox.md').addClass('hq-wr-title');
+  right.createSpan({ cls: n < 0 ? 'hq-bad' : '', text: n < 0 ? `${plural(-n, 'day')} late` : p.date ? 'to-do' : '' });
+  moreButton(right, `More for ${p.text}`, (m) => todoMenu(plugin, p, m));
+  rowMenu(row, (m) => todoMenu(plugin, p, m));
+}
+// Heading, a field to add one, then the ones given
+function todoSection(plugin, res, sec, items, today) {
+  head(sec, 'To-dos', { link: ['Inbox', 'Inbox.md'], plugin });
+  const draft = plugin.todoDraft = plugin.todoDraft || { text: '', date: '' }, form = sec.createDiv({ cls: 'hq-todo-add' });
+  const add = async () => { if (!draft.text.trim()) { t.focus(); return; } const { text, date } = draft; Object.assign(draft, { text: '', date: '' }); for (const x of [t, d]) { x.value = ''; x.dataset.hqOrig = ''; x.dataset.hqDirty = ''; } t.focus(); if (!(await addTodo(plugin, text, date))) Object.assign(draft, { text, date }); };
+  const t = cell(form, { key: 'todo-text', value: draft.text, label: 'New to-do', placeholder: 'Add a to-do', cls: 'hq-todo-text', onEnter: add });
+  const d = cell(form, { key: 'todo-date', value: draft.date, type: 'date', label: 'Due date, optional', cls: 'hq-todo-date', onEnter: add });
+  t.addEventListener('input', () => { draft.text = t.value; }); for (const ev of ['input', 'change']) d.addEventListener(ev, () => { draft.date = d.value; });
+  form.createEl('button', { cls: 'hq-textbtn', text: 'Add', attr: { 'aria-label': 'Add to-do' } }).addEventListener('click', add);
+  if (items.some((p) => p.date)) dayList(plugin, res, sec, items.map((p) => ({ p, d: p.date ? HQCore.parseDate(p.date) : null })), today);
+  else { const list = sec.createDiv({ cls: 'hq-todo-list' }); for (const p of items) todoLine(plugin, list, p, 0); }
+}
+// On Tasks the list above already has the to-dos; anywhere else this section shows them all
+RENDER.todos = function (el, plugin, res, opts, ctx) {
+  if (pageOf((ctx && ctx.sourcePath) || '') === 'Academics/Tasks.md') {
+    const q = el.createDiv({ cls: 'hq-quiet' }); q.appendText('To-dos are lines in your '); noteLink(plugin, q, 'Inbox note', 'Inbox.md'); q.appendText('. Ones with a date are in the list by date.'); return;
+  }
+  const open = (plugin.personal || []).filter((p) => !p.done).sort((a, b) => String(a.date || '9999').localeCompare(String(b.date || '9999')));
+  todoSection(plugin, res, el, open, HQCore.parseDate(todayStr()));
+};
+
+// Class work, or a to-do when it has no course. The rest of the form follows from that choice.
+class TaskModal extends Modal {
+  constructor(plugin) { super(plugin.app); this.plugin = plugin; this.v = { title: '', course: null, component: null, date: '', submission: '', raw: '', total: '', done: false }; }
+  onOpen() { modalBase(this, 'Add task'); this.modalEl.addClass('hq-modal-task'); this.draw(); }
+  draw(focus = 'title') {
+    const { contentEl: c } = this; c.empty();
+    const R = this.plugin.collect(), v = this.v, todo = v.course === 'todo';
+    const at = (input, k) => { if (k === focus) window.setTimeout(() => input.focus(), 30); };
+    new Setting(c).setName('Task').addText((x) => { x.setValue(v.title).onChange((s) => (v.title = s)); at(x.inputEl, 'title'); });
+    new Setting(c).setName('Course').setDesc(todo ? 'Saved in your Inbox note' : '').addDropdown((dd) => {
+      dd.addOption('', 'Choose…'); for (const [r, l] of options(R.courses.filter((x) => inActiveTerm(this.plugin, x)), 'course_code')) dd.addOption(r.path, l); dd.addOption('todo', 'None, a personal to-do');
+      dd.setValue(v.course || '').onChange((s) => { v.course = s || null; v.component = null; this.draw('course'); }); if (dd.selectEl) at(dd.selectEl, 'course');
+    });
+    new Setting(c).setName('Due date').addText((x) => { x.inputEl.type = 'date'; x.setValue(v.date).onChange((s) => (v.date = s)); });
+    if (v.course && !todo) {
+      const comps = R.components.filter((g) => (g.fm.course || []).includes(v.course));
+      new Setting(c).setName('Grade component').setDesc('Only work in a component counts toward the grade').addDropdown((dd) => { dd.addOption('', 'None (not graded)'); for (const [r, l] of options(comps, 'component')) dd.addOption(r.path, `${l}${r.fm.weight ? ' (' + Math.round(r.fm.weight * 1000) / 10 + '%)' : ''}`); dd.setValue(v.component || '').onChange((s) => (v.component = s || null)); });
+      if (CFG.submissionTypes.length) new Setting(c).setName('Submission').addDropdown((dd) => { dd.addOption('', '–'); for (const s of CFG.submissionTypes) dd.addOption(s, s); dd.setValue(v.submission).onChange((s) => (v.submission = s)); });
+      new Setting(c).setName('Score').setDesc('Leave blank until it is graded').addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = 'any'; x.inputEl.setAttr('aria-label', 'Score'); x.setPlaceholder('score').setValue(v.raw).onChange((s) => (v.raw = s)); }).addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = 'any'; x.inputEl.setAttr('aria-label', 'Out of'); x.setPlaceholder('out of').setValue(v.total).onChange((s) => (v.total = s)); });
+      new Setting(c).setName('Done').addToggle((t) => t.setValue(v.done).onChange((b) => (v.done = b)));
+    }
+    formFoot(this, c, 'Save task', { again: true });
+  }
+  save(again) { return guardedSave(this, again); }
+  async _save(again) {
+    const v = this.v, R = this.plugin.collect();
+    if (!v.title.trim()) { this.msg.setText('Give the task a name.'); return; }
+    if (!v.course) { this.msg.setText('Pick a course, or "None, a personal to-do".'); return; }
+    if (v.course === 'todo') { if (!(await addTodo(this.plugin, v.title, v.date))) return; new Notice('To-do added'); }
+    else {
+      const course = R.courses.find((r) => r.path === v.course), comp = R.components.find((r) => r.path === v.component);
+      await this.plugin.createRecord(DB.tasks, `${v.date ? v.date + ' ' : ''}${v.title.trim()}`, [
+        ['title', v.title.trim()], ['date', v.date || null],
+        ['course', this.plugin.linkTo(course, course.fm.course_code)], ['component', comp ? this.plugin.linkTo(comp, comp.fm.component) : null],
+        ['submission', v.submission || null], ['done', v.done], ['raw_score', v.raw === '' ? null : Number(v.raw)], ['total_score', v.total === '' ? null : Number(v.total)], ['allDay', true],
+      ]);
+      new Notice('Task added');
+    }
+    if (again) { this.v = Object.assign({}, v, { title: '', date: '', raw: '', total: '', done: false }); this.draw(); } else this.close();
+  }
 }
 
 // =====================================================================
@@ -2103,25 +3269,28 @@ class AssessmentModal extends Modal {
     const firstDraw = !this.drawn; this.drawn = true;
     new Setting(c).setName('Name').addText((x) => { x.setPlaceholder('Quiz 3').setValue(v.title).onChange((s) => (v.title = s)); if (firstDraw || this.refocus) { this.refocus = false; window.setTimeout(() => x.inputEl.focus(), 30); } });
     new Setting(c).setName('Course').addDropdown((d) => {
-      d.addOption('', '—');
+      d.addOption('', '–');
       const list = P.records.courses.filter((r) => inActiveTerm(P, r) || r.path === v.course);
       for (const [r, l] of options(list, 'course_code')) d.addOption(r.path, l);
-      d.setValue(v.course || '').onChange((s) => { v.course = s || null; v.component = null; this.draw(); });
+      d.setValue(v.course || '').onChange((s) => { v.course = s || null; v.component = null; v.ungraded = false; this.draw(); });
     });
-    new Setting(c).setName('Grade component').setDesc(v.course ? 'Only work in a component counts toward the grade' : 'Pick a course first').addDropdown((d) => { d.addOption('', 'None (not graded)'); for (const g of v.course ? compsOf(P, v.course) : []) d.addOption(g.path, `${compShort(g)}${blank(g.fm.weight) ? '' : ' · ' + pctText(g.fm.weight) + '%'}`); d.setValue(v.component || '').onChange((s) => (v.component = s || null)); });
+    new Setting(c).setName('Grade component').setDesc(v.course ? 'Only work in a component counts toward the grade' : 'Pick a course first').addDropdown((d) => { const cs = v.course ? compsOf(P, v.course) : [], ask = !this.rec && cs.length > 0; if (ask) d.addOption('?', 'Choose'); d.addOption('', 'None (not graded)'); for (const g of cs) d.addOption(g.path, `${compShort(g)}${blank(g.fm.weight) ? '' : ' · ' + pctText(g.fm.weight) + '%'}`); d.setValue(v.component || (ask && !v.ungraded ? '?' : '')).onChange((s) => { v.component = s && s !== '?' ? s : null; v.ungraded = s === ''; }); });
     new Setting(c).setName('Date').addText((x) => { x.inputEl.type = 'date'; x.setValue(v.date).onChange((s) => (v.date = s)); });
     new Setting(c).setName('Score').setDesc('Leave blank until it is graded. A blank score never counts as zero.').addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = 'any'; x.setPlaceholder('–').setValue(v.raw).onChange((s) => (v.raw = s)); });
     new Setting(c).setName('Out of').addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = 'any'; x.setPlaceholder('e.g. 20').setValue(v.total).onChange((s) => (v.total = s)); });
-    if (CFG.submissionTypes.length || v.submission) new Setting(c).setName('Submission').addDropdown((d) => { d.addOption('', '—'); for (const s of new Set(CFG.submissionTypes.concat([v.submission]).filter(Boolean))) d.addOption(s, s); d.setValue(v.submission).onChange((s) => (v.submission = s)); });
+    if (CFG.submissionTypes.length || v.submission) new Setting(c).setName('Submission').addDropdown((d) => { d.addOption('', '–'); for (const s of new Set(CFG.submissionTypes.concat([v.submission]).filter(Boolean))) d.addOption(s, s); d.setValue(v.submission).onChange((s) => (v.submission = s)); });
     new Setting(c).setName('Done').addToggle((t) => t.setValue(v.done).onChange((b) => (v.done = b)));
     new Setting(c).setName('Remarks').addTextArea((x) => { x.setValue(v.remarks).onChange((s) => (v.remarks = s)); x.inputEl.rows = 2; });
     formFoot(this, c, this.rec ? 'Save' : 'Add assessment', this.rec ? { del: () => { this.close(); deleteAssessments(P, [this.rec]); } } : { again: true });
   }
+  // A new assessment never drops out of the grade unnoticed: with components to choose from, one has to be picked
+  mustPick() { return !this.rec && !this.v.component && !this.v.ungraded && compsOf(this.plugin, this.v.course).length > 0; }
   save(again) { return guardedSave(this, again); }
   async _save(again) {
     const P = this.plugin, v = this.v, R = P.records;
     if (!v.title.trim()) { this.msg.setText('Give the assessment a name.'); return; }
     if (!v.course) { this.msg.setText('Pick a course.'); return; }
+    if (this.mustPick()) { this.msg.setText('Pick a grade component, or None if it is not graded.'); return; }
     const raw = numOrNull(v.raw), tot = numOrNull(v.total);
     if (v.raw !== '' && raw === null) { this.msg.setText('The score must be a number.'); return; }
     if (v.total !== '' && !(tot > 0)) { this.msg.setText('"Out of" must be a number greater than zero.'); return; }
@@ -2179,105 +3348,1172 @@ class PasteModal extends Modal {
     new Notice(`Added ${out.length} assessments`); this.close();
   }
 }
+// =====================================================================
+// Money: accounts, transactions, budget, bills, goals and reports.
+// =====================================================================
+
+function monthPicker(plugin, res, parent) {
+  const d = res.dashboard;
+  const w = parent.createDiv({ cls: 'hq-monthpick' });
+  // ‹ month › like the Calendar: stepping past the current month returns to "current"
+  const cur = HQCore.ym(HQCore.parseDate(todayStr()));
+  const step = (n) => { const [y, m] = d.month_key.split('-').map(Number); const t = new Date(y, m - 1 + n, 1); const k = HQCore.ym(t); setReportMonth(plugin, k >= cur ? '' : k); };
+  const pb = w.createEl('button', { cls: 'hq-icon-btn', attr: { 'aria-label': 'Previous month' } }); setIcon(pb, 'chevron-left'); pb.addEventListener('click', () => step(-1));
+  const i = w.createEl('input', { type: 'month', attr: { 'aria-label': 'Month shown' } }); i.value = d.month_key;
+  i.addEventListener('change', () => setReportMonth(plugin, i.value));
+  const nb = w.createEl('button', { cls: 'hq-icon-btn', attr: { 'aria-label': 'Next month' } }); setIcon(nb, 'chevron-right'); nb.addEventListener('click', () => step(1));
+  nb.disabled = d.month_key >= cur;
+  if (!d.is_current_month) { const b = w.createEl('button', { cls: 'hq-link-btn', text: 'This month' }); b.addEventListener('click', () => setReportMonth(plugin, '')); }
+  return w;
+}
+// Which of date / type / amount is missing, in words (the engine only says "Missing date, type or amount")
+function txnProblem(t, fix) {
+  if (!fix || fix === 'OK') return null;
+  if (/missing date, type or amount/i.test(fix)) {
+    const miss = [!t.fm.date && 'date', !t.fm.type && 'type', !(Number(t.fm.amount) > 0) && 'amount'].filter(Boolean);
+    if (miss.length) return 'Missing ' + (miss.length > 1 ? miss.slice(0, -1).join(', ') + ' and ' + miss[miss.length - 1] : miss[0]);
+  }
+  return fix;
+}
+
+async function setReportMonth(plugin, ym) {
+  const f = plugin.app.vault.getAbstractFileByPath(DASHBOARD);
+  if (!f) { offerPages(plugin, true); return; }
+  if (!(f instanceof TFile)) return;
+  await plugin.app.fileManager.processFrontMatter(f, (fm) => { fm.report_month = ym ? ym + '-01' : null; });
+  plugin.queue();
+}
 
 // =====================================================================
-// Courses page: term bar, course picker, course workspace
+// What you can spend: per day until the next allowance when its date is known,
+// otherwise what is free. The date and how often it comes are two optional
+// properties in Finance/Data/Dashboard.md. The sum itself is HQCore.dailyMoney.
 // =====================================================================
-RENDER['acad-manager'] = function (el, plugin, res) {
+const STALE_DAYS = 4; // this long without logging, the figure is probably too high
+function moneyState(plugin, res) {
+  const R = plugin.records, d = res.dashboard, now = new Date(), today = HQCore.parseDate(todayStr());
+  const fm = (R.dashboard[0] || { fm: {} }).fm;
+  const day = HQCore.dailyMoney({ free: d.free_to_spend, now, nextAllowance: fm.next_allowance, every: fm.allowance_every,
+    bills: R.bills.map((b) => ({ name: billName(b), amount: b.fm.amount, first_due: b.fm.first_due, frequency: b.fm.frequency, active: b.fm.active, paid: !!billPayment(plugin, res, b), missed: billMissed(plugin, b) })) });
+  const log = HQCore.lastLogged(R.transactions, now), stale = !!log && log.days >= STALE_DAYS;
+  const logged = !log ? 'Nothing logged yet, so this only knows your starting balances.' : stale ? `Nothing logged for ${plural(log.days, 'day')}, so the real amount is probably lower.` : `Last transaction ${log.days === 0 ? 'today' : log.days === 1 ? 'yesterday' : `${log.days} days ago`}.`;
+  const out = { day, logged, stale: stale || !log, dated: day.perDay !== null, bad: false };
+  if (out.dated) {
+    const until = HQCore.parseDate(day.until), when = fmtDate(until, { month: 'short', day: 'numeric', year: day.days > 330 ? 'numeric' : undefined });
+    const bills = day.billsDue > 0 ? `, minus ${money(day.billsDue)} in bills` : '';
+    if (day.short > 0) { out.bad = true; out.big = money(day.short); out.unit = `short until ${when}`; out.sum = `${money(day.free)} free${bills}.`; }
+    else {
+      out.big = money(day.perDay); out.unit = day.days === 1 ? 'left for today' : `a day until ${when}`;
+      out.sum = day.left === 0 && day.billsDue > 0 ? `${money(day.free)} free, all of it needed for bills.` : `${money(day.free)} free${bills}, over ${plural(day.days, 'day')}.`;
+    }
+  } else {
+    out.bad = d.free_to_spend < 0; out.big = money(d.free_to_spend); out.unit = 'free to spend';
+    out.sum = day.why === 'passed' ? `Your allowance date, ${shortDate(HQCore.parseDate(fm.next_allowance), today, { plain: true })}, has arrived or passed.` : '';
+  }
+  return out;
+}
+// The one figure that leads a money page, with a line under it
+function bigFigure(parent, value, unit, cap, bad) {
+  const p = parent.createDiv({ cls: 'hq-big' + (bad ? ' hq-bad' : ''), text: value });
+  p.createSpan({ cls: 'hq-big-unit', text: ' ' + unit });
+  if (cap) parent.createDiv({ cls: 'hq-cap', text: cap });
+  return p;
+}
+function allowanceLink(plugin, parent, label) {
+  const b = parent.createEl('button', { cls: 'hq-link-btn hq-allow', text: label });
+  b.addEventListener('click', () => {
+    if (!fileOf(plugin, DASHBOARD)) { new Notice('The note that keeps your allowance date is missing. Create it first.'); offerPages(plugin, true, 'Finance/Finance Overview.md'); return; }
+    new AllowanceModal(plugin).open();
+  });
+  return b;
+}
+// Draws the lead figure, the ways to log a usual expense, and when money was last logged
+function moneyLead(plugin, res, parent, opt = {}) {
+  const st = moneyState(plugin, res);
+  bigFigure(parent, st.big, st.unit, opt.full ? st.sum.replace(' free', ' free to spend') : st.sum, st.bad);
+  if (opt.under) parent.createDiv({ cls: 'hq-cap' + (opt.underBad ? ' hq-bad' : ''), text: opt.under });
+  if (!st.dated) allowanceLink(plugin, parent, st.day.why === 'passed' ? 'Set the next date' : 'Set your next allowance');
+  else if (opt.full) allowanceLink(plugin, parent, 'Change allowance date');
+  const list = repeatChoices(plugin);
+  if (list.length) {
+    const row = parent.createDiv({ cls: 'hq-again', attr: { role: 'group', 'aria-label': 'Log a usual expense again' } });
+    for (const g of list) {
+      const b = row.createEl('button', { cls: 'hq-textbtn', attr: { 'aria-label': `Log ${g.description}, ${money(g.amount)}, today` } });
+      b.createSpan({ cls: 'hq-again-name', text: g.description }); b.createEl('b', { text: money(g.amount) });
+      b.addEventListener('click', () => logAgain(plugin, g, row));
+    }
+  }
+  const cap = parent.createDiv({ cls: 'hq-cap' }); if (list.length) cap.appendText('Tap to log again today. ');
+  cap.createSpan({ cls: st.stale ? 'hq-strong' : '', text: st.logged });
+  return st;
+}
+// The Money block on Home, inside a section that already has its heading
+function moneyToday(plugin, res, parent) { moneyLead(plugin, res, parent); }
+
+// ---------- one-tap repeat expenses ----------
+// Bills have their own button, and an expense whose account or category is gone cannot be logged again
+function repeatChoices(plugin) {
+  const R = plugin.records;
+  return HQCore.repeatExpenses(R.transactions, new Date(), { n: 20, skip: R.bills.map((b) => billName(b).trim().toLowerCase()) })
+    .filter((g) => R.accounts.some((a) => a.path === g.account) && R.categories.some((c) => c.path === g.category && c.fm.kind === 'Expense')).slice(0, 3);
+}
+// One press, one note. The page redraws after a save and the buttons can change places, so every
+// repeat button waits a moment: a double press can never log twice or hit the wrong one.
+async function logAgain(plugin, g, row) {
+  if (plugin.repeatBusy || Date.now() < (plugin.repeatAt || 0)) return;
+  plugin.repeatBusy = true; if (row) row.addClass('is-saving');
+  try {
+    const R = plugin.collect(), acct = R.accounts.find((a) => a.path === g.account), cat = R.categories.find((c) => c.path === g.category), date = todayStr();
+    if (!acct || !cat) { new Notice(`The ${acct ? 'category' : 'account'} for ${g.description} is gone. Use Add expense instead.`); return; }
+    const f = await plugin.createRecord(DB.transactions, `${date} ${g.description}`, [
+      ['description', g.description], ['date', date], ['type', 'Expense'], ['amount', g.amount],
+      ['category', plugin.linkTo(cat, cat.fm.category || baseName(cat.path))], ['account', plugin.linkTo(acct, acct.fm.account || baseName(acct.path))],
+      ['to_account', null], ['savings_goal', null], ['notes', null],
+    ]);
+    toast(`Logged ${g.description}, ${money(g.amount)}`, async () => {
+      if (plugin.app.vault.getAbstractFileByPath(f.path) !== f) throw new Error('that note is no longer there');
+      await trash(plugin, [f.path]);
+    });
+  } catch (e) { console.error(e); new Notice('Could not save: ' + e.message); } finally {
+    plugin.repeatBusy = false; plugin.repeatAt = Date.now() + 1500; if (row) row.removeClass('is-saving');
+  }
+}
+
+// ---------- the next allowance ----------
+// Writes only next_allowance and allowance_every. Undo puts back exactly what was there.
+async function saveAllowance(plugin, date, every) {
+  const f = fileOf(plugin, DASHBOARD); if (!f) throw new Error('the note that keeps it is missing');
+  const patch = { next_allowance: date || null, allowance_every: (date && every) || null }, before = {};
+  await plugin.app.fileManager.processFrontMatter(f, (fm) => { for (const [k, v] of Object.entries(patch)) { before[k] = fm[k]; if (v !== null || k in fm) fm[k] = v; } });
+  plugin.queue();
+  toast(date ? `Next allowance: ${fmtDate(HQCore.parseDate(date), { month: 'short', day: 'numeric' })}` : 'Allowance date removed', async () => {
+    await plugin.app.fileManager.processFrontMatter(f, (fm) => { for (const [k, v] of Object.entries(before)) if (v === undefined) delete fm[k]; else fm[k] = v; });
+    plugin.queue();
+  });
+}
+class AllowanceModal extends Modal {
+  constructor(plugin) {
+    super(plugin.app); this.plugin = plugin;
+    const fm = (plugin.records.dashboard[0] || { fm: {} }).fm, d = HQCore.parseDate(fm.next_allowance);
+    this.v = { date: d ? HQCore.ymd(d) : '', every: HQCore.ALLOWANCE_EVERY.includes(fm.allowance_every) ? fm.allowance_every : '' }; this.had = !!d;
+  }
+  onOpen() { modalBase(this, 'Next allowance'); this.draw(); }
+  draw() {
+    const c = this.contentEl, v = this.v; c.empty();
+    c.createDiv({ cls: 'hq-form-hint', text: 'What is free, minus bills due before then, is split over the days left.' });
+    new Setting(c).setName('Date it comes').addText((x) => { x.inputEl.type = 'date'; x.setValue(v.date).onChange((s) => (v.date = s)); window.setTimeout(() => x.inputEl.focus(), 30); });
+    new Setting(c).setName('Comes again').setDesc('With this set, the next date moves on by itself').addDropdown((d) => { d.addOption('', 'I will set each date'); for (const e of HQCore.ALLOWANCE_EVERY) d.addOption(e, e); d.setValue(v.every).onChange((s) => (v.every = s)); });
+    formFoot(this, c, 'Save', this.had ? { delLabel: 'Remove date', del: () => { v.date = ''; this.run(null, null); } } : {});
+    labelFields(c);
+  }
+  save() { return guardedSave(this, false); }
+  run(date, every) { return saveAllowance(this.plugin, date, every).then(() => this.close(), (e) => { console.error(e); this.msg.setText('Could not save: ' + e.message); }); }
+  async _save() {
+    const v = this.v, d = /^\d{4}-\d{2}-\d{2}$/.test(v.date || '') ? HQCore.parseDate(v.date) : null;
+    if (!d) { this.msg.setText('Pick a date.'); return; }
+    if (!v.every && d <= HQCore.parseDate(todayStr())) { this.msg.setText('Pick a date after today, or choose how often it comes.'); return; }
+    await this.run(v.date, v.every);
+  }
+}
+// Give each field in a form its visible name, so a screen reader says it too
+function labelFields(c) {
+  for (const it of c.querySelectorAll('.setting-item')) {
+    const n = it.querySelector('.setting-item-name'), x = it.querySelector('input:not([type=checkbox]), select, textarea');
+    if (n && x && !x.getAttribute('aria-label')) x.setAttribute('aria-label', n.textContent);
+  }
+}
+
+// ---------- the Money overview ----------
+RENDER.wallet = function (el, plugin, res) {
+  const d = res.dashboard, F0 = res.fields;
+  if (!plugin.records.accounts.length) { el.createDiv({ cls: 'hq-quiet', text: 'What you can spend shows here once you add an account.' }); return; }
+  // If an account is promised to goals beyond what it holds, the figure says so instead of looking clean
+  const short = plugin.records.accounts.map((a) => { const f = F0.get(a.path) || {}; return [a, (Number(f.in_savings_goals) || 0) - (Number(f.current_balance) || 0)]; }).filter(([, v]) => v > 0.004);
+  const from = short.length ? `Goals count ${money(short.reduce((a, [, v]) => a + v, 0))} that ${short.map(([a]) => a.fm.account || baseName(a.path)).join(' and ')} does not hold.`
+    : `${money(d.total_position - d.receivables)} in your accounts, ${money(d.set_aside)} set aside in goals.`;
+  moneyLead(plugin, res, el, { full: true, under: from, underBad: short.length > 0 });
+};
+// Money problems show at the top. When every check passes, the Overview keeps that at the end of the page.
+function checksPass(el, plugin, res) {
+  const p = el.createEl('details', { cls: 'hq-disclose hq-checks2' });
+  p.createEl('summary', { text: `All ${res.dashboard.checks.length + 2} checks pass` });
+  for (const ck of res.dashboard.checks) p.createDiv({ cls: 'hq-quiet', text: ck.text });
+  p.createDiv({ cls: 'hq-quiet', text: 'Every account you checked matches its app' });
+  p.createDiv({ cls: 'hq-quiet', text: 'No account holds more goal money than it has' });
+}
+const onPage = (ctx, page) => pageOf((ctx && ctx.sourcePath) || '') === page;
+RENDER['finance-checks'] = function (el, plugin, res, opts, ctx) {
+  urgentLines(plugin, el, res, 'fin', null, { detail: true }); // urgent money problems first, each with its way out
+  if (decisions(plugin, res, 'fin').length) { reviewPointer(plugin, el, res, 'fin'); return; } // the rest wait in Review
+  if (!plugin.records.accounts.length) { emptyState(el, 'No accounts yet. Add the places your money is: a wallet, a bank, an e-wallet.', ['Add account', () => new AccountModal(plugin).open()]); return; }
+  if (!onPage(ctx, 'Finance/Finance Overview.md')) checksPass(el, plugin, res);
+};
+RENDER['finance-home'] = function (el, plugin, res) {
+  const R = plugin.records, F = res.fields, d = res.dashboard;
+  const today = HQCore.parseDate(todayStr());
+  // Nothing to show yet: the section above already says what to add first
+  if (!R.accounts.length && !R.transactions.length && !R.bills.length && !R.goals.length) { el.createDiv({ cls: 'hq-quiet', text: 'Your month, bills and goals show here after that.' }); return; }
+  const cols = el.createDiv({ cls: 'hq-cols' });
+  const main = cols.createDiv({ cls: 'hq-col-main' });
+  // This month
+  const mon = main.createEl('section', { cls: 'hq-group' });
+  const mh = mon.createDiv({ cls: 'hq-h hq-h-month' });
+  monthPicker(plugin, res, mh).addClass('is-title');
+  { const a = mh.createEl('a', { cls: 'hq-h-link', text: 'Budget', href: '#' }); openLink(plugin, a, 'Finance/Budget.md'); }
+  const net = d.net_saved, rate = d.savings_rate;
+  lede(mon, [
+    [money(d.income) + ' in', d.income > 0 ? 'hq-good' : ''],
+    money(d.expenses) + ' out',
+    net < -0.004 ? `${money(-net)} more went out than came in` : net > 0.004 ? (rate === null || rate === undefined ? `${money(net)} kept` : `${money(net)} kept (${Math.round(rate * 1000) / 10}%)`) : 'Even',
+  ]);
+  budgetRows(plugin, res, mon, { compact: true });
+  // Recent activity: one line each
+  const act = main.createEl('section', { cls: 'hq-group' });
+  head(act, 'Recent transactions', { link: ['All transactions', 'Finance/Transactions.md'], plugin });
+  const tx = R.transactions.filter((t) => t.fm.date && t.fm.type && Number(t.fm.amount) > 0).sort((a, b) => String(b.fm.date).localeCompare(String(a.fm.date)) || b.path.localeCompare(a.path)).slice(0, 6);
+  if (!tx.length) emptyState(act, R.accounts.length ? 'No transactions yet.' : 'No accounts yet. Add one, then log what comes in and goes out.', R.accounts.length ? ['Add transaction', () => new TransactionModal(plugin).open()] : ['Add account', () => new AccountModal(plugin).open()]);
+  else { const tb = act.createDiv({ cls: 'hq-ledger2' }); for (const t of tx) ledgerRow(plugin, res, tb, t, today, { date: true }); }
+  // Side: bills, accounts, goals
+  const side = cols.createDiv({ cls: 'hq-col-side' });
+  const bills = R.bills.filter((b) => b.fm.active !== false && (F.get(b.path) || {}).next_due).map((b) => ({ b, d: HQCore.parseDate(billMissed(plugin, b) || F.get(b.path).next_due) })).filter((x) => x.d - today <= 14 * DAY_MS).sort((a, b) => a.d - b.d);
+  const bs = side.createEl('section', { cls: 'hq-group' });
+  head(bs, 'Bills', { note: 'next 14 days', link: ['All bills', 'Finance/Bills & Recurring.md'], plugin });
+  if (!bills.length) bs.createDiv({ cls: 'hq-quiet', text: 'No bills due in the next 14 days.' });
+  else { const l = bs.createDiv({ cls: 'hq-kv' }); for (const { b, d: dd } of bills) { const r = l.createDiv({ cls: 'hq-kv-row hq-clickable' + '' }); r.createSpan({ cls: 'hq-kv-k', text: b.fm.bill || b.fm.title }); const st = billState(plugin, res, b, today); r.createSpan({ cls: 'hq-kv-m', text: st.paid || st.missed ? st.text : weekdayDate(dd, today) }); r.createSpan({ cls: 'hq-kv-v', text: money(b.fm.amount) }); openLink(plugin, r, b.path); } }
+  const as = side.createEl('section', { cls: 'hq-group' });
+  head(as, 'Accounts', { link: ['Details', 'Finance/Accounts.md'], plugin });
+  const al = as.createDiv({ cls: 'hq-kv' });
+  for (const a of R.accounts.slice().sort((x, y) => (x.fm.kind === 'Receivable') - (y.fm.kind === 'Receivable') || ((F.get(y.path) || {}).current_balance || 0) - ((F.get(x.path) || {}).current_balance || 0))) {
+    const f = F.get(a.path) || {}, owed = a.fm.kind === 'Receivable';
+    const r = al.createDiv({ cls: 'hq-kv-row hq-clickable' + (owed ? ' is-owed' : '') });
+    r.createSpan({ cls: 'hq-kv-k', text: a.fm.account || a.file.basename });
+    r.createSpan({ cls: 'hq-kv-m' + ((f.free_to_spend || 0) < -0.004 && !owed ? ' hq-bad' : ''), text: owed ? 'owed to you' : (f.in_savings_goals || 0) > 0.004 ? `${money(f.free_to_spend)} free` : '' });
+    r.createSpan({ cls: 'hq-kv-v' + (f.current_balance < 0 ? ' hq-bad' : ''), text: money(f.current_balance) });
+    openLink(plugin, r, a.path);
+  }
+  const goals = R.goals.filter((x) => x.fm.goal);
+  if (goals.length) {
+    const gs = side.createEl('section', { cls: 'hq-group' });
+    head(gs, 'Savings goals', { link: ['Goals', 'Finance/Savings Goals.md'], plugin });
+    const gl = gs.createDiv({ cls: 'hq-meters2' });
+    for (const x of goals.sort((a, b) => ((F.get(b.path) || {}).progress_pct || 0) - ((F.get(a.path) || {}).progress_pct || 0))) {
+      const f = F.get(x.path) || {};
+      const m = gl.createDiv({ cls: 'hq-m hq-clickable' });
+      const t = m.createDiv({ cls: 'hq-m-top' }); t.createSpan({ cls: 'hq-m-name', text: x.fm.goal }); const mv = t.createSpan({ cls: 'hq-m-val' }); mv.createSpan({ cls: (f.current_saved || 0) > 0.004 ? '' : 'hq-dim', text: money(f.current_saved || 0) }); mv.createSpan({ cls: 'hq-m-of-inline', text: ` of ${money(x.fm.target)}` });
+      const bar = m.createDiv({ cls: 'hq-bar' }); bar.createDiv({ cls: 'hq-bar-fill', attr: { style: `width:${Math.min(100, f.progress_pct || 0)}%` } });
+      openLink(plugin, m, 'Finance/Savings Goals.md');
+    }
+  }
+  if (R.accounts.length && !decisions(plugin, res, 'fin').length) checksPass(el, plugin, res);
+};
+// Is this link an account of kind Receivable (money owed to you)?
+function isOwed(plugin, link) { const p = first(link); return !!p && plugin.records.accounts.some((a) => a.path === p && a.fm.kind === 'Receivable'); }
+// One transaction, one line: [date] description · category/account · amount
+function ledgerRow(plugin, res, parent, t, today, opt = {}) {
+  const raw = (plugin.app.metadataCache.getFileCache(t.file) || {}).frontmatter || {};
+  const ty = t.fm.type || '', amt = Number(t.fm.amount) || 0;
+  const flow = ty === 'Income' || ty === 'Refund' ? 'in' : ty === 'Expense' ? 'out' : 'move';
+  const fix = (res.fields.get(t.path) || {}).fix_needed;
+  const row = parent.createDiv({ cls: 'hq-lr is-' + flow + (fix && fix !== 'OK' ? ' is-fix' : ''), attr: { role: 'button', tabindex: '0' } });
+  if (opt.date) row.createSpan({ cls: 'hq-lr-date', text: t.fm.date ? shortDate(HQCore.parseDate(t.fm.date), today, { plain: true }) : 'No date' });
+  row.createSpan({ cls: 'hq-lr-desc', text: t.fm.description || ty || 'Untitled transaction' });
+  const cat = linkLabel(raw.category), a1 = linkLabel(raw.account), a2 = linkLabel(raw.to_account);
+  row.createSpan({ cls: 'hq-lr-meta' + (fix && fix !== 'OK' ? ' hq-bad' : ''), text: fix && fix !== 'OK' ? txnProblem(t, fix) : ty === 'Transfer' ? (isOwed(plugin, t.fm.to_account) ? `Lent · from ${a1}` : isOwed(plugin, t.fm.account) ? `Paid back · to ${a2}` : `${a1} → ${a2}`) : ty.startsWith('Savings') ? `${ty === 'Savings Deposit' ? 'To' : 'From'} ${linkLabel(raw.savings_goal) || 'savings'} · ${a1}` : [ty === 'Refund' ? 'Refund' : cat, a1].filter(Boolean).join(' · ') });
+  row.createSpan({ cls: 'hq-lr-amt hq-num', text: flow === 'in' ? money(amt, { signed: true }) : flow === 'out' ? MINUS + fmtMoney(amt) : fmtMoney(amt) });
+  rowMenu(row, (m) => txnMenu(plugin, t, m));
+  if (opt.onOpen) opt.onOpen(row, { raw, ty, flow, fix, a1, a2, cat });
+  else { editLink(plugin, row, t.path, () => new TxnEditModal(plugin, t).open()); row.setAttr('title', 'Edit (⌘-click opens the note)'); row.addEventListener('keydown', (e) => { if (e.key === 'Enter') row.click(); }); }
+  if (opt.chev) chevron(row);
+  const more = row.createDiv({ cls: 'hq-lr-more' }); moreButton(more, `More for ${t.fm.description || 'transaction'}`, (m) => txnMenu(plugin, t, m));
+  return row;
+}
+// Budget rows: categories with a limit first (most used first); untouched ones collapse to one quiet line
+function budgetRows(plugin, res, parent, opt = {}) {
   const R = plugin.records, F = res.fields;
+  const cats = R.categories.filter((c) => c.fm.kind === 'Expense' && Number(c.fm.monthly_limit) > 0).map((c) => ({ c, f: F.get(c.path) || {}, lim: Number(c.fm.monthly_limit) }))
+    .sort((a, b) => (b.f.month_spent || 0) / b.lim - (a.f.month_spent || 0) / a.lim || b.lim - a.lim);
+  if (!cats.length) { emptyState(parent, plugin.records.categories.some((c) => c.fm.kind === 'Expense') ? 'No monthly limits yet. Type one next to a category on Budget.' : 'No spending categories yet.', plugin.records.categories.some((c) => c.fm.kind === 'Expense') ? ['Open Budget', () => plugin.open('Finance/Budget.md')] : ['Add category', () => new CategoryModal(plugin).open()]); return; }
+  const used = cats.filter((x) => (x.f.month_spent || 0) > 0), idle = cats.filter((x) => !(x.f.month_spent > 0));
+  const box = parent.createDiv({ cls: 'hq-meters2' });
+  for (const { c, f, lim } of used) {
+    const spent = f.month_spent || 0, tone = f.status === HQCore.BUDGET.OVER ? 'bad' : f.status === HQCore.BUDGET.NEAR ? 'warn' : '';
+    const m = box.createDiv({ cls: 'hq-m hq-clickable' });
+    const t = m.createDiv({ cls: 'hq-m-top' }); t.createSpan({ cls: 'hq-m-name', text: c.fm.category });
+    t.createSpan({ cls: 'hq-m-val' + (tone ? ' hq-' + tone : ''), text: lim - spent < 0 ? `${money(spent - lim)} over` : `${money(lim - spent)} left` });
+    t.createSpan({ cls: 'hq-m-of', text: `${money(spent)} of ${money(lim)}${f.status === HQCore.BUDGET.NEAR ? ', near the limit' : ''}` });
+    const bar = m.createDiv({ cls: 'hq-bar' }); bar.createDiv({ cls: 'hq-bar-fill' + (tone ? ' hq-' + tone : ''), attr: { style: `width:${Math.min(100, (spent / lim) * 100)}%` } });
+    openLink(plugin, m, c.path);
+  }
+  if (idle.length) {
+    const det = parent.createEl('details', { cls: 'hq-disclose hq-idle' });
+    det.createEl('summary', { text: `${idle.length} ${idle.length === 1 ? 'category' : 'categories'} untouched · ${money(idle.reduce((n, x) => n + x.lim, 0))} budgeted` });
+    const q = det.createDiv({ cls: 'hq-quiet' }); idle.forEach(({ c, lim }, i) => { if (i) q.appendText(' · '); noteLink(plugin, q, `${c.fm.category} ${money(lim)}`, c.path); });
+  }
+}
+
+// One line for a bill, goal, account or category: name and details, a note, an amount and what you can do.
+// On a phone it folds to two lines; nothing is cut off or hidden.
+function moneyRow(list, cls) {
+  const row = list.createDiv({ cls: 'hq-mrow' + (cls ? ' ' + cls : '') });
+  return { row, main: row.createDiv({ cls: 'hq-mrow-main' }), note: row.createDiv({ cls: 'hq-mrow-note' }), amt: row.createDiv({ cls: 'hq-mrow-amt hq-num' }), acts: row.createDiv({ cls: 'hq-mrow-acts' }) };
+}
+function rowName(main, name, title, run, meta) {
+  const b = main.createEl('button', { cls: 'hq-mrow-name', text: name, attr: { title } }); b.addEventListener('click', run);
+  if (meta) main.createDiv({ cls: 'hq-mrow-meta', text: meta });
+  return b;
+}
+function rowBar(row, pct, label, bad) {
+  const v = Math.max(0, Math.min(100, pct || 0));
+  const b = row.createDiv({ cls: 'hq-bar', attr: { role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.round(v)), 'aria-label': label } });
+  b.createDiv({ cls: 'hq-bar-fill' + (bad ? ' hq-bad' : ''), attr: { style: `width:${v}%` } });
+}
+
+// =====================================================================
+// Accounts: what each one holds, and a check against its own app
+// =====================================================================
+RENDER.accounts = function (el, plugin, res) {
+  const R = plugin.records, F = res.fields, d = res.dashboard;
+  const list = R.accounts.map((a) => ({ a, f: F.get(a.path) || {} })).sort((x, y) => (x.a.fm.kind === 'Receivable') - (y.a.fm.kind === 'Receivable') || (y.f.current_balance || 0) - (x.f.current_balance || 0));
+  if (!list.length) { emptyState(el, 'No accounts yet. Add the places your money is: a wallet, a bank, an e-wallet.', ['Add account', () => new AccountModal(plugin).open()]); return; }
+  const have = d.total_position - d.receivables;
+  bigFigure(el, money(have), 'in your accounts', `${money(d.free_to_spend)} free to spend, ${money(d.set_aside)} set aside in goals.${Math.abs(d.receivables) > 0.004 ? ` ${money(d.receivables)} owed to you is not counted.` : ''}`, have < 0);
+  const box = el.createDiv({ cls: 'hq-mlist is-accounts' });
+  for (const { a, f } of list) {
+    const owed = a.fm.kind === 'Receivable', name = a.fm.account || a.file.basename, goals = f.in_savings_goals || 0;
+    const r = moneyRow(box, owed ? 'is-owed' : '');
+    rowName(r.main, name, 'Show its transactions', () => showTxnsFor(plugin, a.path), owed ? 'Owed to you' : goals > 0.004 ? `${money(f.free_to_spend)} free, ${money(goals)} in goals` : '');
+    if (!blank(a.fm.actual_balance)) { const g = f.difference_vs_actual || 0, off = Math.abs(g) >= 0.01; r.note.setText(off ? `Its app shows ${money(Math.abs(g))} ${g > 0 ? 'more' : 'less'}` : 'Matches its app'); r.note.toggleClass('hq-strong', off); }
+    r.amt.setText(money(f.current_balance)); r.amt.toggleClass('hq-bad', f.current_balance < 0);
+    if (!owed) { const b = r.acts.createEl('button', { cls: 'hq-textbtn', text: 'Check balance', attr: { 'aria-label': `Check the balance of ${name}` } }); b.addEventListener('click', () => new CheckBalanceModal(plugin, a).open()); }
+    moreButton(r.acts, `More for ${name}`, (m) => accountMenu(plugin, a, m));
+    rowMenu(r.row, (m) => accountMenu(plugin, a, m));
+  }
+};
+// Type what the bank or e-wallet app shows. It is only compared; no balance changes.
+class CheckBalanceModal extends Modal {
+  constructor(plugin, a) { super(plugin.app); this.plugin = plugin; this.a = a; this.v = blank(a.fm.actual_balance) ? '' : String(a.fm.actual_balance); }
+  onOpen() { modalBase(this, `Check ${this.a.fm.account || baseName(this.a.path)}`); this.draw(); }
+  draw() {
+    const c = this.contentEl; c.empty(); const bal = ((this.plugin.result.fields.get(this.a.path)) || {}).current_balance || 0;
+    c.createDiv({ cls: 'hq-form-hint', text: `Your transactions add up to ${money(bal)}. If the app shows something else, a transaction is missing or wrong.` });
+    new Setting(c).setName(amountLabel('Balance the app shows')).addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = '0.01'; x.setValue(this.v).onChange((s) => (this.v = s)); window.setTimeout(() => x.inputEl.focus(), 30); });
+    formFoot(this, c, 'Save', blank(this.a.fm.actual_balance) ? {} : { delLabel: 'Clear', del: () => { this.v = ''; this.put(null); } });
+    labelFields(c);
+  }
+  save() { return guardedSave(this, false); }
+  async put(v) { await setFmUndoable(this.plugin, this.a.path, { actual_balance: v }, v === null ? 'Balance check cleared' : 'Balance checked'); this.close(); }
+  async _save() { const v = numOrNull(this.v); if (v === null) { this.msg.setText('Type the balance the app shows.'); return; } await this.put(v); }
+}
+
+// =====================================================================
+// Budget: what is left this month, then one row per category
+// =====================================================================
+RENDER.budget = function (el, plugin, res) {
+  const R = plugin.records, F = res.fields, d = res.dashboard, lim = d.budget_limit;
+  const rows = R.categories.filter((c) => c.fm.kind === 'Expense').map((c) => ({ c, f: F.get(c.path) || {}, lim: Number(c.fm.monthly_limit) || 0 }));
+  if (!rows.length) { emptyState(el, 'No spending categories yet. Add the kinds of things you spend on, each with an optional monthly limit.', ['Add category', () => new CategoryModal(plugin).open()]); return; }
+  monthPicker(plugin, res, el);
+  // The budget's own pace, for this month only. Home and Overview show what the money itself allows, which can be more.
+  const now = HQCore.parseDate(todayStr()), left = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate() - now.getDate() + 1;
+  const daily = d.is_current_month && lim > 0 && d.budget_remaining > 0 ? `${money(Math.floor(d.budget_remaining / left * 100 + 1e-6) / 100)} a day for the next ${plural(left, 'day')}. ` : '';
+  if (lim > 0) bigFigure(el, money(Math.abs(d.budget_remaining)), d.budget_remaining < 0 ? 'over budget' : `left of ${money(lim)}`, `${daily}${money(d.expenses)} spent${d.budget_remaining < 0 ? ` of ${money(lim)}` : ' so far'}.`, d.budget_remaining < 0);
+  else bigFigure(el, money(d.expenses), 'spent', `Type a monthly limit next to a category to see what is left.`);
+  rows.sort((a, b) => (b.lim > 0) - (a.lim > 0) || (b.lim ? (b.f.month_spent || 0) / b.lim : 0) - (a.lim ? (a.f.month_spent || 0) / a.lim : 0) || (b.f.month_spent || 0) - (a.f.month_spent || 0));
+  const box = el.createDiv({ cls: 'hq-mlist is-budget' });
+  for (const { c, f, lim: l } of rows) {
+    const spent = f.month_spent || 0, over = l > 0 && spent > l + 0.004, name = c.fm.category || baseName(c.path);
+    const r = moneyRow(box, !spent && !l ? 'is-idle' : '');
+    rowName(r.main, name, 'Edit category', () => new CategoryModal(plugin, c).open());
+    r.note.setText(`${money(spent)} spent${f.status === HQCore.BUDGET.NEAR ? ', near the limit' : ''}`);
+    r.amt.setText(l > 0 ? (over ? `${money(spent - l)} over` : `${money(l - spent)} left`) : ''); r.amt.toggleClass('hq-bad', over);
+    r.acts.createSpan({ cls: 'hq-mrow-meta', text: 'Limit', attr: { 'aria-hidden': 'true' } });
+    cell(r.acts, { key: 'limit:' + c.path, value: l || '', type: 'number', label: `Monthly limit for ${name}`, placeholder: 'none', col: 'limit', cls: 'num', commit: (s) => { const v = numOrNull(s); if (s.trim() !== '' && (v === null || v < 0)) { new Notice('A limit is an amount of zero or more'); return rerender(plugin); } return setFm(plugin, c.path, { monthly_limit: v }); } });
+    if (l > 0) rowBar(r.row, (spent / l) * 100, `${name}, share of the limit used`, over);
+    rowMenu(r.row, (m) => { menuItem(m, 'Edit…', 'pencil', () => new CategoryModal(plugin, c).open()); menuItem(m, 'Open note', 'file-text', () => plugin.open(c.path)); });
+  }
+};
+
+// ---------- Reports ----------
+// One lead figure (what was kept), then the three that explain it
+RENDER['report-summary'] = function (el, plugin, res) {
+  const X = plugin.records.transactions.map(HQCore.txnDerived).filter((x) => x.month);
+  const months = [...new Set(X.map((x) => x.month))].sort();
+  if (!months.length) { emptyState(el, 'Reports fill in once you log transactions.', ['Add transaction', () => new TransactionModal(plugin).open()]); return; }
+  const s = (f) => X.reduce((a, x) => a + f(x), 0);
+  const inc = s((x) => x.income), exp = s((x) => x.expense), ref = s((x) => x.refund), net = inc - exp + ref;
+  const [y0, m0] = months[0].split('-'), [y1, m1] = months[months.length - 1].split('-');
+  const span = `${monthName(+m0 - 1, 'short')}${y0 !== y1 ? ' ' + y0 : ''} to ${monthName(+m1 - 1, 'short')} ${y1}`;
+  const w = el.createDiv({ cls: 'hq-figs hq-report-figs' });
+  figure(w, `Kept over ${months.length} month${months.length === 1 ? '' : 's'}`, money(net), { lead: true, tone: net < 0 ? 'bad' : null, sub: months.length > 1 ? span : 'So far', define: 'Income minus expenses plus refunds. Transfers and savings moves are excluded.' });
+  // Monthly averages use finished months only; the current month is not over
+  const nowKey = HQCore.ym(HQCore.parseDate(todayStr()));
+  const full = months.filter((m) => m !== nowKey), F2 = X.filter((x) => full.includes(x.month));
+  const avg = (f) => full.length > 1 ? F2.reduce((a, x) => a + f(x), 0) / full.length : null;
+  const per = (v) => v === null ? null : `${money(v)} a month over ${full.length} full months`;
+  const incBy = full.map((m) => [m, F2.filter((x) => x.month === m).reduce((a, x) => a + x.income, 0)]).sort((a, b) => b[1] - a[1]);
+  const spike = incBy.length > 2 && incBy[0][1] > 2.5 * Math.max(incBy[1][1], 1) ? incBy[0] : null;
+  figure(w, 'Income', money(inc), { sub: spike ? `${money(avg((x) => x.income))} a month, but ${monthName(+spike[0].split('-')[1] - 1, 'short')} alone was ${money(spike[1])}` : per(avg((x) => x.income)) });
+  figure(w, 'Spent, after refunds', money(exp - ref), { sub: per(avg((x) => x.expense - x.refund)) });
+  figure(w, 'Share kept', inc > 0 && net > 0 ? `${Math.round((net / inc) * 1000) / 10}%` : '–', { sub: inc > 0 && net <= 0 ? 'More went out than came in' : 'Of what came in' });
+};
+
+// Spending per category over the last six months: the question Reports should answer
+RENDER['category-trend'] = function (el, plugin, res) {
+  const R = plugin.records;
+  const X = R.transactions.map(HQCore.txnDerived).filter((x) => x.month && (x.expense || x.refund));
+  const all = [...new Set(R.transactions.map(HQCore.txnDerived).filter((x) => x.month).map((x) => x.month))].sort();
+  const months = all.slice(-6);
+  if (!months.length) return; // the summary above says what to do
+  const cats = new Map();
+  for (const x of X) {
+    if (!months.includes(x.month)) continue;
+    const cp = (x.t.fm.category || [])[0] || '';
+    const rec = R.categories.find((c) => c.path === cp);
+    const name = rec ? rec.fm.category : 'No category';
+    if (!cats.has(name)) cats.set(name, { name, path: rec ? rec.path : null, by: {} });
+    const row = cats.get(name); row.by[x.month] = (row.by[x.month] || 0) + x.expense - x.refund;
+  }
+  const rows = [...cats.values()].map((r) => Object.assign(r, { total: months.reduce((a, m) => a + (r.by[m] || 0), 0) })).filter((r) => r.total !== 0).sort((a, b) => b.total - a.total);
+  const nowKey = HQCore.ym(HQCore.parseDate(todayStr()));
+  const label = (m) => { const [y, mm] = m.split('-'); return monthName(+mm - 1, 'short') + (m === nowKey ? ' (so far)' : ''); };
+  const full = months.filter((m) => m !== nowKey);
+  head(el, 'Spending by category', { note: months.length === 1 ? 'this month' : `last ${months.length} months` });
+  if (!rows.length) { el.createDiv({ cls: 'hq-quiet', text: 'No spending in these months.' }); return; }
+  const most = Math.max(...rows.map((r) => r.total), 0.01), avgOn = full.length > 1; // one month is not an average
+  const tb = el.createDiv({ cls: 'hq-t-wrap' }).createEl('table', { cls: 'hq-t hq-t-trend' });
+  const hr = tb.createEl('thead').createEl('tr');
+  hr.createEl('th', { text: 'Category' });
+  for (const m of months) hr.createEl('th', { cls: 'num', text: label(m) });
+  if (avgOn) hr.createEl('th', { cls: 'num', text: 'A month', attr: { title: `Average over the ${full.length} finished months` } });
+  hr.createEl('th', { cls: 'num', text: 'Total' });
+  const avgOf = (r) => full.reduce((a, m) => a + (r.by[m] || 0), 0) / full.length;
+  const body = tb.createEl('tbody');
+  const num = (tr, text, name, cls) => tr.createEl('td', { cls: 'num' + (cls ? ' ' + cls : ''), text, attr: { 'data-l': name } });
+  for (const r of rows) {
+    const tr = body.createEl('tr'), td = tr.createEl('td', { cls: 'hq-t-name' });
+    const a = td.createSpan({ text: r.name }); if (r.path) openLink(plugin, a, r.path);
+    td.createDiv({ cls: 'hq-bar', attr: { 'aria-hidden': 'true' } }).createDiv({ cls: 'hq-bar-fill', attr: { style: `width:${Math.max(0, (r.total / most) * 100)}%` } });
+    for (const m of months) num(tr, r.by[m] ? money(r.by[m]) : '–', label(m), r.by[m] ? '' : 'hq-dim');
+    if (avgOn) num(tr, avgOf(r) ? money(avgOf(r)) : '–', 'A month', avgOf(r) ? '' : 'hq-dim');
+    num(tr, money(r.total), '', 'hq-strong is-total');
+  }
+  const ft = tb.createEl('tfoot').createEl('tr');
+  ft.createEl('td', { text: 'Total' });
+  for (const m of months) num(ft, money(rows.reduce((a, r) => a + (r.by[m] || 0), 0)), label(m));
+  if (avgOn) num(ft, money(rows.reduce((a, r) => a + avgOf(r), 0)), 'A month');
+  num(ft, money(rows.reduce((a, r) => a + r.total, 0)), '', 'is-total');
+};
+
+
+// =====================================================================
+// Reports: the bars answer "did I keep money?", month by month, with every
+// amount written out. The same numbers as a table, with transfers and goal
+// moves, wait in a fold. The scale survives one unusual month.
+// =====================================================================
+RENDER.cashflow = function (el, plugin, res, opts, ctx) {
+  const X = plugin.records.transactions.map(HQCore.txnDerived).filter((x) => x.month);
+  if (!X.length) return; // the summary above says what to do
+  const nowKey = HQCore.ym(HQCore.parseDate(todayStr()));
+  const months = [...new Set(X.map((x) => x.month))].sort(); // oldest first, like the chart and the category table
+  const rows = months.map((m) => {
+    const t = X.filter((x) => x.month === m); const s = (f) => t.reduce((a, x) => a + f(x), 0);
+    const inc = s((x) => x.income), spent = s((x) => x.expense) - s((x) => x.refund);
+    return { m, inc, spent, net: inc - spent, goals: s((x) => x.savingsNet), tr: s((x) => x.transfer) };
+  });
+  const name = (m) => { const [yy, mm] = m.split('-'); return `${monthName(+mm - 1, 'short')} ${yy}` + (m === nowKey ? ' (so far)' : ''); };
+  const kept = (r) => r.net > 0.004 ? (r.inc > 0 ? `${Math.round((r.net / r.inc) * 1000) / 10}%` : '–') : '–';
+  // On Reports the bars above already say this, so the table is folded. On a page of your own it is open.
+  const det = el.createEl('details', { cls: 'hq-disclose' }); det.open = !onPage(ctx, 'Finance/Reports.md');
+  det.createEl('summary', { text: 'Every month as a table' });
+  const tbl = det.createDiv({ cls: 'hq-scroll' }).createEl('table', { cls: 'hq-t hq-t-cash' });
+  const hr = tbl.createEl('thead').createEl('tr');
+  for (const [h, c, tip] of [['Month', ''], ['Income', 'num'], ['Spent', 'num', 'Expenses minus refunds'], ['Net', 'num', 'Income minus spending'], ['Kept', 'num', 'Share of income kept; blank when more went out than came in']]) hr.createEl('th', { cls: c, text: h, attr: { title: tip || null } });
+  const body = tbl.createEl('tbody');
+  const line = (tr, r, label) => {
+    tr.createEl('td', { text: label });
+    tr.createEl('td', { cls: 'num' + (r.inc ? '' : ' hq-dim'), text: money(r.inc) });
+    tr.createEl('td', { cls: 'num', text: money(r.spent) });
+    tr.createEl('td', { cls: 'num', text: money(r.net, { signed: true }), attr: r.net < -0.004 ? { title: `${money(-r.net)} more went out than came in` } : {} });
+    tr.createEl('td', { cls: 'num' + (r.net > 0.004 ? '' : ' hq-dim'), text: kept(r) });
+  };
+  for (const r of rows) line(body.createEl('tr', { cls: r.m === nowKey ? 'is-now' : '' }), r, name(r.m));
+  if (rows.length > 1) {
+    const T = (k) => rows.reduce((a, r) => a + r[k], 0);
+    line(tbl.createEl('tfoot').createEl('tr'), { inc: T('inc'), spent: T('spent'), net: T('net') }, `${rows.length} months`);
+  }
+  // The money that moved but was not earned or spent
+  det.createDiv({ cls: 'hq-note hq-t-cap', text: 'Moved, but not earned or spent' });
+  const t2 = det.createDiv({ cls: 'hq-scroll' }).createEl('table', { cls: 'hq-t hq-t-cash' });
+  const h2 = t2.createEl('thead').createEl('tr');
+  for (const [h, c, tip] of [['Month', ''], ['Into goals', 'num', 'Put into savings goals minus taken out. Negative means more came out of goals than went in.'], ['Between accounts', 'num', 'Money moved between your own accounts']]) h2.createEl('th', { cls: c, text: h, attr: { title: tip || null } });
+  const b2 = t2.createEl('tbody');
+  for (const r of rows) { const tr = b2.createEl('tr'); tr.createEl('td', { text: name(r.m) }); tr.createEl('td', { cls: 'num' + (r.goals ? '' : ' hq-dim'), text: money(r.goals, { signed: true }) }); tr.createEl('td', { cls: 'num' + (r.tr ? '' : ' hq-dim'), text: money(r.tr) }); }
+  det.createDiv({ cls: 'hq-note', text: 'A negative Into goals means more was taken out of goals than put in that month.' });
+};
+RENDER['cashflow-chart'] = function (el, plugin, res) {
+  const X = plugin.records.transactions.map(HQCore.txnDerived).filter((x) => x.month);
+  const months = [...new Set(X.map((x) => x.month))].sort().slice(-12);
+  if (!months.length) return; // the summary above says what to do
+  const nowKey = HQCore.ym(HQCore.parseDate(todayStr()));
+  const rows = months.map((m) => { const t = X.filter((x) => x.month === m); const s = (f) => t.reduce((a, x) => a + f(x), 0); const inc = s((x) => x.income), exp = s((x) => x.expense) - s((x) => x.refund); return { m, inc, exp, net: inc - exp }; }).reverse();
+  // One unusual month (a big one-off inflow) should not flatten the rest: cut its bar and say so
+  const vals = rows.flatMap((r) => [r.inc, r.exp]).filter((v) => v > 0).sort((a, b) => b - a);
+  const clip = vals.length > 2 && vals[0] > 2.5 * vals[1] ? vals[1] * 1.25 : null, top = Math.max(0.01, clip || vals[0] || 0);
+  const name = (m) => { const [yy, mm] = m.split('-'); return `${monthName(+mm - 1)} ${yy}`; };
+  head(el, 'Month by month', { note: rows.length > 1 ? 'newest first' : '' });
+  const box = el.createDiv({ cls: 'hq-cash' });
+  const draw = (r) => {
+    const g = box.createDiv({ cls: 'hq-cash-row' }), h = g.createDiv({ cls: 'hq-cash-month' });
+    h.createEl('b', { text: name(r.m) }); if (r.m === nowKey) h.createSpan({ cls: 'hq-quiet', text: ' so far' });
+    const bars = g.createDiv({ cls: 'hq-cash-bars' });
+    for (const [k, v, l] of [['inc', r.inc, 'In'], ['exp', r.exp, 'Out']]) {
+      const b = bars.createDiv({ cls: 'hq-cash-line' }), over = v > top + 0.004;
+      b.createSpan({ cls: 'hq-cash-k', text: l });
+      b.createDiv({ cls: 'hq-cash-track' }).createDiv({ cls: `hq-cash-bar s-${k}` + (over ? ' is-cut' : ''), attr: { style: `width:${v > 0 ? Math.max(1, Math.min(100, (v / top) * 100)) : 0}%` } });
+      b.createSpan({ cls: 'hq-cash-v hq-num', text: money(v) });
+    }
+    g.createDiv({ cls: 'hq-cash-net', text: r.net < -0.004 ? `${money(-r.net)} more out than in` : r.net > 0.004 ? `${money(r.net)} kept` : 'Even' });
+  };
+  rows.slice(0, 6).forEach(draw);
+  if (clip) el.createDiv({ cls: 'hq-cap', text: 'A bar with a gap is longer than there is room for. Its amount is right.' });
+  if (rows.length > 6) { const b = el.createEl('button', { cls: 'hq-textbtn hq-more', text: `Show ${plural(rows.length - 6, 'earlier month')}` }); b.addEventListener('click', () => { rows.slice(6).forEach(draw); b.remove(); }); }
+};
+
+class TransactionModal extends Modal {
+  constructor(plugin) { super(plugin.app); this.plugin = plugin; this.v = { type: 'Expense', date: todayStr(), amount: '', description: '', account: store.get('last-account') || null, to_account: null, category: null, savings_goal: null, notes: '' }; }
+  onOpen() { this.titleEl.setText('Add transaction'); this.kinds = !['Expense', 'Income'].includes(this.v.type); this.modalEl.addClass('hq-modal'); this.modalEl.addClass('hq-modal-txn'); this.scope.register(['Mod'], 'Enter', (e) => { e.preventDefault(); if (!this.saving) this.save(false); return false; }); this.draw(); }
+  draw() {
+    const { contentEl: c } = this; c.empty();
+    const R = this.plugin.collect(); const v = this.v;
+    const seg = c.createDiv({ cls: 'hq-seg' });
+    const SHORT = { 'Savings Deposit': 'To savings', 'Savings Withdrawal': 'From savings' };
+    // The four less common types wait behind one button
+    for (const t of this.kinds ? TXN_TYPES : ['Expense', 'Income']) { const b = seg.createEl('button', { text: SHORT[t] || t, cls: v.type === t ? 'is-active' : '', attr: { title: t, 'aria-pressed': String(v.type === t) } }); b.addEventListener('click', () => { v.type = t; this.draw(); }); }
+    if (!this.kinds) seg.createEl('button', { text: 'More types', attr: { 'aria-expanded': 'false' } }).addEventListener('click', () => { this.kinds = true; this.draw(); });
+    // A remembered account may be gone by now
+    for (const [k, list] of [['account', R.accounts], ['to_account', R.accounts], ['category', R.categories], ['savings_goal', R.goals]]) if (v[k] && !list.some((r) => r.path === v[k])) v[k] = null;
+    new Setting(c).setName(amountLabel('Amount')).addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = '0.01'; x.setValue(String(v.amount)).onChange((s) => (v.amount = s)); window.setTimeout(() => x.inputEl.focus(), 30); });
+    new Setting(c).setName('Description').addText((x) => x.setValue(v.description).onChange((s) => (v.description = s)));
+    new Setting(c).setName('Date').addText((x) => { x.inputEl.type = 'date'; x.setValue(v.date).onChange((s) => (v.date = s)); });
+    const pick = (name, key, list, label) => new Setting(c).setName(name).addDropdown((dd) => { dd.addOption('', 'Choose'); for (const [r, l] of list) dd.addOption(r.path, l); dd.setValue(v[key] || '').onChange((s) => (v[key] = s || null)); });
+    const accts = options(R.accounts, 'account');
+    pick(v.type === 'Transfer' ? 'From account' : 'Account', 'account', accts);
+    if (v.type === 'Transfer') pick('To account', 'to_account', accts);
+    if (v.type === 'Savings Deposit' || v.type === 'Savings Withdrawal') pick('Savings goal', 'savings_goal', options(R.goals.filter((g) => g.fm.goal), 'goal'));
+    const kind = v.type === 'Income' ? 'Income' : v.type === 'Expense' || v.type === 'Refund' ? 'Expense' : null;
+    const adding = !!kind && v.newCat !== undefined; // one or the other, never both
+    if (!adding) pick('Category' + (kind ? '' : ' (optional)'), 'category', options(kind ? R.categories.filter((k) => k.fm.kind === kind || k.fm.kind === 'Adjustment') : R.categories, 'category'));
+    if (kind) { // the right category may not exist yet
+      if (!adding) c.createEl('button', { cls: 'hq-link-btn hq-new-cat', text: 'New category' }).addEventListener('click', () => { v.newCat = ''; v.category = null; this.draw(); });
+      else { new Setting(c).setName('New category').setDesc('Saved with this transaction').addText((x) => { x.setPlaceholder('e.g. Phone').setValue(v.newCat).onChange((t) => (v.newCat = t)); window.setTimeout(() => x.inputEl.focus(), 60); });
+        c.createEl('button', { cls: 'hq-link-btn hq-new-cat', text: 'Choose an existing one' }).addEventListener('click', () => { delete v.newCat; this.draw(); }); }
+    }
+    const more = c.createEl('details', { cls: 'hq-form-sec' }); more.createEl('summary', { text: 'Notes' }); more.open = !!v.notes;
+    new Setting(more).setName('Notes').addText((x) => x.setValue(v.notes).onChange((s) => (v.notes = s)));
+    labelFields(c);
+    const foot = c.createDiv({ cls: 'hq-form-foot' }); formMsg(this, foot);
+    foot.createSpan({ cls: 'hq-faint hq-kbd', text: '⌘↵ to save' });
+    const save = foot.createEl('button', { text: 'Save transaction', cls: 'mod-cta' }); save.addEventListener('click', () => this.save(false));
+    const again = foot.createEl('button', { text: 'Save and add another' }); again.addEventListener('click', () => this.save(true));
+  }
+  // The category to check: a chosen one, or the one typed as new
+  cat() { const v = this.v; return v.category ? [v.category] : (v.newCat || '').trim() && ['Expense', 'Refund', 'Income'].includes(v.type) ? ['new'] : []; }
+  // Creates the typed category once everything else is right, and adds it to the list being saved from
+  async makeCat(R) {
+    const v = this.v, name = (v.newCat || '').trim(); if (v.category || !this.cat().length) return;
+    const have = R.categories.find((k) => String(k.fm.category || '').toLowerCase() === name.toLowerCase());
+    if (have) v.category = have.path;
+    else { const f = await createCategory(this.plugin, { name, kind: v.type === 'Income' ? 'Income' : 'Expense' }); v.category = f.path; R.categories.push({ path: f.path, fm: { category: name } }); }
+    delete v.newCat;
+  }
+  async save(again) {
+    if (this.saving) return; this.saving = true;
+    try { await this._save(again); } finally { this.saving = false; }
+  }
+  async _save(again) {
+    const v = this.v, R = this.plugin.collect();
+    const fm = { date: v.date, type: v.type, amount: v.amount === '' ? null : Number(v.amount), account: v.account ? [v.account] : [], to_account: v.to_account ? [v.to_account] : [], category: this.cat(), savings_goal: v.savings_goal ? [v.savings_goal] : [] };
+    const chk = HQCore.txnDerived({ fm }).fix;
+    if (!(fm.amount > 0)) { this.msg.setText('Enter an amount greater than zero.'); return; }
+    if (chk !== 'OK') { this.msg.setText(chk); return; }
+    await this.makeCat(R);
+    const find = (list, p) => list.find((r) => r.path === p);
+    const L = (list, p, key) => { const r = p && find(list, p); return r ? this.plugin.linkTo(r, r.fm[key] || r.path.split('/').pop().replace(/\.md$/, '')) : null; };
+    const desc = v.description.trim() || v.type;
+    await this.plugin.createRecord(DB.transactions, `${v.date} ${desc}`, [
+      ['description', desc], ['date', v.date], ['type', v.type], ['amount', fm.amount],
+      ['category', L(R.categories, v.category, 'category')], ['account', L(R.accounts, v.account, 'account')],
+      ['to_account', L(R.accounts, v.to_account, 'account')], ['savings_goal', L(R.goals, v.savings_goal, 'goal')], ['notes', v.notes.trim() || null],
+    ]);
+    if (v.account) store.set('last-account', v.account);
+    new Notice(`Saved: ${v.type} ${fmtMoney(fm.amount)}`);
+    if (again) { this.v = Object.assign({}, v, { amount: '', description: '', notes: '' }); this.draw(); } else this.close();
+  }
+}
+
+// =====================================================================
+// Transactions: searchable banking-style history with edit and delete
+// =====================================================================
+class TxnEditModal extends TransactionModal {
+  constructor(plugin, rec) {
+    super(plugin); this.rec = rec; const f = rec.fm;
+    this.v = { type: f.type || 'Expense', date: f.date || todayStr(), amount: blank(f.amount) ? '' : String(f.amount), description: f.description || '', account: first(f.account), to_account: first(f.to_account), category: first(f.category), savings_goal: first(f.savings_goal), notes: f.notes || '' };
+  }
+  onOpen() { super.onOpen(); this.titleEl.setText('Edit transaction'); }
+  draw() {
+    super.draw();
+    const foot = this.contentEl.querySelector('.hq-form-foot'); if (!foot) return;
+    foot.empty(); formMsg(this, foot);
+    const del = foot.createEl('button', { text: 'Delete', cls: 'hq-danger-link' });
+    del.addEventListener('click', () => { this.close(); new ConfirmModal(this.plugin, { title: 'Delete this transaction?', danger: true, confirm: 'Delete', body: `${this.rec.fm.type} ${fmtMoney(Number(this.rec.fm.amount) || 0)} on ${this.rec.fm.date}: ${this.rec.fm.description || ''}. Balances recalculate without it.`, note: 'Recoverable from the trash', run: async () => { await trash(this.plugin, [this.rec.path]); new Notice('Transaction moved to the trash'); } }).open(); });
+    foot.createSpan({ cls: 'hq-faint hq-kbd', text: '⌘↵ to save' });
+    foot.createEl('button', { text: 'Open note' }).addEventListener('click', () => { this.close(); this.plugin.app.workspace.openLinkText(this.rec.path, '', false); });
+    foot.createEl('button', { text: 'Save changes', cls: 'mod-cta' }).addEventListener('click', () => this.save(false));
+  }
+  async _save() {
+    const v = this.v, R = this.plugin.collect();
+    const fm = { date: v.date, type: v.type, amount: v.amount === '' ? null : Number(v.amount), account: v.account ? [v.account] : [], to_account: v.type === 'Transfer' && v.to_account ? [v.to_account] : [], category: this.cat(), savings_goal: v.type.startsWith('Savings') && v.savings_goal ? [v.savings_goal] : [] };
+    if (!(fm.amount > 0)) { this.msg.setText('Enter an amount greater than zero.'); return; }
+    const chk = HQCore.txnDerived({ fm }).fix; if (chk !== 'OK') { this.msg.setText(chk); return; }
+    await this.makeCat(R);
+    const L = (list, p, key) => { const r = p && list.find((x) => x.path === p); return r ? lk(r.path, r.fm[key] || baseName(r.path)) : null; };
+    await setFm(this.plugin, this.rec.path, {
+      description: v.description.trim() || v.type, date: v.date, type: v.type, amount: fm.amount,
+      category: L(R.categories, v.category, 'category'), account: L(R.accounts, v.account, 'account'),
+      to_account: v.type === 'Transfer' ? L(R.accounts, v.to_account, 'account') : null, savings_goal: v.type.startsWith('Savings') ? L(R.goals, v.savings_goal, 'goal') : null, notes: v.notes.trim() || null,
+    });
+    new Notice('Transaction saved'); this.close();
+  }
+}
+
+const TXN_FILTERS = [['All', null, 'All types'], ['Spending', ['Expense']], ['Income', ['Income', 'Refund'], 'Income and refunds'], ['Transfers', ['Transfer']], ['Savings', ['Savings Deposit', 'Savings Withdrawal']]];
+RENDER['txn-history'] = function (el, plugin, res) {
+  const R = plugin.records, F = res.fields, today = HQCore.parseDate(todayStr());
+  const st = plugin.txnState || (plugin.txnState = { q: '', filter: 'All', account: '', month: '', limit: 60 });
+  const all = R.transactions.slice().sort((a, b) => String(b.fm.date || '').localeCompare(String(a.fm.date || '')) || b.path.localeCompare(a.path));
+  if (!all.length) { emptyState(el, R.accounts.length ? 'No transactions yet. Log the first one.' : 'No accounts yet. Add an account first, then log transactions from it.', R.accounts.length ? ['Add transaction', () => new TransactionModal(plugin).open()] : ['Add account', () => new AccountModal(plugin).open()]); return; }
+  const mkey = (t) => { const m = String(t.fm.date || '').slice(0, 7); return /^\d{4}-\d{2}$/.test(m) ? m : ''; };
+  const mname = (m) => fmtDate(HQCore.parseDate(m + '-01'), { month: 'long', year: 'numeric' });
+  // Search, then three choices. On a phone the choices wait behind one Filter button.
+  const bar = el.createDiv({ cls: 'hq-txn-bar' + (st.open ? ' is-open' : '') });
+  const sw = bar.createDiv({ cls: 'hq-search' }); const si = sw.createSpan({ cls: 'hq-search-icon' }); setIcon(si, 'search');
+  const q = sw.createEl('input', { type: 'search', attr: { placeholder: 'Search', 'aria-label': 'Search transactions', 'data-hq-key': 'txn-q' } }); q.value = st.q;
+  const fb = bar.createEl('button', { cls: 'hq-textbtn hq-filter-btn', attr: { 'aria-expanded': String(!!st.open) } });
+  fb.addEventListener('click', () => { st.open = !st.open; bar.toggleClass('is-open', st.open); fb.setAttr('aria-expanded', String(st.open)); });
+  const picks = bar.createDiv({ cls: 'hq-filters' });
+  const pick = (label, key, list) => {
+    const s = picks.createEl('select', { cls: 'dropdown', attr: { 'aria-label': label } });
+    for (const [v, l] of list) s.createEl('option', { value: v, text: l });
+    s.value = st[key]; s.addEventListener('change', () => { st[key] = s.value; st.limit = 60; draw(); }); return s;
+  };
+  const inputs = [pick('Type', 'filter', TXN_FILTERS.map((x) => [x[0], x[2] || x[0]])), pick('Account', 'account', [['', 'All accounts'], ...options(R.accounts, 'account').map(([r, l]) => [r.path, l])]),
+    pick('Month', 'month', [['', 'All months'], ...[...new Set(all.map(mkey).filter(Boolean))].map((m) => [m, mname(m)])])];
+  const sum = el.createDiv({ cls: 'hq-txn-sum2' }), listEl = el.createDiv({ cls: 'hq-ledger2 hq-txn-list2' }), foot = el.createDiv({ cls: 'hq-txn-foot' });
+  const flows = (rows) => { let inn = 0, out = 0; for (const t of rows) { const a = Number(t.fm.amount) || 0; if (t.fm.type === 'Income' || t.fm.type === 'Refund') inn += a; else if (t.fm.type === 'Expense') out += a; } return { inn, out }; };
+
+  const draw = () => {
+    const types = (TXN_FILTERS.find((x) => x[0] === st.filter) || [])[1], needle = st.q.trim().toLowerCase();
+    const n = (st.filter !== 'All') + !!st.account + !!st.month, on = n > 0 || !!needle;
+    fb.setText(n ? `Filter (${n})` : 'Filter');
+    const rows = all.filter((t) => {
+      if (types && !types.includes(t.fm.type)) return false;
+      if (st.account && first(t.fm.account) !== st.account && first(t.fm.to_account) !== st.account) return false;
+      if (st.month && !String(t.fm.date || '').startsWith(st.month)) return false;
+      if (needle) { const raw = (plugin.app.metadataCache.getFileCache(t.file) || {}).frontmatter || {}; const hay = [raw.description, raw.notes, raw.type, linkLabel(raw.category), linkLabel(raw.account), linkLabel(raw.to_account), linkLabel(raw.savings_goal), String(raw.amount)].join(' ').toLowerCase(); if (!hay.includes(needle)) return false; }
+      return true;
+    });
+    // Say what was found only while something is being looked for; each month carries its own totals
+    sum.empty(); sum.toggleClass('is-on', on);
+    if (on) {
+      const f = flows(rows);
+      lede(sum, [plural(rows.length, 'match', 'matches'), f.inn ? `${money(f.inn)} in` : null, f.out ? `${money(f.out)} out` : null]);
+      const c = sum.createEl('button', { cls: 'hq-link-btn', text: 'Clear' });
+      c.addEventListener('click', () => { Object.assign(st, { q: '', filter: 'All', account: '', month: '', limit: 60 }); q.value = ''; inputs[0].value = 'All'; inputs[1].value = ''; inputs[2].value = ''; draw(); q.focus(); });
+    }
+    listEl.empty(); foot.empty();
+    if (!rows.length) { listEl.createDiv({ cls: 'hq-quiet', text: 'No matches.' }); return; }
+    const row = (box, t, o) => ledgerRow(plugin, res, box, t, today, Object.assign({ chev: true, onOpen: (r, x) => {
+      expandable(r, 't:' + t.path, (rr) => buildInspector(rr, {
+        items: [
+          ['Type', x.ty || null],
+          ['Problem', x.fix && x.fix !== 'OK' ? txnProblem(t, x.fix) : null, { skip: !x.fix || x.fix === 'OK', tone: 'bad' }],
+        ],
+        body: x.raw.notes ? String(x.raw.notes) : '',
+        actions: [['Edit', 'pencil', () => new TxnEditModal(plugin, t).open()], ['Log again', 'copy', () => copyTxn(plugin, t)], ['Open note', 'file-text', () => plugin.open(t.path)]],
+      }));
+      r.addEventListener('keydown', (e) => { if (e.target === r && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); r.click(); } });
+    } }, o));
+    const broken = rows.filter((t) => (F.get(t.path) || {}).fix_needed && F.get(t.path).fix_needed !== 'OK'), ok = rows.filter((t) => !broken.includes(t));
+    if (broken.length) {
+      const g = listEl.createEl('section', { cls: 'hq-group' }); head(g, 'Needs a fix', { count: broken.length, tone: 'late' });
+      for (const t of broken) row(g, t, { date: true });
+    }
+    let month = null, sec = null, day = null, box = null;
+    for (const t of ok.slice(0, st.limit)) {
+      const m = mkey(t), ds = String(t.fm.date || '');
+      if (m !== month) {
+        month = m; day = null; sec = listEl.createEl('section', { cls: 'hq-group' });
+        const f = flows(ok.filter((x) => mkey(x) === m)); // the whole month, even if only part of it is listed
+        head(sec, m ? mname(m) : 'No date', { note: [f.inn ? `${money(f.inn)} in` : null, f.out ? `${money(f.out)} out` : null].filter(Boolean).join(', ') });
+      }
+      if (ds !== day) {
+        day = ds; const dd = HQCore.parseDate(ds), g = sec.createDiv({ cls: 'hq-day' }), h = g.createDiv({ cls: 'hq-day-date' });
+        if (dd) { h.setAttr('title', fmtDate(dd, { weekday: 'long', month: 'long', day: 'numeric' })); h.createSpan({ text: +dd === +today ? 'Today' : fmtDate(dd, { weekday: 'short' }) }); h.createEl('b', { text: String(dd.getDate()) }); }
+        box = g.createDiv({ cls: 'hq-day-items' });
+      }
+      row(box, t);
+    }
+    if (ok.length > st.limit) { const more = foot.createEl('button', { cls: 'hq-textbtn', text: `Show ${Math.min(60, ok.length - st.limit)} more of ${ok.length - st.limit}` }); more.addEventListener('click', () => { st.limit += 60; draw(); }); }
+    const exp = foot.createEl('button', { cls: 'hq-link-btn hq-export', text: on ? `Export these ${rows.length} as CSV` : 'Export as CSV' });
+    exp.addEventListener('click', () => exportCSV(plugin, ['transactions'], on ? { only: new Set(rows.map((t) => t.path)), suffix: ' (filtered)' } : {}));
+  };
+  q.addEventListener('input', () => { st.q = q.value; st.limit = 60; draw(); });
+  draw();
+};
+
+// ---------- accounts ----------
+function showTxnsFor(plugin, acctPath) {
+  plugin.txnState = Object.assign(plugin.txnState || { q: '', filter: 'All', month: '', limit: 60 }, { account: acctPath, q: '', filter: 'All', month: '', limit: 60 });
+  plugin.open('Finance/Transactions.md'); window.setTimeout(() => rerender(plugin), 300);
+}
+function accountMenu(plugin, a, m) {
+  const owed = a.fm.kind === 'Receivable';
+  if (!owed) {
+    menuItem(m, 'Log expense from here…', 'minus', () => new PrefilledTxnModal(plugin, { type: 'Expense', account: a.path }, 'Add expense').open());
+    menuItem(m, 'Log income here…', 'plus', () => new PrefilledTxnModal(plugin, { type: 'Income', account: a.path }, 'Add income').open());
+    menuItem(m, 'Transfer from here…', 'arrow-right-left', () => new PrefilledTxnModal(plugin, { type: 'Transfer', account: a.path }, 'Transfer').open());
+  } else {
+    menuItem(m, 'Lend money…', 'hand-coins', () => new PrefilledTxnModal(plugin, { type: 'Transfer', to_account: a.path }, 'Lend money').open());
+    menuItem(m, 'Log money paid back…', 'undo-2', () => new PrefilledTxnModal(plugin, { type: 'Transfer', account: a.path }, 'Money paid back').open());
+  }
+  menuItem(m, 'Show its transactions', 'list', () => showTxnsFor(plugin, a.path));
+  menuItem(m, 'Edit account…', 'pencil', () => new AccountModal(plugin, a).open());
+  menuItem(m, 'Open note', 'file-text', () => plugin.open(a.path));
+}
+
+// ---------- transactions ----------
+class PrefilledTxnModal extends TransactionModal {
+  constructor(plugin, v, title) { super(plugin); Object.assign(this.v, v); this.title = title; }
+  onOpen() { super.onOpen(); if (this.title) this.titleEl.setText(this.title); }
+}
+// The same transaction again, dated today, to look over before saving
+function copyTxn(plugin, t) {
+  new PrefilledTxnModal(plugin, { type: t.fm.type || 'Expense', amount: blank(t.fm.amount) ? '' : String(t.fm.amount), description: t.fm.description || '', account: first(t.fm.account), to_account: first(t.fm.to_account), category: first(t.fm.category), savings_goal: first(t.fm.savings_goal), notes: '' }, 'Log again').open();
+}
+function txnMenu(plugin, t, m) {
+  menuItem(m, 'Edit…', 'pencil', () => new TxnEditModal(plugin, t).open());
+  menuItem(m, 'Log again today…', 'copy', () => copyTxn(plugin, t));
+  menuItem(m, 'Open note', 'file-text', () => plugin.open(t.path));
+  m.addSeparator();
+  menuItem(m, 'Delete…', 'trash-2', () => new ConfirmModal(plugin, { title: 'Delete this transaction?', danger: true, confirm: 'Delete', body: `${t.fm.type || ''} ${fmtMoney(Number(t.fm.amount) || 0)} on ${t.fm.date || 'no date'}: ${t.fm.description || ''}. Balances recalculate without it.`, note: 'Recoverable from the trash', run: async () => { await trash(plugin, [t.path]); toast(`Deleted ${t.fm.description || 'transaction'}; balances recalculated`); } }).open(), { warning: true });
+}
+
+// ---------- bills ----------
+const FREQS = ['Weekly', 'Every 2 weeks', 'Monthly', 'Every 3 months', 'Every 6 months', 'Yearly', 'One-time'];
+const freqDays = (f) => ({ Weekly: 7, 'Every 2 weeks': 14 }[f] || null);
+const freqMonths = (f) => ({ Monthly: 1, 'Every 3 months': 3, 'Every 6 months': 6, Yearly: 12 }[f] || null);
+const billName = (b) => b.fm.bill || b.fm.title || baseName(b.path);
+// Paid this cycle = an Expense with the bill's name dated after the previous due date, up to the next one.
+// Read from transactions (the source of truth); nothing is stored on the bill.
+const billPays = (plugin, b) => { const name = billName(b).trim().toLowerCase(); return plugin.records.transactions.filter((t) => t.fm.type === 'Expense' && t.fm.date && String(t.fm.description || '').trim().toLowerCase().startsWith(name)); };
+// The due date a repeating bill has just missed, or null
+const billMissed = (plugin, b) => (b.fm.active === true ? HQCore.missedDue(b.fm.first_due, b.fm.frequency, billPays(plugin, b).map((t) => t.fm.date), new Date()) : null);
+function billPayment(plugin, res, b) {
+  const nd = (res.fields.get(b.path) || {}).next_due; if (!nd) return null;
+  const next = HQCore.parseDate(nd), f = b.fm.frequency;
+  const prev = freqDays(f) ? new Date(next.getTime() - freqDays(f) * DAY_MS) : freqMonths(f) ? HQCore.addMonths(next, -freqMonths(f)) : null;
+  // Counts for the coming due date only in the second half of the cycle; earlier is a late payment for the last one
+  const from = prev ? new Date(prev.getTime() + (next - prev) / 2) : null;
+  // A one-time bill has no next cycle, so paying it late still pays it
+  const hits = billPays(plugin, b)
+    .filter((t) => { const d = HQCore.parseDate(t.fm.date); return d && (d <= next || f === 'One-time') && (!from || d > from); })
+    .sort((a, c) => String(c.fm.date).localeCompare(String(a.fm.date)));
+  return hits[0] || null;
+}
+function payBill(plugin, b) {
+  new PrefilledTxnModal(plugin, { type: 'Expense', amount: blank(b.fm.amount) ? '' : String(b.fm.amount), description: billName(b), account: first(b.fm.pay_from) || null, category: first(b.fm.budget_category) || null, date: todayStr(), notes: '' }, `Log payment: ${billName(b)}`).open();
+}
+class BillModal extends Modal {
+  constructor(plugin, rec) {
+    super(plugin.app); this.plugin = plugin; this.rec = rec || null; const f = rec ? rec.fm : {};
+    this.v = { bill: f.bill || f.title || '', amount: blank(f.amount) ? '' : String(f.amount), frequency: f.frequency || 'Monthly', first_due: f.first_due || todayStr(), pay_from: first(f.pay_from) || store.get('last-account') || null, budget_category: first(f.budget_category), active: rec ? f.active === true : true, notes: f.notes || '' };
+  }
+  onOpen() { modalBase(this, this.rec ? 'Edit bill' : 'Add bill'); this.draw(); }
+  draw() {
+    const c = this.contentEl; c.empty(); const v = this.v, R = this.plugin.records;
+    new Setting(c).setName('Name').addText((x) => { x.setPlaceholder('e.g. Phone plan').setValue(v.bill).onChange((s) => (v.bill = s)); window.setTimeout(() => x.inputEl.focus(), 30); });
+    new Setting(c).setName(amountLabel('Amount')).addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = '0.01'; x.setValue(v.amount).onChange((s) => (v.amount = s)); });
+    new Setting(c).setName('Repeats').addDropdown((d) => { for (const f of FREQS) d.addOption(f, f); d.setValue(v.frequency).onChange((s) => (v.frequency = s)); });
+    new Setting(c).setName(this.rec ? 'First due date' : 'Next due date').setDesc('Later due dates follow from this and how often it repeats').addText((x) => { x.inputEl.type = 'date'; x.setValue(v.first_due).onChange((s) => (v.first_due = s)); });
+    new Setting(c).setName('Pay from').addDropdown((d) => { d.addOption('', 'Choose'); for (const [r, l] of options(R.accounts.filter((a) => a.fm.kind !== 'Receivable'), 'account')) d.addOption(r.path, l); d.setValue(v.pay_from || '').onChange((s) => (v.pay_from = s || null)); });
+    new Setting(c).setName('Budget category').addDropdown((d) => { d.addOption('', 'Choose'); for (const [r, l] of options(R.categories.filter((k) => k.fm.kind !== 'Income'), 'category')) d.addOption(r.path, l); d.setValue(v.budget_category || '').onChange((s) => (v.budget_category = s || null)); });
+    new Setting(c).setName('Active').setDesc('Paused bills stay listed but leave the calendar and budget').addToggle((t) => t.setValue(v.active).onChange((b) => (v.active = b)));
+    new Setting(c).setName('Notes').addText((x) => x.setValue(v.notes).onChange((s) => (v.notes = s)));
+    formFoot(this, c, this.rec ? 'Save' : 'Add bill', this.rec ? { del: () => { this.close(); deleteBill(this.plugin, this.rec); } } : {}); labelFields(c);
+  }
+  save(again) { return guardedSave(this, again); }
+  async _save() {
+    const P = this.plugin, v = this.v, R = P.records;
+    const name = v.bill.trim(); if (!name) { this.msg.setText('Give the bill a name.'); return; }
+    const amt = numOrNull(v.amount); if (!(amt > 0)) { this.msg.setText('Enter an amount greater than zero.'); return; }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(v.first_due || '')) { this.msg.setText('Pick a due date.'); return; }
+    const acct = R.accounts.find((a) => a.path === v.pay_from), cat = R.categories.find((k) => k.path === v.budget_category);
+    const patch = { title: name, bill: name, amount: amt, frequency: v.frequency, first_due: v.first_due, active: v.active, pay_from: acct ? lk(acct.path, acct.fm.account || baseName(acct.path)) : null, budget_category: cat ? lk(cat.path, cat.fm.category || baseName(cat.path)) : null, notes: v.notes.trim() || null };
+    if (this.rec) {
+      await setFm(P, this.rec.path, patch);
+      const want = normalizePath(`${DB.bills}/${fileSafe(name)}.md`), f = fileOf(P, this.rec.path);
+      if (f && want !== f.path && !P.app.vault.getAbstractFileByPath(want)) await P.app.fileManager.renameFile(f, want);
+      toast(`Saved ${name}`); this.close(); return;
+    }
+    if (R.bills.some((b) => billName(b).toLowerCase() === name.toLowerCase())) { this.msg.setText(`There is already a bill called ${name}.`); return; }
+    await P.createRecord(DB.bills, name, Object.entries(patch).concat([['allDay', true]]));
+    toast(`Added ${name}`); this.close();
+  }
+}
+function deleteBill(P, b) {
+  new ConfirmModal(P, { title: `Delete ${billName(b)}?`, danger: true, confirm: 'Delete bill', body: ['The bill leaves the list and the calendar. Past payments stay as transactions.', 'To stop it for a while instead, use Pause.'], note: 'Recoverable from the trash', run: async () => { await trash(P, [b.path]); toast(`Deleted ${billName(b)}`); } }).open();
+}
+function billMenu(plugin, res, b, m) {
+  const paid = billPayment(plugin, res, b);
+  menuItem(m, paid ? 'Log another payment…' : 'Mark paid…', 'banknote', () => payBill(plugin, b));
+  if (paid) menuItem(m, 'Open the payment', 'receipt', () => new TxnEditModal(plugin, paid).open());
+  menuItem(m, 'Edit…', 'pencil', () => new BillModal(plugin, b).open());
+  menuItem(m, b.fm.active !== true ? 'Resume' : 'Pause', b.fm.active !== true ? 'play' : 'pause', () => setFmUndoable(plugin, b.path, { active: b.fm.active !== true }, b.fm.active !== true ? `Resumed ${billName(b)}` : `Paused ${billName(b)}`));
+  menuItem(m, 'Open note', 'file-text', () => plugin.open(b.path));
+  m.addSeparator();
+  menuItem(m, 'Delete…', 'trash-2', () => deleteBill(plugin, b), { warning: true });
+}
+// A bill's state in words: paid, due, overdue, paused
+function billState(plugin, res, b, today) {
+  const f = res.fields.get(b.path) || {};
+  if (b.fm.active !== true) return { text: 'Paused', cls: 'is-paused' };
+  const missed = HQCore.parseDate(billMissed(plugin, b));
+  if (missed) return { text: `${Math.round((today - missed) / DAY_MS)}d overdue`, cls: 'is-late', due: missed, missed };
+  const paid = billPayment(plugin, res, b);
+  if (paid) return { text: `Paid ${shortDate(HQCore.parseDate(paid.fm.date), today, { plain: true })}`, cls: 'is-paid', paid };
+  if (!f.next_due) return { text: 'No due date', cls: 'is-none' };
+  const d = HQCore.parseDate(f.next_due), n = Math.round((d - today) / DAY_MS);
+  return { text: n < 0 ? `${-n}d overdue` : n === 0 ? 'Due today' : n === 1 ? 'Due tomorrow' : `Due ${shortDate(d, today, { plain: true })}`, cls: n < 0 ? 'is-late' : n <= 1 ? 'is-soon' : '', due: d };
+}
+
+RENDER.bills = function (el, plugin, res) {
+  const R = plugin.records, F = res.fields, today = HQCore.parseDate(todayStr());
+  if (!R.bills.length) { emptyState(el, 'No bills yet. Add the ones that repeat: rent, a phone plan, subscriptions. Marking one paid logs a normal expense.', ['Add bill', () => new BillModal(plugin).open()]); return; }
+  const due = (b) => String((F.get(b.path) || {}).next_due || '9999');
+  const bills = R.bills.slice().sort((a, b) => (a.fm.active !== true) - (b.fm.active !== true) || due(a).localeCompare(due(b)));
+  const monthly = R.bills.reduce((s, b) => s + (Number((F.get(b.path) || {}).monthly_equivalent) || 0), 0);
+  const soon = bills.filter((b) => { const s = billState(plugin, res, b, today); return s.due && s.due - today <= 7 * DAY_MS; });
+  bigFigure(el, money(monthly), 'a month', `${plural(bills.filter((b) => b.fm.active === true).length, 'active bill')}. ${soon.length ? `${money(soon.reduce((s, b) => s + (Number(b.fm.amount) || 0), 0))} due in the next 7 days.` : 'Nothing due in the next 7 days.'}`);
+  const list = el.createDiv({ cls: 'hq-mlist is-bills' });
+  for (const b of bills) {
+    const st = billState(plugin, res, b, today), name = billName(b), r = moneyRow(list, st.cls);
+    rowName(r.main, name, 'Edit bill', () => new BillModal(plugin, b).open(), [b.fm.frequency, linkLabel(((plugin.app.metadataCache.getFileCache(b.file) || {}).frontmatter || {}).pay_from)].filter(Boolean).join(', from '));
+    r.note.setText(st.text); r.amt.setText(money(Number(b.fm.amount) || 0));
+    if (b.fm.active === true && !st.paid) { const p = r.acts.createEl('button', { cls: 'hq-textbtn', text: 'Mark paid', attr: { 'aria-label': `Mark ${name} paid`, title: `Logs a ${money(Number(b.fm.amount) || 0)} expense. No money is sent.` } }); p.addEventListener('click', () => payBill(plugin, b)); }
+    moreButton(r.acts, `More for ${name}`, (m) => billMenu(plugin, res, b, m));
+    rowMenu(r.row, (m) => billMenu(plugin, res, b, m));
+  }
+};
+
+// ---------- savings goals ----------
+class GoalModal extends Modal {
+  constructor(plugin, rec) { super(plugin.app); this.plugin = plugin; this.rec = rec || null; const f = rec ? rec.fm : {}; this.v = { goal: f.goal || '', target: blank(f.target) ? '' : String(f.target), deadline: f.deadline || '' }; }
+  onOpen() { modalBase(this, this.rec ? 'Edit goal' : 'Add savings goal'); this.draw(); }
+  draw() {
+    const c = this.contentEl; c.empty(); const v = this.v;
+    new Setting(c).setName('Goal').addText((x) => { x.setPlaceholder('e.g. Laptop').setValue(v.goal).onChange((s) => (v.goal = s)); window.setTimeout(() => x.inputEl.focus(), 30); });
+    new Setting(c).setName(amountLabel('Target')).addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = '0.01'; x.setValue(v.target).onChange((s) => (v.target = s)); });
+    new Setting(c).setName('Deadline').setDesc('Optional. With one, the page shows how much to save each month').addText((x) => { x.inputEl.type = 'date'; x.setValue(v.deadline).onChange((s) => (v.deadline = s)); });
+    formFoot(this, c, this.rec ? 'Save' : 'Add goal', this.rec ? { del: () => { this.close(); deleteGoal(this.plugin, this.rec); } } : {}); labelFields(c);
+  }
+  save(again) { return guardedSave(this, again); }
+  async _save() {
+    const P = this.plugin, v = this.v; const name = v.goal.trim();
+    if (!name) { this.msg.setText('Name the goal.'); return; }
+    const tgt = numOrNull(v.target); if (v.target !== '' && !(tgt > 0)) { this.msg.setText('The target must be an amount greater than zero.'); return; }
+    const patch = { goal: name, target: tgt, deadline: v.deadline || null };
+    if (this.rec) { await setFm(P, this.rec.path, patch); toast(`Saved ${name}`); this.close(); return; }
+    if (P.records.goals.some((g) => String(g.fm.goal || '').toLowerCase() === name.toLowerCase())) { this.msg.setText(`There is already a goal called ${name}.`); return; }
+    await P.createRecord(DB.goals, name, Object.entries(patch)); toast(`Added ${name}`); this.close();
+  }
+}
+function deleteGoal(P, g) {
+  const used = P.records.transactions.filter((t) => first(t.fm.savings_goal) === g.path);
+  if (used.length) { new ConfirmModal(P, { title: `${g.fm.goal || baseName(g.path)} has ${used.length} savings ${used.length === 1 ? 'transaction' : 'transactions'}`, body: ['Deleting it would leave those transactions pointing at nothing, and the money set aside would no longer add up. Withdraw the money to zero first, or keep the goal.'], confirm: 'OK', run: async () => {} }).open(); return; }
+  new ConfirmModal(P, { title: `Delete ${g.fm.goal || baseName(g.path)}?`, danger: true, confirm: 'Delete goal', body: 'It has no transactions, so nothing else changes.', note: 'Recoverable from the trash', run: async () => { await trash(P, [g.path]); toast('Goal deleted'); } }).open();
+}
+const goalMove = (plugin, g, type) => new PrefilledTxnModal(plugin, { type, savings_goal: g.path, description: `${type === 'Savings Deposit' ? 'To' : 'From'} ${g.fm.goal || baseName(g.path)}` }, `${type === 'Savings Deposit' ? 'Add to' : 'Take from'} ${g.fm.goal || baseName(g.path)}`).open();
+function goalMenu(plugin, g, m) {
+  menuItem(m, 'Add money…', 'plus', () => goalMove(plugin, g, 'Savings Deposit'));
+  const saved = ((plugin.result && plugin.result.fields.get(g.path)) || {}).current_saved || 0;
+  menuItem(m, 'Take money out…', 'minus', () => goalMove(plugin, g, 'Savings Withdrawal'), { disabled: saved <= 0 });
+  menuItem(m, 'Edit…', 'pencil', () => new GoalModal(plugin, g).open());
+  menuItem(m, 'Open note', 'file-text', () => plugin.open(g.path));
+  m.addSeparator();
+  menuItem(m, 'Delete…', 'trash-2', () => deleteGoal(plugin, g), { warning: true });
+}
+RENDER.goals = function (el, plugin, res) {
+  const R = plugin.records, F = res.fields, of = (g) => F.get(g.path) || {};
+  const goals = R.goals.filter((g) => g.fm.goal || of(g).current_saved).sort((a, b) => (of(b).current_saved || 0) - (of(a).current_saved || 0));
+  if (!goals.length) { emptyState(el, 'No savings goals yet. Add one, then use Add money to set money aside for it.', ['Add goal', () => new GoalModal(plugin).open()]); return; }
+  bigFigure(el, money(goals.reduce((s, g) => s + (of(g).current_saved || 0), 0)), 'set aside', 'It is still in your accounts, but not counted as free to spend.');
+  const list = el.createDiv({ cls: 'hq-mlist is-goals' });
+  for (const g of goals) {
+    const f = of(g), name = g.fm.goal || 'Untitled goal', tgt = Number(g.fm.target) || 0, end = HQCore.parseDate(g.fm.deadline);
+    const by = end ? fmtDate(end, { month: 'short', day: 'numeric', year: end.getFullYear() !== new Date().getFullYear() ? 'numeric' : undefined }) : '';
+    const need = f.goal_status === HQCore.GOAL.ACTIVE && /\d/.test(f.monthly_saving_needed || '');
+    const r = moneyRow(list);
+    rowName(r.main, name, 'Edit goal', () => new GoalModal(plugin, g).open(), tgt ? `${money(f.current_saved || 0)} of ${money(tgt)}` : `${money(f.current_saved || 0)} saved`);
+    r.note.setText(need ? `${f.monthly_saving_needed} a month to finish by ${by}` : f.goal_status === HQCore.GOAL.ACTIVE ? 'No deadline' : f.goal_status || '');
+    r.amt.setText(tgt ? `${Math.max(0, f.progress_pct || 0)}%` : '');
+    const add = r.acts.createEl('button', { cls: 'hq-textbtn', text: 'Add money', attr: { 'aria-label': `Add money to ${name}` } }); add.addEventListener('click', () => goalMove(plugin, g, 'Savings Deposit'));
+    moreButton(r.acts, `More for ${name}`, (m) => goalMenu(plugin, g, m));
+    if (tgt) rowBar(r.row, f.progress_pct, `${name} progress`);
+    rowMenu(r.row, (m) => goalMenu(plugin, g, m));
+  }
+};
+// =====================================================================
+// Courses page: course list and week on the left, one course on the right
+// =====================================================================
+// The page heading: the term shown and its average, then how much of it is graded
+function coursesHeadline(plugin, res) {
+  const terms = sortedTerms(plugin), view = terms.find((t) => t.path === viewedTermPath(plugin));
+  if (!view) return { title: 'Courses', sub: '' };
+  const vt = res.terms.find((t) => t.path === view.path), cs = coursesIn(plugin, view.path).filter((c) => c.fm.status !== 'Withdrawn');
+  const name = view.period || view.code, avg = vt && vt.average !== null ? `, ${avgName()} ${fmtAvg(vt.average)}` : '';
+  if (!cs.length || !vt) return { title: name + avg, sub: '' };
+  const off = cs.filter((c) => !blank(c.fm.official_grade)).length, all = vt.graded_units >= vt.total_units;
+  const units = !vt.graded_units ? 'No course has a grade yet.' : all ? `All ${plural(vt.total_units, 'unit')} have ${off === cs.length ? 'an official' : off ? 'a' : 'a calculated'} grade.` : `${vt.graded_units} of ${plural(vt.total_units, 'unit')} have a grade so far.`;
+  const official = !vt.graded_units || off === cs.length ? '' : off ? ` ${off} of ${cs.length} are official.` : ' None are official yet.';
+  const honors = honorsOn() && vt.honors ? ` ${vt.honors}.` : '';
+  const bare = cs.filter((c) => !(Number(c.fm.units) > 0)), none = bare.length ? ` ${bare.length === 1 ? `${bare[0].fm.course_code} has` : `${bare.length} courses have`} no units, so ${bare.length === 1 ? 'it is' : 'they are'} left out.` : '';
+  return { title: name + avg, sub: units + official + honors + none };
+}
+
+RENDER['acad-manager'] = function (el, plugin, res) {
   const terms = sortedTerms(plugin);
   if (!terms.length) {
     emptyState(el, 'No terms yet. Create the current term, then add its courses.', ['New term', () => new TermModal(plugin).open()]); return;
   }
-  const active = activeTermRec(plugin);
-  const viewPath = viewedTermPath(plugin);
-  const view = terms.find((t) => t.path === viewPath) || active;
-  const vt = res.terms.find((t) => t.path === view.path);
-  const vStatus = statusOf(plugin, view);
-
-  // ---- term bar ----
-  const bar = el.createDiv({ cls: 'hq-sem-bar' });
-  const pick = bar.createDiv({ cls: 'hq-sem-pick' });
-  const sel = pick.createEl('select', { cls: 'dropdown hq-sem-select', attr: { 'aria-label': 'Term shown', 'data-hq-key': 'sem-select' } });
-  const years = [...new Set(terms.map((t) => t.year))].reverse();
-  for (const y of years) {
-    const og = sel.createEl('optgroup', { attr: { label: String(y) } });
-    for (const t of terms.filter((x) => x.year === y).reverse()) { const s = statusOf(plugin, t); og.createEl('option', { value: t.path, text: `${t.code}${s === 'Active' ? '' : ' · ' + s}` }); }
-  }
-  sel.value = view.path;
-  sel.addEventListener('change', () => { store.set('view-term', sel.value); store.set('view-course', null); rerender(plugin); });
-  chip(pick, vStatus, statusTone(vStatus));
-  const acts = bar.createDiv({ cls: 'hq-actions' });
-  if (view.path !== (active && active.path)) actionButton(acts, 'Make active', 'check-circle', async () => { await setActiveTerm(plugin, view.path); new Notice(`${view.code} is now the active term`); });
-  if (vStatus === 'Completed') actionButton(acts, 'Archive', 'archive', async () => { await setFm(plugin, view.path, { status: 'Archived' }); new Notice(`Archived ${view.code}. Its records and grades are kept.`); });
-  if (vStatus === 'Archived') actionButton(acts, 'Unarchive', 'archive-restore', async () => { await setFm(plugin, view.path, { status: 'Completed' }); });
-  actionButton(acts, 'Edit term', 'settings-2', () => new TermModal(plugin, view.rec).open());
-  actionButton(acts, 'New term', 'calendar-plus', () => new TermModal(plugin).open());
-
-  // ---- standing for the term shown, in one line (Academics has the full figures) ----
-  const graded = res.terms.filter((t) => t.graded_units > 0);
-  const cum = graded.length > 1 ? (() => { const u = graded.reduce((a, t) => a + t.graded_units, 0), q = graded.reduce((a, t) => a + t.total_points, 0); return `Overall ${avgName()} ${fmtAvg(q / u)} over ${graded.length} terms`; })() : null;
-  let withEst = null;
-  if (vt && estimatesInTerm(plugin, vt.path).length) { const st = simulate(plugin, res).terms.find((x) => x.path === vt.path); if (st && st.average !== null) withEst = [`${fmtAvg(st.average)} with your estimates`, 'hq-est-text']; }
-  if (vt) lede(el, [vt.average !== null ? [`Term ${avgName()} ${fmtAvg(vt.average)}`, 'hq-strong'] : 'No graded units yet', withEst, vt.average !== null && honorsOn() ? vt.honors || null : null, `${vt.graded_units} of ${vt.total_units} units graded`, cum], 'hq-sem-lede');
-
-  // ---- courses in the term: a tab row, not a card grid ----
+  const active = activeTermRec(plugin), view = terms.find((t) => t.path === viewedTermPath(plugin)) || active;
   const courses = coursesIn(plugin, view.path);
+  const cc = el.createDiv({ cls: 'hq-cc' }), side = cc.createEl('aside', { cls: 'hq-cc-side' });
   if (!courses.length) {
-    emptyState(el, `No courses in ${view.code} yet. Add each one with its grade components from the syllabus.`, ['Add course', () => new CourseModal(plugin, { term: view.path }).open()]);
+    termTools(plugin, res, side, terms, view, active);
+    emptyState(cc.createDiv({ cls: 'hq-cc-main' }), `No courses in ${view.code} yet. Add each one with its grade components from the syllabus.`, ['Add course', () => new CourseModal(plugin, { term: view.path }).open()]);
     return;
   }
-  let selPath = store.get('view-course');
-  if (!courses.some((c) => c.path === selPath)) selPath = courses[0].path;
-  const grid = el.createDiv({ cls: 'hq-ctabs', attr: { role: 'tablist', 'aria-label': 'Courses' } });
+  let sel = store.get('view-course');
+  if (!courses.some((c) => c.path === sel)) sel = courses[0].path;
+  const list = side.createDiv({ cls: 'hq-cswitch', attr: { role: 'tablist', 'aria-label': 'Courses' } });
   for (const c of courses) {
-    const f = F.get(c.path) || {};
-    const sel = c.path === selPath;
-    const b = grid.createEl('button', { cls: 'hq-ctab' + (sel ? ' is-selected' : '') + (c.fm.status === 'Withdrawn' ? ' is-withdrawn' : ''), attr: { role: 'tab', 'aria-selected': String(sel), title: (c.fm.course_title || '') + (f.live_grade ? ` · projected ${f.live_grade}` : '') } });
-    courseDot(b, c.fm.course_code || baseName(c.path));
-    b.createSpan({ cls: 'hq-ctab-grade' + (isFail(f.final_grade) ? ' hq-bad' : ''), text: fmtGrade(f.final_grade) || '–' });
-    if (tasksOf(plugin, c.path).some(awaitingScore)) b.createSpan({ cls: 'hq-ctab-flag', attr: { title: 'Has work awaiting a score', 'aria-label': 'Has work awaiting a score' } });
+    const f = res.fields.get(c.path) || {}, on = c.path === sel, wait = tasksOf(plugin, c.path).filter((t) => needsScore(plugin, t)).length;
+    const b = list.createEl('button', { cls: 'hq-ci' + (on ? ' is-on' : '') + (c.fm.status === 'Withdrawn' ? ' is-off' : ''), attr: { role: 'tab', 'aria-selected': String(on), 'data-hq-key': 'course:' + c.path } });
+    courseDot(b.createSpan({ cls: 'hq-ci-code' }), c.fm.course_code || baseName(c.path), c.path);
+    b.createEl('b', { cls: isFail(f.final_grade) ? 'hq-bad' : '', text: fmtGrade(f.final_grade) || '–' });
+    b.createSpan({ cls: 'hq-ci-title', text: [c.fm.course_title, c.fm.status === 'Withdrawn' ? 'withdrawn' : wait ? `${plural(wait, 'score')} to enter` : null].filter(Boolean).join(', ') });
     b.addEventListener('click', () => { store.set('view-course', c.path); rerender(plugin); });
+    if (on && b.scrollIntoView) window.requestAnimationFrame(() => { if (list.scrollWidth > list.clientWidth) list.scrollLeft = Math.max(0, b.offsetLeft - list.offsetLeft - 24); });
   }
-  const course = courses.find((c) => c.path === selPath);
-  courseWorkspace(el, plugin, res, course);
+  const main = cc.createDiv({ cls: 'hq-cc-main' });
+  courseWorkspace(main, plugin, res, courses.find((c) => c.path === sel));
+  const under = side.createDiv({ cls: 'hq-cc-under' });
+  weekTable(plugin, under, courses, view, active);
+  termTools(plugin, res, under, terms, view, active);
 };
 
+// Which term is shown, and what can be done with it
+function termTools(plugin, res, parent, terms, view, active) {
+  const sec = parent.createEl('section', { cls: 'hq-group hq-term' }), status = statusOf(plugin, view), vt = res.terms.find((t) => t.path === view.path);
+  head(sec, 'Term', { note: status === 'Active' ? null : status.toLowerCase() });
+  if (terms.length > 1) {
+    const pick = sec.createEl('select', { cls: 'dropdown hq-term-pick', attr: { 'aria-label': 'Term shown', 'data-hq-key': 'sem-select' } });
+    for (const y of [...new Set(terms.map((t) => t.year))].reverse()) {
+      const og = pick.createEl('optgroup', { attr: { label: String(y) } });
+      for (const t of terms.filter((x) => x.year === y).reverse()) { const s = statusOf(plugin, t); og.createEl('option', { value: t.path, text: `${t.code}${s === 'Active' ? '' : `, ${s.toLowerCase()}`}` }); }
+    }
+    pick.value = view.path;
+    pick.addEventListener('change', () => { store.set('view-term', pick.value); store.set('view-course', null); rerender(plugin); });
+  }
+  const graded = res.terms.filter((t) => t.graded_units > 0), say = [];
+  if (vt && estimatesInTerm(plugin, vt.path).length) { const st = simulate(plugin, res).terms.find((x) => x.path === vt.path); if (st && st.average !== null) say.push(`${avgName()} ${fmtAvg(st.average)} with your estimates.`); }
+  if (graded.length > 1) { const u = graded.reduce((a, t) => a + t.graded_units, 0), q = graded.reduce((a, t) => a + t.total_points, 0); say.push(`Overall ${avgName()} ${fmtAvg(q / u)} over ${graded.length} terms.`); }
+  if (say.length) sec.createDiv({ cls: 'hq-quiet', text: say.join(' ') });
+  const acts = sec.createDiv({ cls: 'hq-links' }), link = (t, fn) => acts.createEl('button', { cls: 'hq-link-btn', text: t }).addEventListener('click', fn);
+  if (view.path !== (active && active.path)) link('Make active', async () => { await setActiveTerm(plugin, view.path); new Notice(`${view.code} is now the active term`); });
+  if (status === 'Completed') link('Archive', async () => { await setFm(plugin, view.path, { status: 'Archived' }); new Notice(`Archived ${view.code}. Its records and grades are kept.`); });
+  if (status === 'Archived') link('Unarchive', async () => { await setFm(plugin, view.path, { status: 'Completed' }); });
+  link('Edit term', () => new TermModal(plugin, view.rec).open());
+  link('New term', () => new TermModal(plugin).open());
+  openLink(plugin, acts.createEl('a', { cls: 'hq-plain-link', text: 'Compare courses', href: '#' }), 'Academics/Academics.md');
+}
+
+// ---------- class times ----------
+// The shortest name that still tells these courses apart: "101" for SAMPLE 101 when no other course ends in 101
+function shortCodes(courses) {
+  const last = (c) => { const m = /\s(\S*\d\S*)$/.exec(String(c.fm.course_code || '').trim()); return m ? m[1] : null; };
+  const n = new Map(); for (const c of courses) n.set(last(c), (n.get(last(c)) || 0) + 1);
+  return new Map(courses.map((c) => [c.path, String(c.fm.course_code || '').length > 6 && last(c) && n.get(last(c)) === 1 ? last(c) : c.fm.course_code || baseName(c.path)]));
+}
+const dayName = (d, weekday) => fmtDate(new Date(2023, 0, 1 + d), { weekday }); // January 1, 2023 was a Sunday
+const joinAnd = (l) => (l.length < 2 ? l.join('') : `${l.slice(0, -1).join(', ')} and ${l[l.length - 1]}`);
+// "Tue and Thu 9:30 to 11:00, Room A102"
+function meetingText(meetings) {
+  const by = new Map();
+  for (const m of meetings) { const k = [m.start, m.end, m.room].join('|'); if (!by.has(k)) by.set(k, { m, days: [] }); by.get(k).days.push(m.day); }
+  return [...by.values()].map(({ m, days }) => `${joinAnd(days.map((d) => dayName(d, 'short')))} ${clockShort(m.start)} to ${clockShort(m.end)}${m.room ? `, ${roomText(m.room)}` : ''}`).join('; ');
+}
+function weekTable(plugin, parent, courses, view, active) {
+  const running = courses.filter((c) => c.fm.status !== 'Withdrawn');
+  const all = running.flatMap((c) => HQCore.parseMeetings(c.fm.class_times).meetings.map((m) => ({ ...m, c })));
+  if (!all.length) {
+    if (!running.length || view.path !== (active && active.path)) return;
+    const b = parent.createEl('button', { cls: 'hq-link-btn hq-week-add', text: 'Add class times' });
+    b.addEventListener('click', () => new CourseModal(plugin, { rec: running.find((c) => c.path === store.get('view-course')) || running[0], focus: 'times' }).open()); return;
+  }
+  const sec = parent.createEl('section', { cls: 'hq-group hq-week' }), names = shortCodes(courses), now = new Date();
+  const next = view.path === (active && active.path) ? HQCore.nextClass(running, now, plugin.records.terms) : null;
+  const h = head(sec, 'Week');
+  if (next) h.createSpan({ cls: 'hq-h-note hq-h-end', text: `next: ${names.get(next.path)}, ${HQCore.ymd(next.date) === todayStr() ? '' : fmtDate(next.date, { weekday: 'short' }) + ' '}${clockShort(next.start)}` });
+  const days = [1, 2, 3, 4, 5]; if (all.some((m) => m.day === 6 || m.day === 0)) days.push(6); if (all.some((m) => m.day === 0)) { if ((CFG.weekStart || 0) === 0) days.unshift(0); else days.push(0); }
+  const from = Math.floor(Math.min(...all.map((m) => m.start)) / 60), to = Math.ceil(Math.max(...all.map((m) => m.end)) / 60), hours = to - from;
+  const tt = sec.createDiv({ cls: 'hq-tt' }); tt.style.setProperty('--hq-hours', String(hours));
+  const hr = tt.createDiv({ cls: 'hq-tt-hours', attr: { 'aria-hidden': 'true' } });
+  for (let i = 0; i < hours; i++) { const x = hr.createSpan({ text: clock((from + i) * 60).replace(/:00.*$/, '') }); x.style.top = `${i / hours * 100}%`; }
+  for (const d of days) {
+    const col = tt.createDiv({ cls: 'hq-tt-day' + (d === now.getDay() ? ' is-today' : '') });
+    col.createDiv({ cls: 'hq-tt-name', text: dayName(d, 'short') });
+    const box = col.createDiv({ cls: 'hq-tt-col' }), lanes = [];
+    const list = all.filter((m) => m.day === d).sort((a, b) => a.start - b.start);
+    for (const m of list) { let l = lanes.findIndex((end) => end <= m.start); if (l < 0) l = lanes.push(0) - 1; lanes[l] = m.end; m.lane = l; }
+    for (const m of list) {
+      const text = `${m.c.fm.course_code}, ${dayName(d, 'long')} ${clock(m.start)} to ${clock(m.end)}${m.room ? `, ${roomText(m.room)}` : ''}`;
+      const b = box.createEl('button', { cls: 'hq-tt-class', text: names.get(m.c.path), attr: { title: text, 'aria-label': text } });
+      tint(b, m.c.fm.course_code, m.c.path);
+      b.style.top = `${(m.start - from * 60) / (hours * 60) * 100}%`; b.style.height = `${(m.end - m.start) / (hours * 60) * 100}%`;
+      b.style.left = `${m.lane / lanes.length * 100}%`; b.style.width = `${100 / lanes.length}%`;
+      b.addEventListener('click', () => openCourse(plugin, m.c.path));
+    }
+  }
+}
+
+// ---------- absences: dates on the course, against the limit you typed ----------
+async function setAbsences(plugin, c, dates, msg) {
+  const before = HQCore.absenceInfo(c.fm).dates;
+  try { await setFm(plugin, c.path, { absences: dates.length ? [...new Set(dates)].sort() : null }); } catch (e) { new Notice('Could not save: ' + e.message); return; }
+  toast(msg, () => setFm(plugin, c.path, { absences: before.length ? before : null }));
+}
+function absenceSection(plugin, ws, c) {
+  const a = HQCore.absenceInfo(c.fm), name = c.fm.course_code || baseName(c.path);
+  if (!a.used && a.limit === null && !HQCore.parseMeetings(c.fm.class_times).meetings.length) return;
+  const sec = ws.createEl('section', { cls: 'hq-ws-sec' }), h = head(sec, 'Absences');
+  if (a.limit === null) { const b = h.createEl('button', { cls: 'hq-h-link', text: 'Set a limit' }); b.addEventListener('click', () => new CourseModal(plugin, { rec: c, focus: 'limit' }).open()); }
+  else h.createSpan({ cls: 'hq-h-note hq-h-end', text: 'limit set by you' });
+  const row = sec.createDiv({ cls: 'hq-abs' });
+  if (a.limit !== null && a.limit > 0 && a.limit <= 15) { const p = row.createSpan({ cls: 'hq-pips' + (a.state === 'over' ? ' is-over' : ''), attr: { 'aria-hidden': 'true' } }); for (let i = 0; i < Math.max(a.limit, Math.min(a.used, 15)); i++) p.createSpan({ cls: i < a.used ? 'is-used' : '' }); }
+  const t = row.createSpan({ cls: a.state === 'over' ? 'hq-bad' : '' });
+  if (a.limit === null) t.setText(a.used ? plural(a.used, 'absence') : 'None so far');
+  else { t.createEl('b', { text: `${a.used} of ${a.limit}` }); t.appendText(` used${a.state === 'over' ? `, ${a.used - a.limit} over the limit` : a.state === 'near' ? (a.left ? `, ${a.left} left` : ', none left') : ''}`); }
+  const acts = row.createDiv({ cls: 'hq-abs-acts' }), today = todayStr();
+  const add = (d) => setAbsences(plugin, c, [...a.dates, d], `Absent from ${name} on ${fmtDate(HQCore.parseDate(d), { month: 'short', day: 'numeric' })}`);
+  acts.createEl('button', { cls: 'hq-link-btn', text: 'Another date' }).addEventListener('click', () => new DateModal(plugin, { title: `Absent from ${name}`, value: '', allowClear: false, past: true, onPick: (d) => { if (!d) return; if (a.dates.includes(d)) new Notice('That date is already marked'); else add(d); } }).open());
+  const b = acts.createEl('button', { cls: 'hq-action', text: a.dates.includes(today) ? 'Absent today' : 'Mark absent', attr: { title: 'Adds today', 'data-hq-key': 'absent' } });
+  let sent = a.dates.includes(today); if (sent) b.setAttr('aria-disabled', 'true'); // stays focusable, so the keyboard keeps its place
+  b.addEventListener('click', () => { if (sent) return; sent = true; add(today); });
+  if (a.used) {
+    const d = sec.createEl('details', { cls: 'hq-abs-dates' }); d.createEl('summary', { text: 'Dates' });
+    for (const x of a.dates) {
+      const r = d.createDiv({ cls: 'hq-kv-row' }), nice = fmtDate(HQCore.parseDate(x), { weekday: 'long', month: 'long', day: 'numeric' }); r.createSpan({ text: nice });
+      r.createEl('button', { cls: 'hq-link-btn hq-h-link', text: 'Remove', attr: { 'aria-label': `Remove ${nice}` } }).addEventListener('click', () => setAbsences(plugin, c, a.dates.filter((y) => y !== x), `Removed ${fmtDate(HQCore.parseDate(x), { month: 'short', day: 'numeric' })}`));
+    }
+  }
+}
+
+// ---------- one course ----------
+// The whole grade as one bar: points locked in, points still open, points lost, and where each grade starts
+function gradeBar(ws, plugin, res, c, aim, now) {
+  const p = res.parts && res.parts.get(c.path); if (!p) return;
+  if (p.locked === null) { ws.createDiv({ cls: 'hq-quiet', text: p.note }); return; }
+  const w = (x) => `${Math.max(0, x * 100).toFixed(2)}%`;
+  const bar = ws.createDiv({ cls: 'hq-gb', attr: { role: 'img', 'aria-label': `${pct(p.locked)} locked in, ${pct(p.open)} still open, ${pct(p.lost)} lost` } });
+  for (const [k, x] of [['is-locked', p.locked], ['is-open', p.open], ['is-lost', p.lost]]) if (x > 0.0005) bar.createSpan({ cls: 'hq-gb-part ' + k }).style.width = w(x);
+  if (!isPctGrading()) {
+    // Grade names that fit: the one aimed for and the one projected now always show, then from the top down
+    const cuts = HQCore.cutoffsFor(c.fm, grading()), ticks = grading().scale.slice(0, -1).map((r, i) => ({ l: r.label, at: cuts[i] })).filter((x) => x.at !== null && x.at > 0 && x.at <= 100), shown = [];
+    const rank = (x) => (x.l === aim ? 2 : x.l === now ? 1 : 0), near = (x) => shown.find((y) => Math.abs(y.at - x.at) < 7.5);
+    for (const x of ticks.sort((a, b) => rank(b) - rank(a) || b.at - a.at)) {
+      const y = near(x);
+      // These two are often neighbours: each name then leans away from the other
+      if (y && rank(x)) { x.side = x.at < y.at ? ' is-under' : ' is-over'; y.side = x.at < y.at ? ' is-over' : ' is-under'; }
+      if (!y || rank(x)) { if (shown.length < 6) shown.push(x); }
+    }
+    for (const x of shown) { const e = bar.createSpan({ cls: 'hq-gb-cut' + (x.l === aim ? ' is-aim' : x.l === now ? ' is-now' : '') + (x.side || ''), text: x.l, attr: { title: `${x.l} starts at ${x.at}%` } }); e.style.left = `${x.at}%`; }
+  }
+  const key = ws.createDiv({ cls: 'hq-gb-key' });
+  for (const [x, t] of [[p.locked, 'locked in'], [p.open, 'still open'], [p.lost, 'lost']]) { const s = key.createSpan(); s.createEl('b', { text: pct(x) }); s.appendText(' ' + t); }
+  if (p.note) ws.createDiv({ cls: 'hq-cap', text: p.note });
+}
+
 function courseWorkspace(el, plugin, res, c) {
-  const R = plugin.records, F = res.fields, f = F.get(c.path) || {};
-  const today = HQCore.parseDate(todayStr());
-  const ws = el.createEl('section', { cls: 'hq-ws2' });
-  const head2 = ws.createDiv({ cls: 'hq-ws2-head' });
-  const tt = head2.createDiv({ cls: 'hq-ws2-titles' });
-  const h = tt.createEl('h2', { cls: 'hq-ws2-title' }); h.appendText(c.fm.course_code || baseName(c.path));
-  if (c.fm.course_title) h.createSpan({ cls: 'hq-ws2-name', text: c.fm.course_title });
-  const meta = [blank(c.fm.units) ? 'No units' : `${c.fm.units} ${Number(c.fm.units) === 1 ? 'unit' : 'units'}`, c.fm.section && `Section ${c.fm.section}`, c.fm.room, c.fm.schedule, c.fm.instructor].filter(Boolean);
-  const m = tt.createDiv({ cls: 'hq-ws2-meta', text: meta.join(' · ') });
-  if (c.fm.status && c.fm.status !== 'In progress') m.createSpan({ cls: 'hq-grade-tag', text: c.fm.status });
-  const acts = head2.createDiv({ cls: 'hq-actions' });
-  actionButton(acts, 'Edit course', 'pencil', () => new CourseModal(plugin, { rec: c }).open());
-  iconBtn(acts, 'file-text', 'Open course note', () => plugin.app.workspace.openLinkText(c.path, '', false), 'hq-action');
-  actionButton(acts, 'Add assessment', 'plus', () => new AssessmentModal(plugin, { course: c.path }).open(), true);
+  const F = res.fields, f = F.get(c.path) || {}, today = HQCore.parseDate(todayStr());
+  const ws = tint(el.createEl('section', { cls: 'hq-ws2' }), c.fm.course_code, c.path);
+  const top = ws.createDiv({ cls: 'hq-ws2-head' }), tt = top.createDiv();
+  tt.createEl('h2', { cls: 'hq-ws2-title', text: c.fm.course_title || c.fm.course_code || baseName(c.path) });
+  const times = HQCore.parseMeetings(c.fm.class_times).meetings;
+  const meta = [blank(c.fm.units) ? 'No units' : plural(Number(c.fm.units), 'unit'), c.fm.section && `Section ${c.fm.section}`, times.length ? meetingText(times) : c.fm.schedule, times.some((m) => m.room) ? null : roomText(String(c.fm.room || '')), c.fm.instructor, c.fm.status && c.fm.status !== 'In progress' ? c.fm.status : null].filter(Boolean);
+  tt.createDiv({ cls: 'hq-ws2-meta', text: meta.join(', ') });
+  const acts = top.createDiv({ cls: 'hq-actions' });
+  actionButton(acts, 'Edit course', null, () => new CourseModal(plugin, { rec: c }).open());
+  iconBtn(acts, 'file-text', 'Open course note', () => plugin.app.workspace.openLinkText(c.path, '', false));
 
-  // ---- grade: projected, locked in, letter, and what the rest needs (kept distinct) ----
-  const comps = compsOf(plugin, c.path);
-  const has = !!f.live_grade;
-  const locked = Number(f.grade_pct) || 0;
-  let remaining = 0, wsum = 0;
-  for (const g of comps) { const cf = F.get(g.path) || {}, w = Number(g.fm.weight) || 0; wsum += w; remaining += cf.task_count ? w * Math.max(0, cf.task_count - cf.graded_count) / cf.task_count : w; }
-  const figs = ws.createDiv({ cls: 'hq-figs hq-ws2-figs' });
-  const graded = has ? (f.weighted_so_far || '').split(' of ')[1] : null;
-  figure(figs, 'Projected', has ? f.live_grade : '–', { lead: true, sub: has ? `from the ${graded} of the grade scored so far` : 'Nothing scored yet', define: 'Average of scored work, weighted by component, scaled to 100%. A projection: it assumes the rest goes the same way.' });
-  figure(figs, 'Locked in', comps.length ? pct(locked) : '–', { sub: 'kept even if the rest scores zero', define: 'Points already earned out of 100. Unscored items, and components with no items yet, add nothing until they are scored.' });
-  const cuts = HQCore.cutoffsFor(c.fm, grading());
-  figure(figs, !blank(c.fm.official_grade) ? 'Official grade' : `Calculated ${gradeWord()}`, fmtGrade(f.final_grade) || '–', { cls: 'is-words', tone: isFail(f.final_grade) ? 'bad' : null, sub: !blank(c.fm.official_grade) ? 'Recorded by your school' : isPctGrading() ? null : cuts[0] === null ? 'Add grade cutoffs in Edit course' : grading().scale.slice(0, 3).map((r, i) => (cuts[i] === null || cuts[i] === undefined ? null : `${r.label} ${cuts[i]}`)).filter(Boolean).join(' · ') });
-  // With estimates (kept apart), then what each letter needs: both projections, never saved
-  estimateFigure(figs, plugin, res, c);
-  targetSection(ws, plugin, res, c, comps);
+  // ---- the grade, then what it is made of, then what the rest needs ----
+  const comps = compsOf(plugin, c.path), has = !!f.live_grade, official = !blank(c.fm.official_grade);
+  const wsum = comps.reduce((a, g) => a + (Number(g.fm.weight) || 0), 0), locked = Number(f.grade_pct) || 0;
+  const T = targetMath(plugin, res, c, comps);
+  const gr = ws.createDiv({ cls: 'hq-gr' }), letter = fmtGrade(f.final_grade);
+  gr.createSpan({ cls: 'hq-gr-letter' + (isFail(f.final_grade) ? ' is-fail' : '') + (letter ? '' : ' is-none') + (String(letter || '').length > 4 ? ' is-long' : ''), text: letter || '–' });
+  const say = gr.createDiv({ cls: 'hq-gr-say' });
+  const line = (b, t) => { say.createEl('b', { text: b }); say.createDiv({ text: t }); };
+  if (official) line('Official grade', has ? `Your scores came to ${f.live_grade}` : 'Recorded by your school');
+  else if (!has) line('Nothing scored yet', 'The grade appears after your first score');
+  else if (!letter) line(`${f.live_grade} projected`, 'Add this course’s grade cutoffs to see the grade');
+  else line(isPctGrading() ? 'Projected' : `${f.live_grade} projected`, 'if the rest goes like your scores so far');
+  estimateFigure(say, plugin, res, c);
+  if (comps.length) gradeBar(ws, plugin, res, c, T && T.pick && !official ? T.pick.l : null, official ? null : f.calc_grade);
+  targetSection(ws, plugin, res, c, comps, T);
 
-  // ---- grading table: components (structured, editable) ----
-  const gsec = ws.createDiv({ cls: 'hq-ws-sec' });
-  head(gsec, 'Grading');
+  // ---- scores, with the weights folded behind "Edit weights" ----
+  const asec = ws.createEl('section', { cls: 'hq-ws-sec' }), tasks = tasksOf(plugin, c.path);
+  const waiting = official ? 0 : tasks.filter(awaitingScore).length, wkey = 'weights:' + c.path, showW = openRows.has(wkey) || !comps.length;
+  const ah = head(asec, 'Scores', { note: waiting ? `${plural(waiting, 'score')} to enter` : null });
+  if (comps.length) {
+    const wb = ah.createEl('button', { cls: 'hq-h-link', text: showW ? 'Done with weights' : 'Edit weights', attr: { 'aria-expanded': String(showW), 'data-hq-key': wkey } });
+    wb.addEventListener('click', () => { if (showW) openRows.delete(wkey); else openRows.add(wkey); rerender(plugin); });
+  }
+  if (showW) weightsTable(plugin, res, asec, c, comps, wsum, locked);
+  else if (Math.abs(wsum - 1) > 1e-6) asec.createDiv({ cls: 'hq-form-hint hq-warn-text', text: `Weights add up to ${Math.round(wsum * 100000) / 1000}%, not 100%.` });
+  const groups = comps.map((g) => ({ g, items: tasks.filter((t) => first(t.fm.component) === g.path) }));
+  const loose = tasks.filter((t) => !first(t.fm.component) || !comps.some((g) => g.path === first(t.fm.component)));
+  if (loose.length) groups.push({ g: null, items: loose });
+  if (!groups.length) { absenceSection(plugin, ws, c); return; }
+  for (const { g, items } of groups) {
+    const cf = g ? F.get(g.path) || {} : {};
+    const box = asec.createDiv({ cls: 'hq-agroup' + (g ? '' : ' is-loose') });
+    const gh = box.createDiv({ cls: 'hq-agroup-head' });
+    gh.createSpan({ cls: 'hq-agroup-name', text: g ? compShort(g) : 'Not in a component' });
+    gh.createSpan({ cls: 'hq-agroup-meta', text: g ? [blank(g.fm.weight) ? 'No weight' : `${pctText(g.fm.weight)}%`, items.length > 1 && cf.avg_score ? `average ${cf.avg_score}` : null, items.length ? null : 'no items yet'].filter(Boolean).join(', ') : 'These do not count toward the grade. Edit one to put it in a component.' });
+    if (g) { const ga = gh.createDiv({ cls: 'hq-agroup-acts' }); iconBtn(ga, 'clipboard-paste', `Paste rows into ${compShort(g)}`, () => new PasteModal(plugin, c, g).open()); }
+    const list = box.createDiv({ cls: 'hq-alist' });
+    const sorted = items.slice().sort((a, b) => String(a.fm.date || '9999').localeCompare(String(b.fm.date || '9999')) || String(a.fm.title).localeCompare(String(b.fm.title)));
+    for (const t of sorted) asmtRow(plugin, list, t, F.get(t.path) || {}, today);
+  }
+  if (comps.length) quickAdd(plugin, asec.createDiv({ cls: 'hq-alist hq-qa-wrap' }), c, comps);
+  absenceSection(plugin, ws, c);
+}
+// Components and their weights, editable in place
+function weightsTable(plugin, res, parent, c, comps, wsum, locked) {
+  const F = res.fields, gsec = parent.createDiv({ cls: 'hq-weights' });
+  gsec.createDiv({ cls: 'hq-form-hint', text: 'Each item in a component counts equally. If your syllabus weighs items differently, give each one its own component.' });
   const wrap = gsec.createDiv({ cls: 'hq-cgrid-wrap' });
   const tbl = wrap.createDiv({ cls: 'hq-cgrid', attr: { role: 'table' } });
   const row = (cls) => tbl.createDiv({ cls: 'hq-cgrid-row' + (cls ? ' ' + cls : ''), attr: { role: 'row' } });
@@ -2298,7 +4534,7 @@ function courseWorkspace(el, plugin, res, c) {
     iconBtn(td(tr, 'act'), 'trash-2', `Delete ${compShort(g)}`, () => deleteComponent(plugin, g));
   }
   const ar = row('hq-cgrid-add');
-  const nIn = cell(td(ar, 'is-name'), { key: 'newcomp-name:' + c.path, value: '', label: 'New component name', placeholder: 'Add a component…', commit: null });
+  const nIn = cell(td(ar, 'is-name'), { key: 'newcomp-name:' + c.path, value: '', label: 'New component name', placeholder: 'New component', commit: null });
   const wb = td(ar, 'num hq-cell-unit');
   const wIn = cell(wb, { key: 'newcomp-w:' + c.path, value: '', type: 'number', label: 'New component weight', placeholder: '%', cls: 'num', commit: null });
   wb.createSpan({ cls: 'hq-unit', text: '%' });
@@ -2321,76 +4557,16 @@ function courseWorkspace(el, plugin, res, c) {
   td(ft, 'act');
   if (off) gsec.createDiv({ cls: 'hq-form-hint hq-warn-text', text: `Weights add up to ${Math.round(wsum * 100000) / 1000}%, not 100%.` });
   if (!comps.length) gsec.createDiv({ cls: 'hq-form-hint', text: 'No grade components yet. Add them from the syllabus in the last row (for example Quizzes 20).' });
-
-  // ---- assessments grouped by component, one header row for all ----
-  const asec = ws.createDiv({ cls: 'hq-ws-sec' });
-  const tasks = tasksOf(plugin, c.path);
-  const waiting = tasks.filter(awaitingScore).length;
-  head(asec, 'Assessments', { count: tasks.length || null, note: waiting ? `${waiting} awaiting a score` : null });
-  const groups = comps.map((g) => ({ g, items: tasks.filter((t) => first(t.fm.component) === g.path) }));
-  const loose = tasks.filter((t) => !first(t.fm.component) || !comps.some((g) => g.path === first(t.fm.component)));
-  if (loose.length) groups.push({ g: null, items: loose });
-  if (!groups.length) { asec.createDiv({ cls: 'hq-quiet', text: 'Add a grade component first, then add assessments under it.' }); return; }
-  const cols = asec.createDiv({ cls: 'hq-arow hq-arow-head', attr: { 'aria-hidden': 'true' } });
-  for (const [t, k] of [['', 'hq-check-sp'], ['Assessment', 'hq-arow-name'], ['Date', 'hq-arow-when'], ['Score', 'hq-arow-score'], ['%', 'hq-arow-pct'], ['Adds', 'hq-arow-contrib'], ['', 'hq-arow-acts']]) cols.createSpan({ cls: k, text: t });
-  for (const { g, items } of groups) {
-    const cf = g ? F.get(g.path) || {} : {};
-    const box = asec.createDiv({ cls: 'hq-agroup' + (g ? '' : ' is-loose') });
-    const gh = box.createDiv({ cls: 'hq-agroup-head' });
-    gh.createSpan({ cls: 'hq-agroup-name', text: g ? compShort(g) : 'Not in a component' });
-    gh.createSpan({ cls: 'hq-agroup-meta', text: g ? [blank(g.fm.weight) ? 'No weight' : `${pctText(g.fm.weight)}%`, cf.avg_score ? `average ${cf.avg_score}` : null, items.length ? `${items.length} item${items.length > 1 ? 's' : ''}` : 'no items yet'].filter(Boolean).join(' · ') : 'These do not count toward the grade. Edit one to put it in a component.' });
-    if (g) { const ga = gh.createDiv({ cls: 'hq-agroup-acts' }); iconBtn(ga, 'clipboard-paste', `Paste rows into ${compShort(g)}`, () => new PasteModal(plugin, c, g).open()); }
-    const list = box.createDiv({ cls: 'hq-alist' });
-    const sorted = items.slice().sort((a, b) => String(a.fm.date || '9999').localeCompare(String(b.fm.date || '9999')) || String(a.fm.title).localeCompare(String(b.fm.title)));
-    for (const t of sorted) asmtRow(plugin, list, t, F.get(t.path) || {}, today);
-  }
-  if (comps.length) quickAdd(plugin, asec.createDiv({ cls: 'hq-alist hq-qa-wrap' }), c, comps);
 }
 const pct = (x) => `${Math.round((Number(x) || 0) * 10000) / 100}%`;
 
-
-// =====================================================================
-// Inspector: an expanded row shows details in an inset panel, never a table.
-// Open rows are remembered so a recalculation does not collapse them.
-// =====================================================================
-const openRows = new Set();
-function buildInspector(after, o) {
-  const p = createDiv({ cls: 'hq-inspector' });
-  after.insertAdjacentElement('afterend', p);
-  if (o.ident) p.style.setProperty('--hq-ident', o.ident);
-  const g = p.createDiv({ cls: 'hq-insp-grid' });
-  for (const [label, value, opt = {}] of o.items) {
-    if (opt.skip) continue;
-    const it = g.createDiv({ cls: 'hq-insp-item' });
-    it.createDiv({ cls: 'hq-insp-label', text: label });
-    const empty = blank(value);
-    const v = it.createDiv({ cls: 'hq-insp-value' + (opt.num ? ' is-num' : '') + (empty ? ' is-empty' : '') + (opt.tone ? ' hq-' + opt.tone : '') });
-    if (!empty && opt.href) { const a = v.createEl('a', { text: String(value), href: opt.href, attr: { target: '_blank', rel: 'noopener' } }); a.addEventListener('click', (e) => e.stopPropagation()); }
-    else v.setText(empty ? '—' : String(value));
-  }
-  if (o.body) p.createDiv({ cls: 'hq-insp-body', text: o.body });
-  const f = p.createDiv({ cls: 'hq-insp-foot' });
-  for (const [label, icon, fn, primary] of o.actions || []) actionButton(f, label, icon, fn, primary);
-  return p;
-}
-// Make `row` toggle an inspector built by `make(row)`; `trigger` is the element that toggles (defaults to the row)
-function expandable(row, key, make, trigger) {
-  const t = trigger || row;
-  row.addClass('hq-xrow');
-  let panel = null;
-  const sync = () => { const on = openRows.has(key); row.toggleClass('is-open', on); t.setAttr('aria-expanded', String(on)); if (on && !panel) panel = make(row); if (!on && panel) { panel.remove(); panel = null; } };
-  t.addEventListener('click', (e) => { if (e.target.closest('input, a, .hq-check, .hq-icon-btn')) return; if (openRows.has(key)) openRows.delete(key); else openRows.add(key); sync(); });
-  sync();
-}
-function chevron(parent) { const c = parent.createSpan({ cls: 'hq-xchev', attr: { 'aria-hidden': 'true' } }); setIcon(c, 'chevron-right'); return c; }
-
 function asmtRow(plugin, list, t, tf, today) {
-  const graded = !blank(t.fm.raw_score) && Number(t.fm.total_score) > 0;
+  const graded = HQCore.isScored(t.fm);
   const wait = awaitingScore(t);
   // A gradebook is not a to-do list: scored work stays at full contrast; the check carries "done"
   const row = list.createDiv({ cls: 'hq-arow' + (t.fm.done ? ' is-done' : '') + (wait ? ' is-waiting' : '') });
   const box = row.createEl('button', { cls: 'hq-check', attr: { role: 'checkbox', 'aria-checked': String(!!t.fm.done), 'aria-label': (t.fm.done ? 'Mark not done: ' : 'Mark done: ') + (t.fm.title || '') } });
-  box.addEventListener('click', async () => { box.disabled = true; row.addClass('is-saving'); await toggleDone(plugin, t); });
+  box.addEventListener('click', async () => { if (row.hasClass('is-saving')) return; row.addClass('is-saving'); await toggleDone(plugin, t); });
   const name = row.createEl('button', { cls: 'hq-arow-name', attr: { title: 'Show details' } });
   chevron(name); name.createSpan({ cls: 'hq-title-text', text: t.fm.title || baseName(t.path) });
   const d = t.fm.date ? HQCore.parseDate(t.fm.date) : null;
@@ -2399,16 +4575,17 @@ function asmtRow(plugin, list, t, tf, today) {
   whenB.addEventListener('click', (e) => { e.stopPropagation(); changeTaskDate(plugin, t); });
   if (isHigh(t)) row.addClass('is-high');
   const sc = row.createDiv({ cls: 'hq-arow-score' });
-  cell(sc, { key: 'raw:' + t.path, value: t.fm.raw_score, type: 'number', label: `Score for ${t.fm.title}`, placeholder: wait ? 'score' : '–', col: 'raw', cls: 'num', commit: (s) => { const n = numOrNull(s); if (s.trim() !== '' && n === null) return rerender(plugin); return setFm(plugin, t.path, { raw_score: n }); } });
+  const rawIn = cell(sc, { key: 'raw:' + t.path, value: t.fm.raw_score, type: 'number', label: `Score for ${t.fm.title}`, placeholder: wait ? 'score' : '–', col: 'raw', cls: 'num', commit: (s) => { const n = numOrNull(s); if (s.trim() !== '' && n === null) return rerender(plugin); return setFm(plugin, t.path, { raw_score: n }); } });
   sc.createSpan({ cls: 'hq-unit', text: '/' });
-  cell(sc, { key: 'tot:' + t.path, value: t.fm.total_score, type: 'number', label: `Out of, for ${t.fm.title}`, placeholder: '–', col: 'tot', cls: 'num', commit: (s) => { const n = numOrNull(s); if (s.trim() !== '' && !(n > 0)) { new Notice('"Out of" must be greater than zero'); return rerender(plugin); } return setFm(plugin, t.path, { total_score: n }); } });
+  const totIn = cell(sc, { key: 'tot:' + t.path, value: t.fm.total_score, type: 'number', label: `Out of, for ${t.fm.title}`, placeholder: '–', col: 'tot', cls: 'num', commit: (s) => { const n = numOrNull(s); if (s.trim() !== '' && !(n > 0)) { new Notice('"Out of" must be greater than zero'); return rerender(plugin); } return setFm(plugin, t.path, { total_score: n }); } });
+  slashMoves(rawIn, totIn);
   // Score, or your estimate (marked ≈ and "est"), or a quiet way to add one; estimates never touch the note
   const est = graded ? null : estimateOf(t);
   if (est) row.addClass('has-est');
   const pc = row.createDiv({ cls: 'hq-arow-pct' + (graded ? '' : est ? ' is-est' : wait ? ' is-wait' : ' is-empty') });
   if (graded) pc.setText(tf.percentage); else estimateCell(plugin, row, pc, t, est, wait);
   const estAdds = est && tf.weighting ? Math.round(est.frac * (parseFloat(tf.weighting) || 0) * 100) / 100 : null;
-  row.createSpan({ cls: 'hq-arow-contrib' + (graded ? '' : est ? ' is-est' : ' is-empty'), text: graded && tf.actual ? `+${tf.actual}` : estAdds !== null ? `≈+${estAdds.toFixed(2)}%` : tf.weighting ? `of ${tf.weighting}` : '', attr: { title: graded && tf.actual ? `Adds ${tf.actual} to the locked-in grade` : estAdds !== null ? `Would add about ${estAdds.toFixed(2)}% if your estimate holds; not counted in the calculated grade` : tf.weighting ? `Each item in this component is worth ${tf.weighting} of the grade` : null } });
+  const adds = graded && tf.actual ? `${tf.actual} of the grade, locked in` : estAdds !== null ? `about ${estAdds.toFixed(2)}% if your estimate holds` : null;
   const rem = row.createDiv({ cls: 'hq-arow-acts' });
   if (t.fm.remarks) { const r = rem.createSpan({ cls: 'hq-arow-remark', attr: { title: t.fm.remarks, 'aria-label': 'Has remarks' } }); setIcon(r, 'message-square'); }
   moreButton(rem, `More for ${t.fm.title || 'assessment'}`, (m) => taskMenu(plugin, t, m, { inCourse: true }));
@@ -2419,7 +4596,8 @@ function asmtRow(plugin, list, t, tf, today) {
     items: [
       ['Date', d ? fmtDate(d, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }) : null],
       [`${GradeWord()} for this item`, graded ? tf.task_grade || null : null, { skip: isPctGrading() }],
-      ['Each item worth', tf.weighting || null, { num: true }],
+      ['Worth', tf.weighting ? `${tf.weighting} of the grade` : null, { num: true }],
+      ['Adds', adds, { skip: !adds }],
       ['Submission', t.fm.submission || null, { href: isUrl ? t.fm.submission : null }],
       ['Your estimate', est ? `${estText(est)} (${fracPct(est.frac)}), not recorded` : null, { skip: !est }],
     ],
@@ -2427,6 +4605,9 @@ function asmtRow(plugin, list, t, tf, today) {
     actions: [['Edit', 'pencil', () => new AssessmentModal(plugin, { rec: t }).open()], ['Open note', 'file-text', () => plugin.open(t.path)]].concat(est ? [['Remove estimate', 'x', () => setEstimate(plugin, t, null)]] : []),
   }), name);
 }
+
+// A number box ignores "/", so 18/20 would become 1820. Typing it moves on to the "out of" box instead.
+function slashMoves(raw, total) { raw.addEventListener('keydown', (e) => { if (e.key !== '/') return; e.preventDefault(); total.focus(); if (total.select) total.select(); }); }
 
 // One quick-add row per course: pick the component, type a name, Enter
 function quickAdd(plugin, list, c, comps) {
@@ -2436,12 +4617,13 @@ function quickAdd(plugin, list, c, comps) {
   for (const g of comps) sel.createEl('option', { value: g.path, text: compShort(g) });
   const last = store.get('qa-comp:' + k); if (last && comps.some((g) => g.path === last)) sel.value = last;
   sel.addEventListener('change', () => store.set('qa-comp:' + k, sel.value));
-  const n = cell(row, { key: 'qa-name:' + k, value: '', label: `New assessment in ${c.fm.course_code}`, placeholder: 'Add an assessment…', cls: 'hq-qa-name', commit: null });
+  const n = cell(row, { key: 'qa-name:' + k, value: '', label: `New assessment in ${c.fm.course_code}`, placeholder: 'New assessment', cls: 'hq-qa-name', commit: null });
   const d = cell(row, { key: 'qa-date:' + k, value: '', type: 'date', label: 'Date', cls: 'hq-qa-date', commit: null });
   const sc = row.createDiv({ cls: 'hq-arow-score' });
   const r = cell(sc, { key: 'qa-raw:' + k, value: '', type: 'number', label: 'Score', placeholder: 'score', cls: 'num', commit: null });
   sc.createSpan({ cls: 'hq-unit', text: '/' });
   const tot = cell(sc, { key: 'qa-tot:' + k, value: '', type: 'number', label: 'Out of', placeholder: 'of', cls: 'num', commit: null });
+  slashMoves(r, tot);
   const go = async () => {
     const g = comps.find((x) => x.path === sel.value) || comps[0];
     const title = n.value.trim(); if (!title) { n.focus(); return; }
@@ -2468,1028 +4650,222 @@ function deleteComponent(P, g) {
   }).open();
 }
 
-// =====================================================================
-// Transactions: searchable banking-style history with edit and delete
-// =====================================================================
-class TxnEditModal extends TransactionModal {
-  constructor(plugin, rec) {
-    super(plugin); this.rec = rec; const f = rec.fm;
-    this.v = { type: f.type || 'Expense', date: f.date || todayStr(), amount: blank(f.amount) ? '' : String(f.amount), description: f.description || '', account: first(f.account), to_account: first(f.to_account), category: first(f.category), savings_goal: first(f.savings_goal), notes: f.notes || '' };
-  }
-  onOpen() { super.onOpen(); this.titleEl.setText('Edit transaction'); }
-  draw() {
-    super.draw();
-    const foot = this.contentEl.querySelector('.hq-form-foot'); if (!foot) return;
-    foot.empty();
-    const del = foot.createEl('button', { text: 'Delete', cls: 'hq-danger-link' });
-    del.addEventListener('click', () => { this.close(); new ConfirmModal(this.plugin, { title: 'Delete this transaction?', danger: true, confirm: 'Delete', body: `${this.rec.fm.type} ${fmtMoney(Number(this.rec.fm.amount) || 0)} on ${this.rec.fm.date}: ${this.rec.fm.description || ''}. Balances recalculate without it.`, note: 'Recoverable from the trash', run: async () => { await trash(this.plugin, [this.rec.path]); new Notice('Transaction moved to the trash'); } }).open(); });
-    foot.createSpan({ cls: 'hq-faint', text: '⌘↵ to save' });
-    foot.createEl('button', { text: 'Open note' }).addEventListener('click', () => { this.close(); this.plugin.app.workspace.openLinkText(this.rec.path, '', false); });
-    foot.createEl('button', { text: 'Save changes', cls: 'mod-cta' }).addEventListener('click', () => this.save(false));
-  }
-  async _save() {
-    const v = this.v, R = this.plugin.collect();
-    const fm = { date: v.date, type: v.type, amount: v.amount === '' ? null : Number(v.amount), account: v.account ? [v.account] : [], to_account: v.type === 'Transfer' && v.to_account ? [v.to_account] : [], category: v.category ? [v.category] : [], savings_goal: v.type.startsWith('Savings') && v.savings_goal ? [v.savings_goal] : [] };
-    if (!(fm.amount > 0)) { this.msg.setText('Enter an amount greater than zero.'); return; }
-    const chk = HQCore.txnDerived({ fm }).fix; if (chk !== 'OK') { this.msg.setText(chk); return; }
-    const L = (list, p, key) => { const r = p && list.find((x) => x.path === p); return r ? lk(r.path, r.fm[key] || baseName(r.path)) : null; };
-    await setFm(this.plugin, this.rec.path, {
-      description: v.description.trim() || v.type, date: v.date, type: v.type, amount: fm.amount,
-      category: L(R.categories, v.category, 'category'), account: L(R.accounts, v.account, 'account'),
-      to_account: v.type === 'Transfer' ? L(R.accounts, v.to_account, 'account') : null, savings_goal: v.type.startsWith('Savings') ? L(R.goals, v.savings_goal, 'goal') : null, notes: v.notes.trim() || null,
-    });
-    new Notice('Transaction saved'); this.close();
-  }
-}
 
-const TXN_FILTERS = [['All', null], ['Spending', ['Expense']], ['Income', ['Income', 'Refund']], ['Transfers', ['Transfer']], ['Savings', ['Savings Deposit', 'Savings Withdrawal']]];
-RENDER['txn-history'] = function (el, plugin, res) {
+// Reports: academic work by month (count, completion, average raw score)
+RENDER['acad-trend'] = function (el, plugin, res) {
   const R = plugin.records;
-  const st = plugin.txnState || (plugin.txnState = { q: '', filter: 'All', account: '', month: '', limit: 60 });
-  const all = R.transactions.slice().sort((a, b) => String(b.fm.date || '').localeCompare(String(a.fm.date || '')) || b.path.localeCompare(a.path));
-  const bar = el.createDiv({ cls: 'hq-txn-bar' });
-  const sw = bar.createDiv({ cls: 'hq-search' }); const si = sw.createSpan({ cls: 'hq-search-icon' }); setIcon(si, 'search');
-  const q = sw.createEl('input', { type: 'search', attr: { placeholder: 'Search description, category, account, notes', 'aria-label': 'Search transactions', 'data-hq-key': 'txn-q' } }); q.value = st.q;
-  const seg = bar.createDiv({ cls: 'hq-seg hq-seg-quiet', attr: { role: 'group', 'aria-label': 'Type' } });
-  const acct = bar.createEl('select', { cls: 'dropdown', attr: { 'aria-label': 'Account' } });
-  acct.createEl('option', { value: '', text: 'All accounts' });
-  for (const [r, l] of options(R.accounts, 'account')) acct.createEl('option', { value: r.path, text: l });
-  acct.value = st.account;
-  const mon = bar.createEl('select', { cls: 'dropdown', attr: { 'aria-label': 'Month' } });
-  mon.createEl('option', { value: '', text: 'All months' });
-  for (const m of [...new Set(all.map((t) => String(t.fm.date || '').slice(0, 7)).filter((x) => /^\d{4}-\d{2}$/.test(x)))]) mon.createEl('option', { value: m, text: fmtDate(HQCore.parseDate(m + '-01'), { month: 'long', year: 'numeric' }) });
-  mon.value = st.month;
-  let shown = null;
-  const filtered = () => !!(st.q.trim() || st.filter !== 'All' || st.account || st.month);
-  const sum = el.createDiv({ cls: 'hq-txn-sum2' });
-  const listEl = el.createDiv({ cls: 'hq-ledger2 hq-txn-list2' });
-
-  const draw = () => {
-    for (const b of seg.querySelectorAll('button')) b.toggleClass('is-active', b.dataset.f === st.filter);
-    const types = (TXN_FILTERS.find((x) => x[0] === st.filter) || [])[1];
-    const needle = st.q.trim().toLowerCase();
-    const rows = all.filter((t) => {
-      if (types && !types.includes(t.fm.type)) return false;
-      if (st.account && first(t.fm.account) !== st.account && first(t.fm.to_account) !== st.account) return false;
-      if (st.month && !String(t.fm.date || '').startsWith(st.month)) return false;
-      if (needle) { const raw = (plugin.app.metadataCache.getFileCache(t.file) || {}).frontmatter || {}; const hay = [raw.description, raw.notes, raw.type, linkLabel(raw.category), linkLabel(raw.account), linkLabel(raw.to_account), linkLabel(raw.savings_goal), String(raw.amount)].join(' ').toLowerCase(); if (!hay.includes(needle)) return false; }
-      return true;
-    });
-    shown = rows;
-    let inn = 0, out = 0;
-    for (const t of rows) { const a = Number(t.fm.amount) || 0; if (t.fm.type === 'Income' || t.fm.type === 'Refund') inn += a; else if (t.fm.type === 'Expense') out += a; }
-    sum.empty();
-    lede(sum, [`${rows.length} transaction${rows.length === 1 ? '' : 's'}`, [`in ${money(inn, { signed: inn > 0 })}`, inn > 0 ? 'hq-good' : ''], `out ${money(out)}`, 'transfers and savings moves excluded']);
-    const exp = sum.createEl('button', { cls: 'hq-textbtn hq-export', text: filtered() ? `Export these ${rows.length} as CSV` : 'Export CSV' });
-    exp.addEventListener('click', () => exportCSV(plugin, ['transactions'], filtered() && shown ? { only: new Set(shown.map((t) => t.path)), suffix: ' (filtered)' } : {}));
-    listEl.empty();
-    if (!all.length) { emptyState(listEl, R.accounts.length ? 'No transactions yet. Log the first one.' : 'No accounts yet. Add an account first, then log transactions from it.', R.accounts.length ? ['Add transaction', () => new TransactionModal(plugin).open()] : ['Add account', () => new AccountModal(plugin).open()]); return; }
-    if (!rows.length) { listEl.createDiv({ cls: 'hq-quiet', text: 'No matches. Clear the search or filters to see everything.' }); return; }
-    const today = HQCore.parseDate(todayStr());
-    const F = res.fields;
-    const broken = rows.filter((t) => (F.get(t.path) || {}).fix_needed && F.get(t.path).fix_needed !== 'OK');
-    const ok = rows.filter((t) => !broken.includes(t));
-    const row = (box, t) => ledgerRow(plugin, res, box, t, today, { chev: true, onOpen: (r, x) => {
-      expandable(r, 't:' + t.path, (rr) => buildInspector(rr, {
-        items: [
-          ['Type', x.ty || null],
-          ['Problem', x.fix && x.fix !== 'OK' ? txnProblem(t, x.fix) : null, { skip: !x.fix || x.fix === 'OK', tone: 'bad' }],
-        ],
-        body: x.raw.notes ? String(x.raw.notes) : '',
-        actions: [['Edit', 'pencil', () => new TxnEditModal(plugin, t).open()], ['Log again', 'copy', () => new PrefilledTxnModal(plugin, { type: t.fm.type || 'Expense', amount: blank(t.fm.amount) ? '' : String(t.fm.amount), description: t.fm.description || '', account: first(t.fm.account), to_account: first(t.fm.to_account), category: first(t.fm.category), savings_goal: first(t.fm.savings_goal), notes: '' }, 'Log again').open()], ['Open note', 'file-text', () => plugin.open(t.path)]],
-      }));
-      r.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); r.click(); } });
-    } });
-    if (broken.length) {
-      const g = listEl.createDiv({ cls: 'hq-lday is-fix' }); const h = g.createDiv({ cls: 'hq-lday-head' }); h.createSpan({ text: 'Needs a fix' }); h.createSpan({ cls: 'hq-lday-net', text: `${broken.length}` });
-      for (const t of broken) row(g, t);
-    }
-    let day = null, box = null, net = 0, netEl = null;
-    const close = () => { if (netEl) netEl.setText(net ? money(net, { signed: true }) : ''); };
-    for (const t of ok.slice(0, st.limit)) {
-      const ds = t.fm.date || '';
-      if (ds !== day) {
-        close(); day = ds; net = 0;
-        const dd = HQCore.parseDate(ds); const n = dd ? Math.round((today - dd) / DAY_MS) : null;
-        box = listEl.createDiv({ cls: 'hq-lday' }); const h = box.createDiv({ cls: 'hq-lday-head' });
-        h.createSpan({ text: !dd ? 'No date' : n === 0 ? 'Today' : n === 1 ? 'Yesterday' : fmtDate(dd, { weekday: 'short', month: 'short', day: 'numeric', year: dd.getFullYear() !== today.getFullYear() ? 'numeric' : undefined }) });
-        netEl = h.createSpan({ cls: 'hq-lday-net hq-num', attr: { title: 'Net for the day: income and refunds minus expenses' } });
-      }
-      const a = Number(t.fm.amount) || 0; if (t.fm.type === 'Income' || t.fm.type === 'Refund') net += a; else if (t.fm.type === 'Expense') net -= a;
-      row(box, t);
-    }
-    close();
-    if (ok.length > st.limit) { const more = listEl.createEl('button', { cls: 'hq-textbtn hq-more', text: `Show ${Math.min(60, ok.length - st.limit)} more of ${ok.length - st.limit}` }); more.addEventListener('click', () => { st.limit += 60; draw(); }); }
-  };
-  for (const [l] of TXN_FILTERS) { const b = seg.createEl('button', { text: l, attr: { 'data-f': l } }); b.addEventListener('click', () => { st.filter = l; st.limit = 60; draw(); }); }
-  q.addEventListener('input', () => { st.q = q.value; st.limit = 60; draw(); });
-  acct.addEventListener('change', () => { st.account = acct.value; st.limit = 60; draw(); });
-  mon.addEventListener('change', () => { st.month = mon.value; st.limit = 60; draw(); });
-  draw();
-};
-
-// =====================================================================
-// CSV export (portability): one file per database in System/Exports
-// =====================================================================
-const CSV_NAMES = { tasks: 'Academic tasks', courses: 'Courses', components: 'Grade components', terms: 'Terms', transactions: 'Transactions', accounts: 'Accounts', categories: 'Categories', goals: 'Savings goals', bills: 'Bills' };
-async function exportCSV(plugin, keys, opt = {}) {
-  const R = plugin.collect(), mc = plugin.app.metadataCache;
-  const dir = 'System/Exports';
-  if (!plugin.app.vault.getAbstractFileByPath(dir)) await plugin.app.vault.createFolder(dir);
-  const esc = (v) => { if (v === null || v === undefined) return ''; if (Array.isArray(v)) v = v.map((x) => linkLabel(x) || x).join('; '); else if (typeof v === 'string' && /^\[\[/.test(v)) v = linkLabel(v); const s = String(v); return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
-  const made = [];
-  for (const k of keys) {
-    const rows = R[k].filter((r) => !opt.only || opt.only.has(r.path)).map((r) => ({ path: r.path, fm: (mc.getFileCache(r.file) || {}).frontmatter || {} }));
-    const cols = ['file']; for (const r of rows) for (const c of Object.keys(r.fm)) if (!cols.includes(c) && c !== 'position') cols.push(c);
-    const csv = [cols.join(','), ...rows.map((r) => cols.map((c) => esc(c === 'file' ? baseName(r.path) : r.fm[c])).join(','))].join('\n') + '\n';
-    const p = normalizePath(`${dir}/${CSV_NAMES[k]} ${todayStr()}${opt.suffix || ''}.csv`);
-    const ex = plugin.app.vault.getAbstractFileByPath(p);
-    if (ex instanceof TFile) await plugin.app.vault.modify(ex, csv); else await plugin.app.vault.create(p, csv);
-    made.push(p);
+  const by = new Map();
+  for (const t of R.tasks) {
+    if (!t.fm.date) continue; const m = String(t.fm.date).slice(0, 7);
+    if (!by.has(m)) by.set(m, { m, total: 0, done: 0, scored: 0, pct: 0 });
+    const o = by.get(m); o.total++; if (t.fm.done) o.done++;
+    const raw = Number(t.fm.raw_score), tot = Number(t.fm.total_score);
+    if (HQCore.isScored(t.fm)) { o.scored++; o.pct += raw / tot; }
   }
-  new Notice(`Exported ${made.length === 1 ? made[0] : made.length + ' CSV files to ' + dir}`);
-  return made;
-}
-
-// ---------- wiring: header actions and commands ----------
-ACTIONS.course = ['Add course', 'plus', (p) => new CourseModal(p, { term: viewedTermPath(p) }).open()];
-ACTIONS.semester = ['New term', 'calendar-plus', (p) => new TermModal(p).open()];
-ACTIONS.assessment = ['Add assessment', 'plus', (p) => new AssessmentModal(p, { course: store.get('view-course') }).open()];
-function registerManage(plugin) {
-  plugin.addCommand({ id: 'add-course', name: 'Add course', callback: () => new CourseModal(plugin, { term: viewedTermPath(plugin) }).open() });
-  plugin.addCommand({ id: 'new-term', name: 'New term', callback: () => new TermModal(plugin).open() });
-  plugin.addCommand({ id: 'add-assessment', name: 'Add assessment', callback: () => new AssessmentModal(plugin, { course: store.get('view-course') }).open() });
-  plugin.addCommand({ id: 'open-courses', name: 'Open Courses', callback: () => plugin.open('Academics/Courses.md') });
-  plugin.addCommand({ id: 'export-csv', name: 'Export all data as CSV', callback: () => exportCSV(plugin, Object.keys(CSV_NAMES)) });
-}
-
-// =====================================================================
-// Page sections: Home, Tasks, Academics, Finance, Reports.
-// Display only. Reads engine results and input properties; writes only
-// input properties through the shared helpers.
-// =====================================================================
-
-// ---------- shared vocabulary ----------
-const MINUS = '−';
-function money(v, opt = {}) {
-  const n = Number(v) || 0;
-  const s = fmtMoney(Math.abs(n));
-  if (opt.signed) return (n > 0 ? '+' : n < 0 ? MINUS : '') + s;
-  return (n < 0 ? MINUS : '') + s;
-}
-function shortDate(d, today, opt = {}) {
-  if (!d) return 'No date';
-  const n = Math.round((d - today) / DAY_MS);
-  if (!opt.plain) { if (n === 0) return 'Today'; if (n === 1) return 'Tomorrow'; if (n === -1) return 'Yesterday'; }
-  return fmtDate(d, { month: 'short', day: 'numeric', year: d.getFullYear() !== today.getFullYear() ? 'numeric' : undefined });
-}
-function weekdayDate(d, today) {
-  const n = Math.round((d - today) / DAY_MS);
-  if (n === 0) return 'Today'; if (n === 1) return 'Tomorrow'; if (n === -1) return 'Yesterday';
-  return fmtDate(d, { weekday: 'short', month: 'short', day: 'numeric' });
-}
-const hasScore = (t) => t.fm.raw_score !== null && t.fm.raw_score !== undefined && t.fm.raw_score !== '';
-const isGradedWork = (t) => !!(t.fm.component && t.fm.component.length);
-// Finished, counts toward a grade, but no score recorded yet: not complete, not overdue either
-const awaitingScore = (t) => !!t.fm.done && isGradedWork(t) && !hasScore(t);
-// Once the school has recorded the official grade, a missing score changes nothing: optional, not a demand
-function hasOfficialGrade(plugin, t) { const cp = Array.isArray(t.fm.course) ? t.fm.course[0] : t.fm.course; const c = cp && plugin.records.courses.find((x) => x.path === cp); return !!(c && !blank(c.fm.official_grade)); }
-const needsScore = (plugin, t) => awaitingScore(t) && !hasOfficialGrade(plugin, t);
-const taskDate = (t) => (t.fm.date ? HQCore.parseDate(t.fm.date) : null);
-function titleOf(t) {
-  let tt = String(t.fm.title || t.path.split('/').pop().replace(/\.md$/, '')).trim();
-  const c = courseCode(t);
-  if (c && tt.toUpperCase().startsWith(c.toUpperCase() + ' ')) tt = tt.slice(c.length + 1);
-  return tt;
-}
-// Section heading in sentence case, with an optional quiet count and trailing link
-function head(parent, title, opt = {}) {
-  const h = parent.createDiv({ cls: 'hq-h' + (opt.tone ? ' is-' + opt.tone : '') });
-  h.createEl(opt.level || 'h2', { cls: 'hq-h-title', text: title });
-  if (opt.count !== undefined && opt.count !== null) h.createSpan({ cls: 'hq-h-count', text: String(opt.count) });
-  if (opt.note) h.createSpan({ cls: 'hq-h-note', text: opt.note });
-  if (opt.link) { const a = h.createEl('a', { cls: 'hq-h-link', text: opt.link[0], href: '#' }); openLink(opt.plugin, a, opt.link[1]); }
-  return h;
-}
-// A quiet figure: label above, value below. `lead` is the one figure a page exists to show.
-function figure(parent, label, value, opt = {}) {
-  const f = parent.createDiv({ cls: 'hq-f' + (opt.lead ? ' is-lead' : '') + (opt.cls ? ' ' + opt.cls : '') });
-  const l = f.createDiv({ cls: 'hq-f-label', text: label });
-  if (opt.define) l.setAttr('title', opt.define);
-  const v = f.createDiv({ cls: 'hq-f-value' + (opt.tone ? ' hq-' + opt.tone : ''), text: value });
-  if (opt.define) v.setAttr('title', opt.define);
-  if (opt.sub) f.createDiv({ cls: 'hq-f-sub', text: opt.sub });
-  if (opt.path) { f.setAttr('role', 'link'); f.setAttr('tabindex', '0'); openLink(opt.plugin, f, opt.path); f.addEventListener('keydown', (e) => { if (e.key === 'Enter') f.click(); }); }
-  return f;
-}
-// One line of text with figures emphasised: parts are strings or [text, cls]
-function lede(parent, parts, cls) {
-  const p = parent.createDiv({ cls: 'hq-lede' + (cls ? ' ' + cls : '') });
-  parts.filter(Boolean).forEach((x, i) => { if (i) p.createSpan({ cls: 'hq-sep', text: ' · ' }); if (Array.isArray(x)) p.createSpan({ cls: x[1], text: x[0] }); else p.appendText(x); });
-  return p;
-}
-function courseDot(parent, code) {
-  const tone = courseTone(code);
-  const s = parent.createSpan({ cls: 'hq-code', text: code || '' });
-  if (tone) s.style.setProperty('--hq-ident', tone);
-  return s;
-}
-function monthPicker(plugin, res, parent) {
-  const d = res.dashboard;
-  const w = parent.createDiv({ cls: 'hq-monthpick' });
-  // ‹ month › like the Calendar: stepping past the current month returns to "current"
-  const cur = HQCore.ym(HQCore.parseDate(todayStr()));
-  const step = (n) => { const [y, m] = d.month_key.split('-').map(Number); const t = new Date(y, m - 1 + n, 1); const k = HQCore.ym(t); setReportMonth(plugin, k >= cur ? '' : k); };
-  const pb = w.createEl('button', { cls: 'hq-icon-btn', attr: { 'aria-label': 'Previous month' } }); setIcon(pb, 'chevron-left'); pb.addEventListener('click', () => step(-1));
-  const i = w.createEl('input', { type: 'month', attr: { 'aria-label': 'Month shown' } }); i.value = d.month_key;
-  i.addEventListener('change', () => setReportMonth(plugin, i.value));
-  const nb = w.createEl('button', { cls: 'hq-icon-btn', attr: { 'aria-label': 'Next month' } }); setIcon(nb, 'chevron-right'); nb.addEventListener('click', () => step(1));
-  nb.disabled = d.month_key >= cur;
-  if (!d.is_current_month) { const b = w.createEl('button', { cls: 'hq-link-btn', text: 'This month' }); b.addEventListener('click', () => setReportMonth(plugin, '')); }
-  return w;
-}
-// Which of date / type / amount is missing, in words (the engine only says "Missing date, type or amount")
-function txnProblem(t, fix) {
-  if (!fix || fix === 'OK') return null;
-  if (/missing date, type or amount/i.test(fix)) {
-    const miss = [!t.fm.date && 'date', !t.fm.type && 'type', !(Number(t.fm.amount) > 0) && 'amount'].filter(Boolean);
-    if (miss.length) return 'Missing ' + (miss.length > 1 ? miss.slice(0, -1).join(', ') + ' and ' + miss[miss.length - 1] : miss[0]);
-  }
-  return fix;
-}
-
-// ---------- what needs a decision (shared by Home, Academics, Finance) ----------
-// Dated work lives in agendas; this list is for things that need a decision and have no slot in time.
-function decisions(plugin, res, scope) {
-  const R = plugin.records, F = res.fields, d = res.dashboard;
-  const out = [];
-  if (scope !== 'fin') {
-    const wait = R.tasks.filter((t) => needsScore(plugin, t) && taskInActiveTerm(plugin, t)).sort((a, b) => String(a.fm.date || '').localeCompare(String(b.fm.date || '')));
-    if (wait.length) out.push({ sev: 'warning', scope: 'acad', kind: 'awaiting', affects: 'avg', short: `${wait.length} ${wait.length === 1 ? 'score' : 'scores'} not entered`, title: `${wait.length} finished ${wait.length === 1 ? 'assessment is' : 'assessments are'} awaiting a score`, note: 'Done, but no score is recorded, so the grade does not count them yet.', links: wait.map((t) => [taskLabel(t), t.path]) });
-  }
-  if (scope !== 'acad') {
-    for (const a of R.accounts) {
-      const f = F.get(a.path) || {};
-      const name = a.fm.account || a.file.basename;
-      if (a.fm.kind !== 'Receivable' && (f.in_savings_goals || 0) > 0.004 && (f.free_to_spend || 0) < -0.004)
-        out.push({ sev: 'error', urgent: true, affects: 'free', short: `${name}: goals exceed balance`, scope: 'fin', title: `${name}: goals hold more than the account has`, note: `${money(f.in_savings_goals)} is set aside in goals, but ${name} has ${money(f.current_balance)}. Take ${money(-f.free_to_spend)} out of a goal, or record the money that is missing from ${name}.`, path: a.path,
-          fixes: [[`Take ${money(-f.free_to_spend)} out of a goal…`, () => openTxn(plugin, { type: 'Savings Withdrawal', account: a.path, amount: String(Math.round(-f.free_to_spend * 100) / 100) })], [`Show ${name}’s transactions`, () => showTxnsFor(plugin, a.path)]] });
-    }
-    const gaps = R.accounts.filter((a) => !blank(a.fm.actual_balance) && Math.abs((F.get(a.path) || {}).difference_vs_actual || 0) >= 0.01);
-    if (gaps.length) out.push({ sev: 'warning', affects: 'free', short: `${gaps.length} ${gaps.length === 1 ? 'account doesn’t' : 'accounts don’t'} match`, scope: 'fin', title: `${gaps.length} ${gaps.length === 1 ? 'account does' : 'accounts do'} not match what the app shows`, note: 'A transaction may be missing. Gap = what you typed as the app balance − the recorded balance.', links: gaps.map((a) => { const g = (F.get(a.path) || {}).difference_vs_actual || 0; return [`${a.fm.account || a.file.basename} ${money(g, { signed: true })}`, a.path]; }), path: 'Finance/Accounts.md' });
-    for (const ck of d.checks.filter((x) => !x.ok && x.id !== 'over_budget')) out.push({ sev: 'warning', scope: 'fin', title: ck.text, path: 'Finance/Finance Overview.md' });
-    const fixes = R.transactions.filter((t) => (F.get(t.path) || {}).fix_needed !== 'OK');
-    if (fixes.length) out.push({ sev: 'warning', affects: 'budget', short: `${fixes.length} ${fixes.length === 1 ? 'transaction is' : 'transactions are'} incomplete`, scope: 'fin', title: `${fixes.length} ${fixes.length === 1 ? 'transaction needs' : 'transactions need'} a fix`, links: fixes.map((t) => [`${t.fm.description || 'Untitled'}: ${txnProblem(t, F.get(t.path).fix_needed).toLowerCase()}`, t.path]), path: 'Finance/Transactions.md' });
-    const over = R.categories.filter((c) => (F.get(c.path) || {}).status === HQCore.BUDGET.OVER);
-    if (over.length) out.push({ sev: 'error', urgent: true, scope: 'fin', title: `Over budget: ${over.map((c) => c.fm.category).join(', ')}`, path: 'Finance/Budget.md' });
-    const near = R.categories.filter((c) => (F.get(c.path) || {}).status === HQCore.BUDGET.NEAR);
-    if (near.length) out.push({ sev: 'warning', scope: 'fin', title: `Near the limit: ${near.map((c) => `${c.fm.category} ${F.get(c.path).pct_used}`).join(', ')}`, path: 'Finance/Budget.md' });
-    if (d.free_to_spend < 0) out.push({ sev: 'error', urgent: true, scope: 'fin', title: `Free to spend is negative (${money(d.free_to_spend)})`, path: 'Finance/Accounts.md' });
-  }
-  const rank = { error: 0, warning: 1, info: 2 };
-  return out.sort((a, b) => rank[a.sev] - rank[b.sev]);
-}
-
-// ---------- one academic task, one line ----------
-function workRow(plugin, parent, t, today, opt = {}) {
-  const d = taskDate(t), wait = awaitingScore(t), done = !!t.fm.done;
-  const row = parent.createDiv({ cls: 'hq-wr' + (done && !wait ? ' is-done' + (opt.fade === false ? '' : ' is-completed') : '') + (wait ? ' is-waiting' : '') });
-  // Finished work waiting for a score gets a static check: one stray click must not reopen it (Reopen stays in the menu)
-  if (wait) { const ck = row.createSpan({ cls: 'hq-donemark', attr: { role: 'img', 'aria-label': 'Done' } }); setIcon(ck, 'check'); }
-  else {
-    const box = row.createEl('button', { cls: 'hq-check', attr: { role: 'checkbox', 'aria-checked': String(done), 'aria-label': (done ? 'Mark not done: ' : 'Mark done: ') + (t.fm.title || '') } });
-    box.addEventListener('click', async (e) => { e.stopPropagation(); box.disabled = true; row.addClass('is-saving'); await toggleDone(plugin, t); });
-  }
-  const late = !done && d && d < today, soon = !done && d && !late && d - today <= DAY_MS;
-  row.createSpan({ cls: 'hq-wr-when' + (late ? ' is-late' : soon ? ' is-soon' : ''), text: late ? (Math.round((today - d) / DAY_MS) === 1 ? 'Yesterday' : `${Math.round((today - d) / DAY_MS)}d late`) : opt.weekday && d ? weekdayDate(d, today) : shortDate(d, today) });
-  const main = row.createDiv({ cls: 'hq-wr-main' });
-  if (courseCode(t) && !opt.hideCourse) courseDot(main, courseCode(t));
-  const a = main.createEl('a', { cls: 'hq-wr-title hq-title-text', text: titleOf(t), href: '#', attr: { title: 'Edit (⌘-click opens the note)' } }); editLink(plugin, a, t.path, () => new AssessmentModal(plugin, { rec: t }).open());
-  if (taskKind(plugin, t) === 'exam') main.createSpan({ cls: 'hq-wr-kind', text: 'Exam' });
-  if (isHigh(t) && !done) { row.addClass('is-high'); main.createSpan({ cls: 'hq-wr-prio', text: 'High', attr: { title: 'High priority' } }); }
-  const trail = row.createDiv({ cls: 'hq-wr-trail' });
-  if (wait) {
-    const tot = Number(t.fm.total_score) > 0 ? Number(t.fm.total_score) : null;
-    const box = trail.createDiv({ cls: 'hq-score-in' });
-    const inp = cell(box, { key: 'score:' + t.path, value: '', label: `Score for ${t.fm.title || 'task'}${tot ? ` out of ${tot}` : ''}`, placeholder: tot ? 'score' : 'score/total', col: 'score', cls: 'hq-score-cell',
-      commit: (v) => {
-        const m = /^\s*(\d+(?:\.\d+)?)\s*(?:\/\s*(\d+(?:\.\d+)?))?\s*$/.exec(v);
-        if (!v.trim()) return;
-        if (!m || (!m[2] && !tot)) { inp.setAttr('aria-invalid', 'true'); inp.setAttr('title', tot ? 'Type a number, like 18' : 'Type score/total, like 18/20'); inp.removeClass('is-saving'); return; }
-        const patch = { raw_score: Number(m[1]) }; if (m[2]) patch.total_score = Number(m[2]);
-        return setFmUndoable(plugin, t.path, patch, `Scored ${t.fm.title || 'task'}: ${m[1]}/${m[2] || tot}`);
-      } });
-    inp.addEventListener('click', (e) => e.stopPropagation());
-    if (tot) box.createSpan({ cls: 'hq-score-tot', text: `/ ${tot}` });
-  }
-  else if (hasScore(t) && t.fm.total_score) trail.createSpan({ cls: 'hq-num', text: `${t.fm.raw_score}/${t.fm.total_score}` });
-  else if (!opt.hideComponent) trail.createSpan({ cls: 'hq-wr-comp', text: isGradedWork(t) ? componentName(plugin, t) || '' : 'Ungraded' });
-  moreButton(trail, `More for ${t.fm.title || 'task'}`, (m) => taskMenu(plugin, t, m));
-  rowMenu(row, (m) => taskMenu(plugin, t, m));
-  return row;
-}
-
-// =====================================================================
-// Home: one live sentence, honest figures,
-// the week, then what has no date. Semester-aware through the term clock.
-// =====================================================================
-// Everything dated in the next 7 days (and anything overdue), shared by the status heading and the list
-function homeWeek(plugin, res, today) {
-  const R = plugin.records, F = res.fields;
-  const end = new Date(today.getTime() + 7 * DAY_MS);
-  const items = [];
-  for (const x of R.tasks) {
-    if (x.fm.done || !x.fm.date || !taskInActiveTerm(plugin, x)) continue; const v = HQCore.parseDate(x.fm.date); if (v > end) continue;
-    items.push({ d: v, task: x });
-  }
-  for (const b of R.bills) { const nd = (F.get(b.path) || {}).next_due; if (!nd || b.fm.active === false) continue; const v = HQCore.parseDate(nd); if (v < today || v > end) continue; items.push({ d: v, bill: b }); }
-  for (const p of personalItems(plugin)) { const v = HQCore.parseDate(p.date); if (v <= end) items.push({ d: v, todo: p }); }
-  for (const e of externalEvents(plugin, today, end)) items.push({ d: e.date, ev: e });
-  return items.sort((a, b) => a.d - b.d);
-}
-const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + 's'}`;
-// The heading: what the week asks of you, in one line
-function homeStatus(plugin, res) {
-  const today = HQCore.parseDate(todayStr());
-  const items = homeWeek(plugin, res, today);
-  const rel = (d) => { const n = Math.round((d - today) / DAY_MS); return n === 0 ? 'today' : n === 1 ? 'tomorrow' : 'this week'; };
-  const work = items.filter((i) => i.task), late = work.filter((i) => i.d < today), due = work.filter((i) => i.d >= today);
-  const parts = [];
-  if (late.length) parts.push(`${plural(late.length, 'class task')} overdue`);
-  if (due.length) { const w = due.every((i) => rel(i.d) === rel(due[0].d)) ? rel(due[0].d) : 'this week'; parts.push(`${plural(due.length, 'class deadline')} ${w}`); }
-  else if (!late.length) parts.push('Nothing due in class this week');
-  const bills = items.filter((i) => i.bill && !billState(plugin, res, i.bill, today).paid);
-  if (bills.length) { const w = bills.every((i) => rel(i.d) === rel(bills[0].d)) ? rel(bills[0].d) : 'this week'; parts.push(`${plural(bills.length, 'bill')} ${w}`); }
-  const todos = items.filter((i) => i.todo);
-  if (todos.length) parts.push(plural(todos.length, 'to-do'));
-  const s = parts.join(', ');
-  return s.charAt(0).toUpperCase() + s.slice(1);
-}
-// Where the term stands: the term, how far through it, and how long is left
-function termClock(plugin, today) {
-  const rec = activeTermRec(plugin); if (!rec) return null;
-  const fm = rec.rec.fm, start = fm.start ? HQCore.parseDate(String(fm.start)) : null, end = fm.end ? HQCore.parseDate(String(fm.end)) : null;
-  const out = { code: rec.code, path: rec.path, start, end };
-  if (end) out.left = Math.round((end - today) / DAY_MS);
-  if (start && today >= start) out.week = Math.floor((today - start) / (7 * DAY_MS)) + 1;
-  return out;
-}
-// Is the term average official, calculated from scores, or a mix of both?
-function avgSource(plugin, t) {
-  const cs = coursesIn(plugin, t.path).filter((c) => c.fm.status !== 'Withdrawn');
-  const off = cs.filter((c) => !blank(c.fm.official_grade)).length;
-  return off === 0 ? 'Calculated' : off === cs.length ? 'Official' : 'Partly official';
-}
-// Open Review items that undercut a figure, by figure
-function figureFlags(plugin, res) {
-  const out = { avg: [], free: [], budget: [] };
-  for (const it of reviewState(plugin, res).shown) if (it.affects && out[it.affects]) out[it.affects].push(it);
-  return out;
-}
-function flagFigure(plugin, w, items) {
-  if (!items.length) return;
-  const shorts = items.map((x) => x.short || x.title);
-  const a = w.createEl('a', { cls: 'hq-f-flag' + (items.some((x) => x.sev === 'error') ? ' is-error' : ''), href: '#', attr: { title: 'This figure may be off until these are fixed. Opens Review.' } });
-  a.createSpan({ cls: 'hq-f-flag-dot', attr: { 'aria-hidden': 'true' } });
-  a.appendText(shorts.slice(0, 2).join(' · ') + (shorts.length > 2 ? ` · +${shorts.length - 2} more` : ''));
-  openLink(plugin, a, 'Review.md');
-}
-
-RENDER.home = function (el, plugin, res) {
-  const d = res.dashboard, t = activeTerm(plugin, res), R = plugin.records;
-  const today = HQCore.parseDate(todayStr());
-  el.addClass('hq-home2');
-  // A new, empty vault: one way forward instead of a page of zeros
-  if (!R.terms.length && !R.courses.length && !R.accounts.length) {
-    emptyState(el, 'Nothing here yet. Setup picks your grading system and currency, then creates your first term, course and account.', ['Open setup', () => new SetupModal(plugin).open()]);
-    const alt = el.createDiv({ cls: 'hq-setup-alt' }); alt.appendText('Or look around first: ');
-    const b = alt.createEl('button', { cls: 'hq-link-btn', text: 'load sample data' }); b.addEventListener('click', () => loadSample(plugin));
-    return;
-  }
-  const clock = termClock(plugin, today);
-  const crunch = clock && clock.left !== undefined && clock.left >= 0 && clock.left <= 14;
-  if (crunch) el.addClass('is-crunch');
-
-  // Date and term, under the status heading
-  const c = el.createDiv({ cls: 'hq-clock' });
-  c.createSpan({ text: fmtDate(today, { weekday: 'long', month: 'long', day: 'numeric' }) });
-  if (CFG.schoolName) { c.createSpan({ cls: 'hq-sep', text: ' · ' }); c.createSpan({ text: CFG.schoolName }); }
-  if (clock) {
-    c.createSpan({ cls: 'hq-sep', text: ' · ' });
-    const tl = c.createEl('a', { cls: 'hq-clock-term', text: clock.code, href: '#' }); openLink(plugin, tl, clock.path);
-    if (clock.week) c.appendText(`, week ${clock.week}`);
-    if (clock.left !== undefined) {
-      c.createSpan({ cls: 'hq-sep', text: ' · ' });
-      c.createSpan({ cls: crunch ? 'hq-clock-left is-crunch' : 'hq-clock-left', text: clock.left > 1 ? `${clock.left} days left in the term` : clock.left === 1 ? 'Last day of term tomorrow' : clock.left === 0 ? 'Last day of term' : 'Term has ended' });
-    } else {
-      c.createSpan({ cls: 'hq-sep', text: ' · ' });
-      const a = c.createEl('a', { cls: 'hq-clock-set', text: 'Set the term’s end date', href: '#', attr: { title: 'Add start and end dates to the term so Home can count down to finals' } });
-      openLink(plugin, a, clock.path);
-    }
-  }
-
-  // Standing: three figures, each a link to its page; open problems that undercut one sit under it
-  const flags = figureFlags(plugin, res);
-  const s = el.createDiv({ cls: 'hq-figs' });
-  const slot = () => s.createDiv({ cls: 'hq-fw' });
-  if (t) {
-    const w = slot();
-    if (t.average === null) figure(w, `Term ${avgName()}`, '–', { sub: 'No graded courses yet', plugin, path: 'Academics/Academics.md' });
-    else figure(w, `Term ${avgName()}`, fmtAvg(t.average), { sub: [avgSource(plugin, t), honorsOn() ? t.honors || null : null, honorsOn() && t.next_name ? `${t.gap} to ${t.next_name}` : null].filter(Boolean).join(' · '), plugin, path: 'Academics/Academics.md' });
-    flagFigure(plugin, w, flags.avg);
-  }
-  { const w = slot();
-    figure(w, 'Free to spend', money(d.free_to_spend), { tone: d.free_to_spend < 0 ? 'bad' : null, sub: `${money(d.total_position - d.receivables)} in accounts`, plugin, path: 'Finance/Finance Overview.md' });
-    flagFigure(plugin, w, flags.free); }
-  if (d.budget_limit > 0) { const w = slot();
-    figure(w, 'Budget left', d.budget_remaining < 0 ? `${money(-d.budget_remaining)} over` : money(d.budget_remaining), { tone: d.budget_remaining < 0 ? 'bad' : null, sub: `of ${money(d.budget_limit)} this month`, plugin, path: 'Finance/Budget.md' });
-    flagFigure(plugin, w, flags.budget); }
-  const defs = el.createEl('details', { cls: 'hq-defs' });
-  defs.createEl('summary', { text: 'How these are counted' });
-  const dl = defs.createEl('dl');
-  const def = (k, v) => { dl.createEl('dt', { text: k }); dl.createEl('dd', { text: v }); };
-  if (t) def(`Term ${avgName()}`, `Grade points × units, divided by graded units, for ${t.term || 'this term'}. Each course uses its official grade if you have entered one, otherwise the grade calculated from the scores so far.`);
-  def('Free to spend', 'Money in your accounts minus what is set aside in savings goals. Money owed to you is not included.');
-  if (d.budget_limit > 0) def('Budget left', 'Your monthly category limits added together, minus what you have spent this month. Transfers between your own accounts are not spending.');
-
-  // Urgent money problems not already shown under a figure get one line
-  urgentLines(plugin, el, res, null, (x) => !x.affects);
-
-  // The week, overdue first, one line per item
-  const wk = el.createEl('section', { cls: 'hq-col-main hq-solo hq-week' });
-  head(wk, crunch ? 'This week · end of term' : 'This week', { link: ['Calendar', 'Academics/Calendar.md'], plugin });
-  const items = homeWeek(plugin, res, today);
-  if (!items.some((i) => i.task)) {
-    const open = R.tasks.filter((x) => !x.fm.done && taskInActiveTerm(plugin, x)).length;
-    const q = wk.createDiv({ cls: 'hq-quiet hq-week-note' });
-    q.appendText('No class deadlines in the next 7 days');
-    if (!open && clock) q.appendText(`, and no open work is recorded for ${clock.code}`);
-    q.appendText('.');
-  }
-  let key = null, list = null;
-  const group = (k, name, cls) => {
-    if (k === key) return; key = k;
-    const g = wk.createDiv({ cls: 'hq-day2' + (cls ? ' ' + cls : '') });
-    g.createDiv({ cls: 'hq-day2-name', text: name });
-    list = g.createDiv({ cls: 'hq-day2-items' });
-  };
-  for (const it of items) {
-    const late = it.d < today;
-    group(late ? 'late' : String(it.d.getTime()), late ? 'Overdue' : weekdayDate(it.d, today), late ? 'is-late' : it.d.getTime() === today.getTime() ? 'is-today' : '');
-    if (it.task) workRow(plugin, list, it.task, today, { hideComponent: false });
-    else if (it.bill) billRow(plugin, res, list, it.bill, today);
-    else if (it.todo) todoRow(plugin, list, it.todo);
-    else {
-      const r = list.createDiv({ cls: 'hq-wr is-event' }); r.createSpan({ cls: 'hq-wr-mark', text: '' }); r.createSpan({ cls: 'hq-wr-when', text: it.ev.time || '' });
-      const m = r.createDiv({ cls: 'hq-wr-main' }); m.createSpan({ cls: 'hq-wr-title', text: it.ev.title }); m.createSpan({ cls: 'hq-wr-kind', text: it.ev.cal });
-    }
-  }
-  // Inbox to-dos with no date: shown after the week, hidden when there are none
-  const undated = (plugin.personal || []).filter((p) => !p.done && !p.date);
-  if (undated.length) {
-    group('nodate', 'No date', 'is-nodate');
-    for (const p of undated.slice(0, 8)) todoRow(plugin, list, p);
-    if (undated.length > 8) { const m = list.createDiv({ cls: 'hq-quiet' }); noteLink(plugin, m, `${undated.length - 8} more in Inbox`, 'Inbox.md'); }
-  }
-
-  // Phone: logging money stays one thumb-tap away
-  const lb = el.createDiv({ cls: 'hq-logbar' });
-  const tb = lb.createEl('button', { cls: 'hq-logbar-task', text: 'Add task' }); tb.addEventListener('click', () => ACTIONS.task[2](plugin));
-  const b = lb.createEl('button', { cls: 'hq-logbar-btn mod-cta', attr: { 'aria-label': 'Add expense' } });
-  const ic = b.createSpan({ cls: 'hq-logbar-icon' }); setIcon(ic, 'plus'); b.createSpan({ text: 'Add expense' });
-  b.addEventListener('click', () => ACTIONS.expense[2](plugin));
-};
-function billRow(plugin, res, list, b, today) {
-  const r = list.createDiv({ cls: 'hq-wr is-bill' });
-  r.createSpan({ cls: 'hq-wr-mark', attr: { 'aria-hidden': 'true' } });
-  r.createSpan({ cls: 'hq-wr-when', text: '' });
-  const m = r.createDiv({ cls: 'hq-wr-main' });
-  const a = m.createEl('a', { cls: 'hq-wr-title', text: billName(b), href: '#', attr: { title: 'Edit bill (⌘-click opens the note)' } }); editLink(plugin, a, b.path, () => new BillModal(plugin, b).open());
-  m.createSpan({ cls: 'hq-wr-kind', text: 'Bill' });
-  const st = billState(plugin, res, b, today), tr = r.createDiv({ cls: 'hq-wr-trail' });
-  if (st.paid) { r.addClass('is-paid'); tr.createSpan({ cls: 'hq-wr-comp', text: st.text }); }
-  else { const pb = tr.createEl('button', { cls: 'hq-textbtn hq-pay' + (st.cls ? ' ' + st.cls : ''), text: 'Pay', attr: { title: `Log a ${money(b.fm.amount)} expense for ${billName(b)}` } }); pb.addEventListener('click', (e) => { e.stopPropagation(); payBill(plugin, b); }); }
-  tr.createSpan({ cls: 'hq-num hq-wr-amt', text: money(b.fm.amount) });
-  moreButton(tr, `More for ${billName(b)}`, (mm) => billMenu(plugin, res, b, mm));
-  rowMenu(r, (mm) => billMenu(plugin, res, b, mm));
-}
-function todoRow(plugin, list, p) {
-  const r = list.createDiv({ cls: 'hq-wr is-todo' });
-  r.createSpan({ cls: 'hq-wr-mark', attr: { 'aria-hidden': 'true' } });
-  r.createSpan({ cls: 'hq-wr-when', text: '' });
-  const m = r.createDiv({ cls: 'hq-wr-main' }); noteLink(plugin, m, p.text, 'Inbox.md').addClass('hq-wr-title'); m.createSpan({ cls: 'hq-wr-kind', text: 'To-do' });
-}
-
-// =====================================================================
-// Tasks: the list first; urgency decides the order
-// =====================================================================
-RENDER.taskboard = function (el, plugin, res) {
-  const R = plugin.records;
-  const today = HQCore.parseDate(todayStr());
-  const all = R.tasks.map((x) => ({ x, d: taskDate(x) }));
-  // Open work from past terms or withdrawn courses is set apart (below) instead of staying overdue forever
-  const open = all.filter((o) => !o.x.fm.done && taskInActiveTerm(plugin, o.x)), by = (a, b) => (a.d || 0) - (b.d || 0) || isHigh(b.x) - isHigh(a.x);
-  const late = open.filter((o) => o.d && o.d < today).sort(by);
-  const now = open.filter((o) => o.d && o.d >= today && o.d - today <= DAY_MS).sort(by);
-  const week = open.filter((o) => o.d && o.d - today > DAY_MS && o.d - today <= 7 * DAY_MS).sort(by);
-  const later = open.filter((o) => o.d && o.d - today > 7 * DAY_MS).sort(by);
-  const undated = open.filter((o) => !o.d);
-  const wait = all.filter((o) => needsScore(plugin, o.x)).sort(by);
-  const optional = all.filter((o) => awaitingScore(o.x) && hasOfficialGrade(plugin, o.x)).sort(by);
-  const done = all.filter((o) => o.x.fm.done && !awaitingScore(o.x));
-  const recent = done.filter((o) => o.d && today - o.d <= 14 * DAY_MS && o.d <= today).sort((a, b) => b.d - a.d);
-  const termTasks = R.tasks.filter((x) => taskInActiveTerm(plugin, x));
-  const termDone = termTasks.filter((x) => x.fm.done).length;
-  // One sentence of status; zero counts stay out of it
-  lede(el, [
-    late.length ? [`${late.length} overdue`, 'hq-bad'] : open.length ? 'Nothing overdue' : null,
-    now.length ? `${now.length} due today or tomorrow` : null,
-    week.length + later.length ? `${week.length + later.length} later` : null,
-    termTasks.length ? (termDone === termTasks.length ? `Every task done this term (${termTasks.length})` : `${termDone} of ${termTasks.length} done this term`) : null,
-    wait.length ? `${wait.length} ${wait.length === 1 ? 'score' : 'scores'} to enter` : null,
-  ]);
-  const group = (title, items, opt = {}) => {
-    if (!items.length) return;
-    const s = el.createEl('section', { cls: 'hq-group' + (opt.cls ? ' ' + opt.cls : '') });
-    head(s, title, { count: items.length, tone: opt.tone, note: opt.note });
-    const list = s.createDiv({ cls: 'hq-wlist' }); for (const { x } of items) workRow(plugin, list, x, today, { weekday: opt.weekday });
-  };
-  group('Overdue', late, { tone: 'late' });
-  group('Today and tomorrow', now, { tone: 'soon' });
-  group('This week', week, { weekday: true });
-  group('Later', later);
-  group('No date', undated, { note: 'Add a date so it shows on the calendar' });
-  const elsewhere = all.filter((o) => !o.x.fm.done && !taskInActiveTerm(plugin, o.x)).sort(by);
-  if (!R.tasks.length) {
-    if (!R.courses.length) emptyState(el, 'No tasks yet. Add your courses first; tasks and assessments belong to a course.', ['Add course', () => new CourseModal(plugin, { term: viewedTermPath(plugin) }).open()]);
-    else emptyState(el, 'No tasks yet. Add a deadline, quiz or exam.', ['Add task', () => new TaskModal(plugin).open()]);
-  } else if (!open.length && !wait.length) el.createDiv({ cls: 'hq-quiet hq-alldone', text: 'All academic work this term is done and scored. New tasks from Add task appear here.' });
-  // Finished work without a score, newest first, one run per course
-  const byCourse = (parent, items) => {
-    const m = new Map();
-    for (const o of [...items].sort((a, b) => (b.d || 0) - (a.d || 0))) { const k = courseCode(o.x) || 'No course'; if (!m.has(k)) m.set(k, []); m.get(k).push(o); }
-    for (const [code, its] of [...m].sort((a, b) => (b[1][0].d || 0) - (a[1][0].d || 0))) {
-      const g = parent.createDiv({ cls: 'hq-waitcourse' });
-      const h = g.createDiv({ cls: 'hq-waitcourse-h' }); courseDot(h, code); h.createSpan({ cls: 'hq-h-count', text: String(its.length) });
-      const list = g.createDiv({ cls: 'hq-wlist' }); for (const { x } of its) workRow(plugin, list, x, today, { hideCourse: true });
-    }
-  };
-  // The scores that still change a grade are the job: an open section, not a fold
-  if (wait.length) {
-    const s = el.createEl('section', { cls: 'hq-group hq-scores' });
-    head(s, 'Scores to enter', { count: wait.length });
-    byCourse(s, wait);
-  }
-  if (optional.length) {
-    const det = el.createEl('details', { cls: 'hq-disclose' });
-    det.createEl('summary', { text: `Official grade in · scores optional (${optional.length})` });
-    byCourse(det, optional);
-  }
-  if (elsewhere.length) {
-    const det = el.createEl('details', { cls: 'hq-disclose' });
-    det.createEl('summary', { text: `Still open from earlier terms or withdrawn courses (${elsewhere.length})` });
-    det.createDiv({ cls: 'hq-quiet', text: 'Not counted as overdue. Tick them done, or delete them, to clear this list.' });
-    const list = det.createDiv({ cls: 'hq-wlist' }); for (const { x } of elsewhere) workRow(plugin, list, x, today);
-  }
-  if (recent.length) {
-    const det = el.createEl('details', { cls: 'hq-disclose' });
-    det.createEl('summary', { text: `Completed in the last 14 days (${recent.length})` });
-    const list = det.createDiv({ cls: 'hq-wlist' }); for (const { x } of recent) workRow(plugin, list, x, today);
-  }
-};
-
-// Personal to-dos from Inbox.md, dated first; ticking happens in the Inbox note itself
-RENDER.todos = function (el, plugin) {
-  const open = (plugin.personal || []).filter((p) => !p.done).sort((a, b) => String(a.date || '9999').localeCompare(String(b.date || '9999')));
-  head(el, 'Personal to-dos', open.length ? { count: open.length, link: ['Inbox', 'Inbox.md'], plugin } : {});
-  if (!open.length) { const q = el.createDiv({ cls: 'hq-quiet' }); q.appendText('No personal to-dos. Add a line like "- [ ] Buy printer ink due 2030-03-10" to '); noteLink(plugin, q, 'Inbox', 'Inbox.md'); q.appendText('.'); return; }
-  const today = HQCore.parseDate(todayStr()), list = el.createDiv({ cls: 'hq-wlist' });
-  for (const p of open) {
-    const d = p.date ? HQCore.parseDate(p.date) : null, r = list.createDiv({ cls: 'hq-wr is-todo' });
-    r.createSpan({ cls: 'hq-wr-mark', attr: { 'aria-hidden': 'true' } });
-    r.createSpan({ cls: 'hq-wr-when' + (d && d < today ? ' is-late' : ''), text: d ? shortDate(d, today) : '' });
-    const m = r.createDiv({ cls: 'hq-wr-main' }); noteLink(plugin, m, p.text, 'Inbox.md').addClass('hq-wr-title');
-  }
-};
-
-// =====================================================================
-// Academics overview: standing in one line, then work and courses
-// =====================================================================
-RENDER['acad-strip'] = function (el, plugin, res) {
-  const t = activeTerm(plugin, res);
-  if (!t) return;
-  const s = el.createDiv({ cls: 'hq-figs' });
-  const nEst = estimatesInTerm(plugin, t.path).length, st = nEst ? simulate(plugin, res).terms.find((x) => x.path === t.path) : null;
-  if (t.average === null) { figure(s, `Term ${avgName()} · ${t.term}`, '–', { lead: true, sub: `No graded courses yet. The ${avgName()} appears once a course has a grade.`, plugin, path: t.path }); return; }
-  const hon = honorsOn() ? [t.honors || null, t.next_name ? `${t.gap} to ${t.next_name}` : null].filter(Boolean).join(', ') : '';
-  figure(s, `Term ${avgName()} · ${t.term}`, fmtAvg(t.average), { lead: true, sub: `over ${t.graded_units} graded units` + (hon ? ` · ${hon}` : '') + (st && st.average !== null ? ` · ${fmtAvg(st.average)} with your ${nEst === 1 ? 'estimate' : 'estimates'}` : ''), plugin, path: t.path });
-};
-RENDER['acad-overview'] = function (el, plugin, res, opts) {
-  const R = plugin.records;
-  const today = HQCore.parseDate(todayStr());
-  const days = Number(opts.days || 14);
-  reviewPointer(plugin, el, res, 'acad'); // the same count the nav's Review shows, for this side
-  const w = el.createEl('section', { cls: 'hq-col-main hq-solo' });
-  const open = R.tasks.filter((x) => !x.fm.done && x.fm.date && taskInActiveTerm(plugin, x)).map((x) => ({ x, d: taskDate(x) }))
-    .filter((o) => o.d && o.d - today <= days * DAY_MS).sort((a, b) => a.d - b.d);
-  const late = open.filter((o) => o.d < today).length;
-  head(w, 'Coming up', { count: open.length || null, note: late ? `${late} overdue` : `next ${days} days`, tone: late ? 'late' : null, link: ['All tasks', 'Academics/Tasks.md'], plugin });
-  if (!open.length) {
-    const q = w.createDiv({ cls: 'hq-quiet' }); q.appendText(`Nothing due in the next ${days} days, and nothing overdue.`);
-    const n = R.tasks.filter((x) => needsScore(plugin, x) && taskInActiveTerm(plugin, x)).length;
-    if (n) { q.appendText(' '); noteLink(plugin, q, `${n} ${n === 1 ? 'score' : 'scores'} to enter`, 'Academics/Tasks.md'); q.appendText('.'); }
-  }
-  else { const list = w.createDiv({ cls: 'hq-wlist' }); for (const { x } of open) workRow(plugin, list, x, today, { weekday: true }); }
-  const cs = el.createEl('section', { cls: 'hq-group' });
-  head(cs, 'Courses', { note: 'weakest first', link: ['Enter scores', 'Academics/Courses.md'], plugin });
-  RENDER['course-ledger'](cs.createDiv(), plugin, res);
-};
-// Courses as a table: projected and letter kept apart; official grades marked
-// The next grade up and the percentage it starts at, from the course's cutoffs (none invented)
-function nextCutoff(fm, pct100) {
-  const cuts = HQCore.cutoffsFor(fm, grading());
-  const steps = grading().scale.slice(0, -1).map((r, i) => ({ letter: r.label, at: cuts[i] })).filter((x) => x.at !== null && x.at > 0);
-  const above = steps.filter((x) => x.at > pct100 + 1e-9);
-  return above.length ? above[above.length - 1] : null;
-}
-RENDER['course-ledger'] = function (el, plugin, res) {
-  const R = plugin.records, F = res.fields;
-  const list = R.courses.filter((c) => inActiveTerm(plugin, c)).filter((c) => !blank(c.fm.units))
-    .map((c) => ({ c, f: F.get(c.path) || {} })).sort((a, b) => weakFirst(a.f.grade_points, b.f.grade_points) || a.f.live_pct - b.f.live_pct);
-  if (!list.length) { emptyState(el, R.courses.length ? 'No courses in the active term have units yet. Add units in Edit course.' : 'No courses yet.', ['Open Courses', () => plugin.open('Academics/Courses.md')]); return; }
-  const tbl = el.createEl('table', { cls: 'hq-t hq-t-courses' });
-  const hr = tbl.createEl('thead').createEl('tr');
-  for (const [h, c, tip] of [['Course', ''], ['Units', 'num'], ['Projected', 'num', 'Average of graded work, weighted by component. A projection, not a grade.'], ['', 'bar'], [GradeWord(), 'c', 'The official grade when there is one, otherwise the grade calculated from the projection and the cutoffs'], ['Unscored', 'num', 'Finished work with no score yet; the grade leaves it out until one is entered']]) hr.createEl('th', { cls: c, text: h, attr: { title: tip || null } });
-  const body = tbl.createEl('tbody');
-  for (const { c, f } of list) {
-    const graded = !!f.live_grade, official = !blank(c.fm.official_grade);
-    const tr = body.createEl('tr', { cls: 'hq-clickable', attr: { tabindex: '0' } });
-    const n = tr.createEl('td', { cls: 'hq-t-name' }); courseDot(n, c.fm.course_code); if (c.fm.course_title) n.createSpan({ cls: 'hq-t-sub', text: c.fm.course_title });
-    tr.createEl('td', { cls: 'num', text: String(c.fm.units) });
-    // With an official grade in, the percentage is history: shown, but quiet
-    const pc = tr.createEl('td', { cls: 'num' + (graded && !official ? '' : ' hq-dim'), text: graded ? f.live_grade : official ? 'Official only' : 'Not graded' });
-    if (graded && official) pc.setAttr('title', 'Calculated from your scores before the official grade.');
-    const b = tr.createEl('td', { cls: 'bar' }); const bar = b.createDiv({ cls: 'hq-bar' + (graded ? '' : ' is-empty') }); if (graded) bar.createDiv({ cls: 'hq-bar-fill', attr: { style: `width:${Math.min(100, f.live_pct * 100)}%` } });
-    const L = tr.createEl('td', { cls: 'c' }); L.createSpan({ cls: 'hq-grade' + (isFail(f.final_grade) ? ' hq-bad' : ''), text: fmtGrade(f.final_grade) || '–' }); if (official) L.createSpan({ cls: 'hq-grade-tag', text: 'official', attr: { title: 'Official grade recorded by your school' } });
-    else if (graded && !isPctGrading()) { const nx = nextCutoff(c.fm, f.live_pct * 100); if (nx && nx.at - f.live_pct * 100 <= 5) L.createSpan({ cls: 'hq-grade-tag', text: `${nx.letter} at ${nx.at}`, attr: { title: `This course's ${nx.letter} cutoff is ${nx.at}%` } }); }
-    const wait = official ? 0 : tasksOf(plugin, c.path).filter(awaitingScore).length;
-    tr.createEl('td', { cls: 'num hq-t-sub2', text: wait ? String(wait) : '' });
-    tr.addEventListener('click', () => openCourse(plugin, c.path)); tr.setAttr('tabindex', '0'); tr.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target === tr) openCourse(plugin, c.path); });
-    tr.addEventListener('keydown', (e) => { if (e.key === 'Enter') openCourse(plugin, c.path); });
-  }
-};
-
-// =====================================================================
-// Finance overview: what you can spend leads; what is owed to you is apart
-// =====================================================================
-RENDER.wallet = function (el, plugin, res) {
-  const d = res.dashboard, F0 = res.fields;
-  const liquid = d.total_position - d.receivables;
-  const top = el.createDiv({ cls: 'hq-wallet2' });
-  const s = top.createDiv({ cls: 'hq-figs' });
-  // If an account is promised to goals beyond what it holds, the lead figure says so instead of looking clean
-  const short = plugin.records.accounts.map((a) => { const f = F0.get(a.path) || {}; return [a, (Number(f.in_savings_goals) || 0) - (Number(f.current_balance) || 0)]; }).filter(([, v]) => v > 0.004);
-  figure(s, 'Free to spend', money(d.free_to_spend), { lead: true, tone: d.free_to_spend < 0 || short.length ? 'bad' : null, sub: short.length ? `Goals count ${money(short.reduce((a, [, v]) => a + v, 0))} that ${short.map(([a]) => a.fm.account || baseName(a.path)).join(' and ')} does not hold` : `${money(liquid)} in accounts, ${money(d.set_aside)} set aside in goals`, define: 'Money in your accounts minus what is set aside in savings goals. Money owed to you is not included.', plugin, path: 'Finance/Accounts.md' });
-
-  // Logging stays fast: each type is one click away, quietly
-  const recv = plugin.records.accounts.find((a) => a.fm.kind === 'Receivable');
-  const q = top.createDiv({ cls: 'hq-quickadd', attr: { role: 'group', 'aria-label': 'Add a transaction' } });
-  q.createSpan({ cls: 'hq-quickadd-label', text: 'Log' });
-  const b = (label, preset) => { const x = q.createEl('button', { cls: 'hq-textbtn', text: label }); x.addEventListener('click', () => openTxn(plugin, preset)); };
-  b('Expense', { type: 'Expense' }); b('Income', { type: 'Income' }); b('Transfer', { type: 'Transfer' });
-  const more = q.createEl('button', { cls: 'hq-textbtn hq-quickadd-more', text: 'More', attr: { 'aria-haspopup': 'menu' } });
-  more.addEventListener('click', (e) => {
-    e.preventDefault(); const m = new Menu();
-    if (recv) menuItem(m, 'Lend money (someone owes you)', 'hand-coins', () => openTxn(plugin, { type: 'Transfer', to_account: recv.path, description: 'Receivable' }));
-    menuItem(m, 'Put money in a savings goal', 'piggy-bank', () => openTxn(plugin, { type: 'Savings Deposit' }));
-    menuItem(m, 'Take money out of a goal', 'undo-2', () => openTxn(plugin, { type: 'Savings Withdrawal' }));
-    menuItem(m, 'Refund', 'rotate-ccw', () => openTxn(plugin, { type: 'Refund' }));
-    const r = more.getBoundingClientRect(); m.showAtPosition({ x: r.left, y: r.bottom + 4 });
-  });
-};
-// Honest checks: the engine's four reconciliations plus the account checks it does not make
-RENDER['finance-checks'] = function (el, plugin, res) {
-  urgentLines(plugin, el, res, 'fin', null, { detail: true }); // urgent money problems first, each with its way out
-  if (decisions(plugin, res, 'fin').length) { reviewPointer(plugin, el, res, 'fin'); return; } // the rest wait in Review
-  if (!plugin.records.accounts.length) { emptyState(el, 'No accounts yet. Add the places your money is: a wallet, a bank, an e-wallet.', ['Add account', () => new AccountModal(plugin).open()]); return; }
-  const n = res.dashboard.checks.length;
-  const p = el.createEl('details', { cls: 'hq-disclose hq-checks2' });
-  p.createEl('summary', { text: `All ${n + 2} checks pass` });
-  for (const ck of res.dashboard.checks) p.createDiv({ cls: 'hq-quiet', text: ck.text });
-  p.createDiv({ cls: 'hq-quiet', text: 'Every account matches the balance you typed from its app' });
-  p.createDiv({ cls: 'hq-quiet', text: 'No account holds more goal money than it has' });
-};
-RENDER['finance-home'] = function (el, plugin, res) {
-  const R = plugin.records, F = res.fields, d = res.dashboard;
-  const today = HQCore.parseDate(todayStr());
-  const cols = el.createDiv({ cls: 'hq-cols' });
-  const main = cols.createDiv({ cls: 'hq-col-main' });
-  // This month
-  const mon = main.createEl('section', { cls: 'hq-group' });
-  const mh = mon.createDiv({ cls: 'hq-h hq-h-month' });
-  monthPicker(plugin, res, mh).addClass('is-title');
-  { const a = mh.createEl('a', { cls: 'hq-h-link', text: 'Budget', href: '#' }); openLink(plugin, a, 'Finance/Budget.md'); }
-  const net = d.net_saved, rate = d.savings_rate;
-  lede(mon, [
-    [money(d.income) + ' in', d.income > 0 ? 'hq-good' : ''],
-    money(d.expenses) + ' out',
-    net < -0.004 ? `${money(-net)} more went out than came in` : net > 0.004 ? (rate === null || rate === undefined ? `${money(net)} kept` : `${money(net)} kept (${Math.round(rate * 1000) / 10}%)`) : 'Even',
-  ]);
-  budgetRows(plugin, res, mon, { compact: true });
-  // Recent activity: one line each
-  const act = main.createEl('section', { cls: 'hq-group' });
-  head(act, 'Recent transactions', { link: ['All transactions', 'Finance/Transactions.md'], plugin });
-  const tx = R.transactions.filter((t) => t.fm.date && t.fm.type && Number(t.fm.amount) > 0).sort((a, b) => String(b.fm.date).localeCompare(String(a.fm.date)) || b.path.localeCompare(a.path)).slice(0, 10);
-  if (!tx.length) emptyState(act, R.accounts.length ? 'No transactions yet.' : 'No accounts yet. Add one, then log what comes in and goes out.', R.accounts.length ? ['Add transaction', () => new TransactionModal(plugin).open()] : ['Add account', () => new AccountModal(plugin).open()]);
-  else { const tb = act.createDiv({ cls: 'hq-ledger2' }); for (const t of tx) ledgerRow(plugin, res, tb, t, today, { date: true }); }
-  // Side: bills, accounts, goals
-  const side = cols.createDiv({ cls: 'hq-col-side' });
-  const bills = R.bills.filter((b) => b.fm.active !== false && (F.get(b.path) || {}).next_due).map((b) => ({ b, d: HQCore.parseDate(F.get(b.path).next_due) })).filter((x) => x.d - today <= 14 * DAY_MS).sort((a, b) => a.d - b.d);
-  const bs = side.createEl('section', { cls: 'hq-group' });
-  head(bs, 'Bills', { note: 'next 14 days', link: ['All bills', 'Finance/Bills & Recurring.md'], plugin });
-  if (!bills.length) bs.createDiv({ cls: 'hq-quiet', text: 'No bills due in the next 14 days.' });
-  else { const l = bs.createDiv({ cls: 'hq-kv' }); for (const { b, d: dd } of bills) { const r = l.createDiv({ cls: 'hq-kv-row hq-clickable' + (dd - today <= 3 * DAY_MS ? ' is-soon' : '') }); r.createSpan({ cls: 'hq-kv-k', text: b.fm.bill || b.fm.title }); r.createSpan({ cls: 'hq-kv-m', text: weekdayDate(dd, today) }); r.createSpan({ cls: 'hq-kv-v', text: money(b.fm.amount) }); openLink(plugin, r, b.path); } }
-  const as = side.createEl('section', { cls: 'hq-group' });
-  head(as, 'Accounts', { link: ['Details', 'Finance/Accounts.md'], plugin });
-  const al = as.createDiv({ cls: 'hq-kv' });
-  for (const a of R.accounts.slice().sort((x, y) => (x.fm.kind === 'Receivable') - (y.fm.kind === 'Receivable') || ((F.get(y.path) || {}).current_balance || 0) - ((F.get(x.path) || {}).current_balance || 0))) {
-    const f = F.get(a.path) || {}, owed = a.fm.kind === 'Receivable';
-    const r = al.createDiv({ cls: 'hq-kv-row hq-clickable' + (owed ? ' is-owed' : '') });
-    r.createSpan({ cls: 'hq-kv-k', text: a.fm.account || a.file.basename });
-    r.createSpan({ cls: 'hq-kv-m' + ((f.free_to_spend || 0) < -0.004 && !owed ? ' hq-bad' : ''), text: owed ? 'owed to you' : (f.in_savings_goals || 0) > 0.004 ? `${money(f.free_to_spend)} free` : '' });
-    r.createSpan({ cls: 'hq-kv-v' + (f.current_balance < 0 ? ' hq-bad' : ''), text: money(f.current_balance) });
-    openLink(plugin, r, a.path);
-  }
-  const goals = R.goals.filter((x) => x.fm.goal);
-  if (goals.length) {
-    const gs = side.createEl('section', { cls: 'hq-group' });
-    head(gs, 'Savings goals', { link: ['Goals', 'Finance/Savings Goals.md'], plugin });
-    const gl = gs.createDiv({ cls: 'hq-meters2' });
-    for (const x of goals.sort((a, b) => ((F.get(b.path) || {}).progress_pct || 0) - ((F.get(a.path) || {}).progress_pct || 0))) {
-      const f = F.get(x.path) || {};
-      const m = gl.createDiv({ cls: 'hq-m hq-clickable' });
-      const t = m.createDiv({ cls: 'hq-m-top' }); t.createSpan({ cls: 'hq-m-name', text: x.fm.goal }); const mv = t.createSpan({ cls: 'hq-m-val' }); mv.createSpan({ cls: (f.current_saved || 0) > 0.004 ? '' : 'hq-dim', text: money(f.current_saved || 0) }); mv.createSpan({ cls: 'hq-m-of-inline', text: ` of ${money(x.fm.target)}` });
-      const bar = m.createDiv({ cls: 'hq-bar' }); bar.createDiv({ cls: 'hq-bar-fill' + (f.goal_status === HQCore.GOAL.REACHED ? ' hq-good' : ''), attr: { style: `width:${Math.min(100, f.progress_pct || 0)}%` } });
-      editLink(plugin, m, x.path, () => new GoalModal(plugin, x).open());
-    }
-  }
-};
-// Is this link an account of kind Receivable (money owed to you)?
-function isOwed(plugin, link) { const p = first(link); return !!p && plugin.records.accounts.some((a) => a.path === p && a.fm.kind === 'Receivable'); }
-// One transaction, one line: [date] description · category/account · amount
-function ledgerRow(plugin, res, parent, t, today, opt = {}) {
-  const raw = (plugin.app.metadataCache.getFileCache(t.file) || {}).frontmatter || {};
-  const ty = t.fm.type || '', amt = Number(t.fm.amount) || 0;
-  const flow = ty === 'Income' || ty === 'Refund' ? 'in' : ty === 'Expense' ? 'out' : 'move';
-  const fix = (res.fields.get(t.path) || {}).fix_needed;
-  const row = parent.createDiv({ cls: 'hq-lr is-' + flow + (fix && fix !== 'OK' ? ' is-fix' : ''), attr: { role: 'button', tabindex: '0' } });
-  if (opt.date) row.createSpan({ cls: 'hq-lr-date', text: t.fm.date ? shortDate(HQCore.parseDate(t.fm.date), today, { plain: true }) : '—' });
-  if (opt.chev) chevron(row);
-  row.createSpan({ cls: 'hq-lr-desc', text: t.fm.description || ty || 'Untitled transaction' });
-  const cat = linkLabel(raw.category), a1 = linkLabel(raw.account), a2 = linkLabel(raw.to_account);
-  row.createSpan({ cls: 'hq-lr-meta' + (fix && fix !== 'OK' ? ' hq-bad' : ''), text: fix && fix !== 'OK' ? txnProblem(t, fix) : ty === 'Transfer' ? (isOwed(plugin, t.fm.to_account) ? `Lent · from ${a1}` : isOwed(plugin, t.fm.account) ? `Paid back · to ${a2}` : `${a1} → ${a2}`) : ty.startsWith('Savings') ? `${ty === 'Savings Deposit' ? 'To' : 'From'} ${linkLabel(raw.savings_goal) || 'savings'} · ${a1}` : [ty === 'Refund' ? 'Refund' : cat, a1].filter(Boolean).join(' · ') });
-  row.createSpan({ cls: 'hq-lr-amt hq-num', text: flow === 'in' ? money(amt, { signed: true }) : flow === 'out' ? MINUS + fmtMoney(amt) : fmtMoney(amt) });
-  rowMenu(row, (m) => txnMenu(plugin, t, m));
-  if (opt.onOpen) opt.onOpen(row, { raw, ty, flow, fix, a1, a2, cat });
-  else { editLink(plugin, row, t.path, () => new TxnEditModal(plugin, t).open()); row.setAttr('title', 'Edit (⌘-click opens the note)'); row.addEventListener('keydown', (e) => { if (e.key === 'Enter') row.click(); }); }
-  const more = row.createDiv({ cls: 'hq-lr-more' }); moreButton(more, `More for ${t.fm.description || 'transaction'}`, (m) => txnMenu(plugin, t, m));
-  return row;
-}
-// Budget rows: categories with a limit first (most used first); untouched ones collapse to one quiet line
-function budgetRows(plugin, res, parent, opt = {}) {
-  const R = plugin.records, F = res.fields;
-  const cats = R.categories.filter((c) => c.fm.kind === 'Expense' && Number(c.fm.monthly_limit) > 0).map((c) => ({ c, f: F.get(c.path) || {}, lim: Number(c.fm.monthly_limit) }))
-    .sort((a, b) => (b.f.month_spent || 0) / b.lim - (a.f.month_spent || 0) / a.lim || b.lim - a.lim);
-  if (!cats.length) { emptyState(parent, plugin.records.categories.some((c) => c.fm.kind === 'Expense') ? 'No monthly limits yet. Type one next to a category on Budget.' : 'No spending categories yet.', plugin.records.categories.some((c) => c.fm.kind === 'Expense') ? ['Open Budget', () => plugin.open('Finance/Budget.md')] : ['Add category', () => new CategoryModal(plugin).open()]); return; }
-  const used = cats.filter((x) => (x.f.month_spent || 0) > 0), idle = cats.filter((x) => !(x.f.month_spent > 0));
-  const box = parent.createDiv({ cls: 'hq-meters2' });
-  for (const { c, f, lim } of used) {
-    const spent = f.month_spent || 0, tone = f.status === HQCore.BUDGET.OVER ? 'bad' : f.status === HQCore.BUDGET.NEAR ? 'warn' : '';
-    const m = box.createDiv({ cls: 'hq-m hq-clickable' });
-    const t = m.createDiv({ cls: 'hq-m-top' }); t.createSpan({ cls: 'hq-m-name', text: c.fm.category });
-    t.createSpan({ cls: 'hq-m-val' + (tone ? ' hq-' + tone : ''), text: lim - spent < 0 ? `${money(spent - lim)} over` : `${money(lim - spent)} left` });
-    t.createSpan({ cls: 'hq-m-of', text: `${money(spent)} of ${money(lim)}` });
-    const bar = m.createDiv({ cls: 'hq-bar' }); bar.createDiv({ cls: 'hq-bar-fill' + (tone ? ' hq-' + tone : ''), attr: { style: `width:${Math.min(100, (spent / lim) * 100)}%` } });
-    openLink(plugin, m, c.path);
-  }
-  if (idle.length) {
-    const det = parent.createEl('details', { cls: 'hq-disclose hq-idle' });
-    det.createEl('summary', { text: `${idle.length} ${idle.length === 1 ? 'category' : 'categories'} untouched · ${money(idle.reduce((n, x) => n + x.lim, 0))} budgeted` });
-    const q = det.createDiv({ cls: 'hq-quiet' }); idle.forEach(({ c, lim }, i) => { if (i) q.appendText(' · '); noteLink(plugin, q, `${c.fm.category} ${money(lim)}`, c.path); });
-  }
-}
-
-// =====================================================================
-// Accounts: one table, the bank balance editable in place
-// =====================================================================
-RENDER.accounts = function (el, plugin, res) {
-  const R = plugin.records, F = res.fields;
-  const list = R.accounts.map((a) => ({ a, f: F.get(a.path) || {} })).sort((x, y) => (x.a.fm.kind === 'Receivable') - (y.a.fm.kind === 'Receivable') || (y.f.current_balance || 0) - (x.f.current_balance || 0));
-  if (!list.length) { emptyState(el, 'No accounts yet. Add the places your money is: a wallet, a bank, an e-wallet.', ['Add account', () => new AccountModal(plugin).open()]); return; }
-  const tbl = el.createDiv({ cls: 'hq-scroll' }).createEl('table', { cls: 'hq-t hq-t-accounts' });
-  const hr = tbl.createEl('thead').createEl('tr');
-  for (const [h, c, tip] of [['Account', ''], ['Balance', 'num', 'Starting balance + income + refunds − expenses ± transfers'], ['In goals', 'num', 'Set aside in savings goals from this account'], ['Free', 'num', 'Balance minus money in goals'], ['App shows', 'num', 'Type the balance your bank or e-wallet app shows. It is only used to check for missing transactions.'], ['Gap', 'num', 'App shows − balance. Not zero means a transaction is missing or wrong.']]) hr.createEl('th', { cls: c, text: h, attr: { title: tip || null } });
-  const body = tbl.createEl('tbody');
-  let tot = 0, totFree = 0;
-  for (const { a, f } of list) {
-    const owed = a.fm.kind === 'Receivable';
-    const tr = body.createEl('tr', { cls: owed ? 'is-owed' : '' });
-    const n = tr.createEl('td', { cls: 'hq-t-name' }); const an = n.createEl('a', { cls: 'hq-item-text', href: '#', text: a.fm.account || a.file.basename, attr: { title: 'Show its transactions (⌘-click opens the note)' } }); editLink(plugin, an, a.path, () => showTxnsFor(plugin, a.path)); rowMenu(tr, (mm) => accountMenu(plugin, a, mm)); n.createSpan({ cls: 'hq-t-sub', text: owed ? 'Owed to you' : a.fm.kind || '' });
-    tr.createEl('td', { cls: 'num' + (f.current_balance < 0 ? ' hq-bad' : ''), text: money(f.current_balance) });
-    tr.createEl('td', { cls: 'num', text: owed ? '' : money(f.in_savings_goals) });
-    tr.createEl('td', { cls: 'num' + ((f.free_to_spend || 0) < -0.004 && !owed ? ' hq-bad' : ''), text: owed ? '' : money(f.free_to_spend) });
-    const ab = tr.createEl('td', { cls: 'num hq-t-edit' });
-    cell(ab, { key: 'actual:' + a.path, value: a.fm.actual_balance, type: 'number', label: `Balance shown in the ${a.fm.account || ''} app`, placeholder: '–', col: 'actual', cls: 'num', commit: (s) => { const v = numOrNull(s); if (s.trim() !== '' && v === null) return rerender(plugin); return setFm(plugin, a.path, { actual_balance: v }); } });
-    const has = !blank(a.fm.actual_balance), g = f.difference_vs_actual || 0;
-    tr.createEl('td', { cls: 'num' + (has && Math.abs(g) >= 0.01 ? '' : ' hq-dim'), text: has ? (Math.abs(g) < 0.01 ? 'Matches' : money(g, { signed: true })) : '' });
-    if (!owed) { tot += f.current_balance || 0; totFree += f.free_to_spend || 0; }
-  }
-  const ft = tbl.createEl('tfoot').createEl('tr');
-  ft.createEl('td', { text: 'In your accounts' }); ft.createEl('td', { cls: 'num', text: money(tot) }); ft.createEl('td', { cls: 'num', text: money(res.dashboard.set_aside) }); ft.createEl('td', { cls: 'num', text: money(totFree) }); ft.createEl('td'); ft.createEl('td');
-};
-
-// =====================================================================
-// Budget: a month control on the page itself, one row per category
-// =====================================================================
-RENDER.budget = function (el, plugin, res) {
-  const R = plugin.records, F = res.fields, d = res.dashboard;
-  const bar = el.createDiv({ cls: 'hq-pagebar' });
-  monthPicker(plugin, res, bar);
-  const lim = d.budget_limit;
-  lede(bar, [lim > 0 ? [d.budget_remaining < 0 ? `${money(-d.budget_remaining)} over budget` : `${money(d.budget_remaining)} left`, d.budget_remaining < 0 ? 'hq-bad' : 'hq-strong'] : 'No limits set', lim > 0 ? `of ${money(lim)} budgeted` : null, `${money(d.expenses)} spent`, d.budget_note ? d.budget_note.replace(/^\s*·\s*/, '') : null]);
-  const tbl = el.createDiv({ cls: 'hq-scroll' }).createEl('table', { cls: 'hq-t hq-t-budget' });
-  const hr = tbl.createEl('thead').createEl('tr');
-  for (const [h, c] of [['Category', ''], ['Monthly limit', 'num'], ['Spent', 'num'], ['', 'bar'], ['Left', 'num'], ['Share of spending', 'num']]) hr.createEl('th', { cls: c, text: h });
-  const body = tbl.createEl('tbody');
-  const rows = R.categories.filter((c) => c.fm.kind === 'Expense').map((c) => ({ c, f: F.get(c.path) || {}, lim: Number(c.fm.monthly_limit) || 0 }));
-  if (!rows.length) { tbl.remove(); emptyState(el, 'No spending categories yet. Add the kinds of things you spend on, each with an optional monthly limit.', ['Add category', () => new CategoryModal(plugin).open()]); return; }
-  const total = rows.reduce((a, x) => a + (x.f.month_spent || 0), 0) || 1;
-  rows.sort((a, b) => (b.lim > 0) - (a.lim > 0) || (b.lim ? (b.f.month_spent || 0) / b.lim : 0) - (a.lim ? (a.f.month_spent || 0) / a.lim : 0) || (b.f.month_spent || 0) - (a.f.month_spent || 0));
-  for (const { c, f, lim: l } of rows) {
-    const spent = f.month_spent || 0, tone = f.status === HQCore.BUDGET.OVER ? 'bad' : f.status === HQCore.BUDGET.NEAR ? 'warn' : '';
-    const tr = body.createEl('tr', { cls: !spent && !l ? 'is-idle' : '' });
-    noteLink(plugin, tr.createEl('td', { cls: 'hq-t-name' }), c.fm.category, c.path);
-    const lc = tr.createEl('td', { cls: 'num hq-t-edit' });
-    cell(lc, { key: 'limit:' + c.path, value: l || '', type: 'number', label: `Monthly limit for ${c.fm.category}`, placeholder: 'no limit', col: 'limit', cls: 'num', commit: (s) => { const v = numOrNull(s); if (s.trim() !== '' && (v === null || v < 0)) { new Notice('A limit is an amount of zero or more'); return rerender(plugin); } return setFm(plugin, c.path, { monthly_limit: v }); } });
-    tr.createEl('td', { cls: 'num', text: money(spent) });
-    const bc = tr.createEl('td', { cls: 'bar' }); if (l > 0) { const b = bc.createDiv({ cls: 'hq-bar' }); b.createDiv({ cls: 'hq-bar-fill' + (tone ? ' hq-' + tone : ''), attr: { style: `width:${Math.min(100, (spent / l) * 100)}%` } }); }
-    tr.createEl('td', { cls: 'num' + (tone ? ' hq-' + tone : ''), text: l > 0 ? (l - spent < 0 ? `${money(spent - l)} over` : money(l - spent)) : '' });
-    tr.createEl('td', { cls: 'num', text: spent ? `${Math.round((spent / total) * 100)}%` : '' });
-  }
-};
-
-// ---------- Reports ----------
-// One lead figure (what was kept), then the three that explain it
-RENDER['report-summary'] = function (el, plugin, res) {
-  const X = plugin.records.transactions.map(HQCore.txnDerived).filter((x) => x.month);
-  const months = [...new Set(X.map((x) => x.month))].sort();
-  if (!months.length) { emptyState(el, 'Reports fill in once you log transactions.', ['Add transaction', () => new TransactionModal(plugin).open()]); return; }
-  const s = (f) => X.reduce((a, x) => a + f(x), 0);
-  const inc = s((x) => x.income), exp = s((x) => x.expense), ref = s((x) => x.refund), net = inc - exp + ref;
-  const [y0, m0] = months[0].split('-'), [y1, m1] = months[months.length - 1].split('-');
-  const span = `${monthName(+m0 - 1, 'short')}${y0 !== y1 ? ' ' + y0 : ''} to ${monthName(+m1 - 1, 'short')} ${y1}`;
-  const w = el.createDiv({ cls: 'hq-figs hq-report-figs' });
-  figure(w, `Kept over ${months.length} month${months.length === 1 ? '' : 's'}`, money(net), { lead: true, tone: net < 0 ? 'bad' : null, sub: span, define: 'Income minus expenses plus refunds. Transfers and savings moves are excluded.' });
-  // Monthly averages use finished months only; the current month is not over
-  const nowKey = HQCore.ym(HQCore.parseDate(todayStr()));
-  const full = months.filter((m) => m !== nowKey), F2 = X.filter((x) => full.includes(x.month));
-  const avg = (f) => full.length ? F2.reduce((a, x) => a + f(x), 0) / full.length : null;
-  const per = (v) => v === null ? 'No full month yet' : `${money(v)} a month, full months`;
-  const incBy = full.map((m) => [m, F2.filter((x) => x.month === m).reduce((a, x) => a + x.income, 0)]).sort((a, b) => b[1] - a[1]);
-  const spike = incBy.length > 1 && incBy[0][1] > 2.5 * Math.max(incBy[1][1], 1) ? incBy[0] : null;
-  figure(w, 'Income', money(inc), { sub: spike ? `${money(avg((x) => x.income))} a month, but ${monthName(+spike[0].split('-')[1] - 1, 'short')} alone was ${money(spike[1])}` : per(avg((x) => x.income)) });
-  figure(w, 'Spent, after refunds', money(exp - ref), { sub: per(avg((x) => x.expense - x.refund)) });
-  figure(w, 'Savings rate', inc > 0 && net > 0 ? `${Math.round((net / inc) * 1000) / 10}%` : '–', { sub: inc > 0 && net <= 0 ? 'More went out than came in' : 'Share of income kept' });
-};
-
-// Spending per category over the last six months: the question Reports should answer
-RENDER['category-trend'] = function (el, plugin, res) {
-  const R = plugin.records;
-  const X = R.transactions.map(HQCore.txnDerived).filter((x) => x.month && (x.expense || x.refund));
-  const all = [...new Set(R.transactions.map(HQCore.txnDerived).filter((x) => x.month).map((x) => x.month))].sort();
-  const months = all.slice(-6);
-  if (!months.length) return; // the summary above says what to do
-  const cats = new Map();
-  for (const x of X) {
-    if (!months.includes(x.month)) continue;
-    const cp = (x.t.fm.category || [])[0] || '';
-    const rec = R.categories.find((c) => c.path === cp);
-    const name = rec ? rec.fm.category : 'No category';
-    if (!cats.has(name)) cats.set(name, { name, path: rec ? rec.path : null, by: {} });
-    const row = cats.get(name); row.by[x.month] = (row.by[x.month] || 0) + x.expense - x.refund;
-  }
-  const rows = [...cats.values()].map((r) => Object.assign(r, { total: months.reduce((a, m) => a + (r.by[m] || 0), 0) })).filter((r) => r.total !== 0).sort((a, b) => b.total - a.total);
-  const nowKey = HQCore.ym(HQCore.parseDate(todayStr()));
-  const label = (m) => { const [y, mm] = m.split('-'); return monthName(+mm - 1, 'short') + (m === nowKey ? ' (so far)' : ''); };
-  const full = months.filter((m) => m !== nowKey);
-  head(el, 'Spending by category', { note: `${months.length === 1 ? 'this month' : `last ${months.length} months`}` });
-  const wrap = el.createDiv({ cls: 'hq-t-wrap' });
-  const tb = wrap.createEl('table', { cls: 'hq-t hq-t-trend' });
-  const hr = tb.createEl('thead').createEl('tr');
-  hr.createEl('th', { text: 'Category' });
-  for (const m of months) hr.createEl('th', { cls: 'num' + (m === nowKey ? ' is-now' : ''), text: label(m), attr: m === nowKey ? { title: 'This month, so far' } : {} });
-  hr.createEl('th', { cls: 'num', text: 'Average', attr: { title: full.length ? `A month, over the ${full.length} finished ${full.length === 1 ? 'month' : 'months'}` : 'Only this month so far' } });
-  const avgOf = (r) => full.length ? full.reduce((a, m) => a + (r.by[m] || 0), 0) / full.length : r.total;
-  const body = tb.createEl('tbody');
+  const rows = [...by.values()].sort((a, b) => a.m.localeCompare(b.m));
+  if (!rows.length) { el.createDiv({ cls: 'hq-empty', text: 'No dated academic work yet.' }); return; }
+  const max = Math.max(...rows.map((r) => r.total));
+  const table = el.createDiv({ cls: 'hq-scroll' }).createEl('table', { cls: 'hq-table hq-table-compact' });
+  const h = table.createEl('thead').createEl('tr'); for (const c of ['Month', 'Work due', 'Completed', 'Scored items', 'Average score']) h.createEl('th', { text: c });
+  const body = table.createEl('tbody');
   for (const r of rows) {
-    const tr = body.createEl('tr');
-    const td = tr.createEl('td', { cls: 'hq-t-name' });
-    const a = td.createSpan({ text: r.name }); if (r.path) openLink(plugin, a, r.path);
-    for (const m of months) {
-      const v = r.by[m] || 0;
-      tr.createEl('td', { cls: 'num' + (m === nowKey ? ' is-now' : '') + (v ? '' : ' hq-dim'), text: v ? money(v) : '–' });
-    }
-    tr.createEl('td', { cls: 'num hq-strong', text: money(avgOf(r)) });
+    const [yy, mm] = r.m.split('-'); const tr = body.createEl('tr');
+    tr.createEl('td', { text: `${monthName(+mm - 1)} ${yy}` });
+    const c = tr.createEl('td'); const bw = c.createSpan({ cls: 'hq-inbar' }); bw.createSpan({ cls: 'hq-inbar-fill', attr: { style: `width:${(r.total / max) * 100}%` } }); c.appendText(String(r.total));
+    tr.createEl('td', { text: `${r.done} of ${r.total}` });
+    tr.createEl('td', { text: String(r.scored) });
+    tr.createEl('td', { text: r.scored ? `${Math.round((r.pct / r.scored) * 1000) / 10}%` : '–', cls: r.scored ? '' : 'hq-faint' });
   }
-  const ft = tb.createEl('tfoot').createEl('tr');
-  ft.createEl('td', { text: 'Total' });
-  for (const m of months) { const v = rows.reduce((a, r) => a + (r.by[m] || 0), 0); ft.createEl('td', { cls: 'num' + (m === nowKey ? ' is-now' : ''), text: money(v) }); }
-  ft.createEl('td', { cls: 'num', text: money(rows.reduce((a, r) => a + avgOf(r), 0)) });
 };
-
-
 // =====================================================================
-// Reports: the cash flow table answers "did I
-// keep money?"; transfers and goal moves wait in a fold; the chart's scale
-// survives one unusual month.
+// Calendar: a month of deadlines, and the day you pick beside it with
+// everything on it: overdue work, what is due, and classes. Classes stay
+// out of the month so they never bury a deadline.
+// The picked day (plugin.calDay, "2030-03-10") also decides the month shown.
 // =====================================================================
-RENDER.cashflow = function (el, plugin, res) {
-  const X = plugin.records.transactions.map(HQCore.txnDerived).filter((x) => x.month);
-  if (!X.length) return; // the summary above says what to do
-  const nowKey = HQCore.ym(HQCore.parseDate(todayStr()));
-  const months = [...new Set(X.map((x) => x.month))].sort(); // oldest first, like the chart and the category table
-  const rows = months.map((m) => {
-    const t = X.filter((x) => x.month === m); const s = (f) => t.reduce((a, x) => a + f(x), 0);
-    const inc = s((x) => x.income), spent = s((x) => x.expense) - s((x) => x.refund);
-    return { m, inc, spent, net: inc - spent, goals: s((x) => x.savingsNet), tr: s((x) => x.transfer) };
-  });
-  const name = (m) => { const [yy, mm] = m.split('-'); return `${monthName(+mm - 1, 'short')} ${yy}` + (m === nowKey ? ' (so far)' : ''); };
-  const kept = (r) => r.net > 0.004 ? (r.inc > 0 ? `${Math.round((r.net / r.inc) * 1000) / 10}%` : '–') : '–';
-  const tbl = el.createDiv({ cls: 'hq-scroll' }).createEl('table', { cls: 'hq-t hq-t-cash' });
-  const hr = tbl.createEl('thead').createEl('tr');
-  for (const [h, c, tip] of [['Month', ''], ['Income', 'num'], ['Spent', 'num', 'Expenses minus refunds'], ['Net', 'num', 'Income minus spending'], ['Kept', 'num', 'Share of income kept; blank when more went out than came in']]) hr.createEl('th', { cls: c, text: h, attr: { title: tip || null } });
-  const body = tbl.createEl('tbody');
-  const line = (tr, r, label) => {
-    tr.createEl('td', { text: label });
-    tr.createEl('td', { cls: 'num' + (r.inc ? '' : ' hq-dim'), text: money(r.inc) });
-    tr.createEl('td', { cls: 'num', text: money(r.spent) });
-    tr.createEl('td', { cls: 'num', text: money(r.net, { signed: true }), attr: r.net < -0.004 ? { title: `${money(-r.net)} more went out than came in` } : {} });
-    tr.createEl('td', { cls: 'num' + (r.net > 0.004 ? '' : ' hq-dim'), text: kept(r) });
+const KIND_WORD = { exam: 'exam', bill: 'bill', todo: 'to-do', event: 'event' };
+// Everything dated between two days, by day: exams first, then other work, bills, to-dos, events; finished last
+function monthItems(plugin, res, start, end, today) {
+  const R = plugin.records, map = new Map(), rank = { exam: 0, work: 1, bill: 2, todo: 3, event: 4 };
+  const add = (v, it) => { const d = v instanceof Date ? v : HQCore.parseDate(v); if (!d || d < start || d > end) return; const k = HQCore.ymd(d); if (!map.has(k)) map.set(k, []); map.get(k).push(it); };
+  const tasks = R.tasks.filter((t) => t.fm.date), used = new Set(tasks.map((t) => first(t.fm.course)));
+  const short = shortCodes(R.courses.filter((c) => used.has(c.path) || inActiveTerm(plugin, c)));
+  for (const t of tasks) {
+    const d = taskDate(t); if (!d) continue;
+    const cp = first(t.fm.course), done = !!t.fm.done;
+    add(d, { kind: taskKind(plugin, t) === 'exam' ? 'exam' : 'work', task: t, title: titleOf(t), code: short.get(cp) || courseCode(t), full: courseCode(t), course: cp, done, late: !done && daysTo(d, today) < 0 && taskInActiveTerm(plugin, t) });
+  }
+  for (const b of R.bills) { const nd = (res.fields.get(b.path) || {}).next_due; if (!nd || b.fm.active === false) continue; add(nd, { kind: 'bill', bill: b, title: billName(b) }); }
+  for (const p of plugin.personal || []) if (p.date) { const d = HQCore.parseDate(p.date); add(d, { kind: 'todo', todo: p, title: p.text, done: p.done, late: !p.done && d && daysTo(d, today) < 0 }); }
+  for (const e of externalEvents(plugin, start, end)) add(e.date, { kind: 'event', ev: e, title: e.title, code: e.time });
+  for (const l of map.values()) l.sort((a, b) => (a.done ? 1 : 0) - (b.done ? 1 : 0) || rank[a.kind] - rank[b.kind]);
+  return map;
+}
+// Work out which word a month entry needs, so its kind never rests on colour alone
+const kindWord = (it) => (it.late ? 'late' : it.kind === 'exam' && /exam|midterm|finals?\b|test|prelim/i.test(it.title) ? '' : it.kind === 'event' ? '' : KIND_WORD[it.kind] || '');
+
+RENDER.month = function (el, plugin, res) {
+  const today = HQCore.parseDate(todayStr()), sel = HQCore.parseDate(plugin.calDay) || today, first1 = new Date(sel.getFullYear(), sel.getMonth(), 1), last = new Date(sel.getFullYear(), sel.getMonth() + 1, 0);
+  const ws = CFG.weekStart || 0, day = (y, n) => new Date(y.getFullYear(), y.getMonth(), y.getDate() + n);
+  const start = day(first1, -((first1.getDay() - ws + 7) % 7)), end = day(last, (ws + 6 - last.getDay() + 7) % 7), selKey = HQCore.ymd(sel);
+  const map = monthItems(plugin, res, start, end, today);
+  // Pick a day and redraw; `focus` puts the keyboard back on the control that was used
+  const go = (d, focus) => { plugin.calDay = HQCore.ymd(d) === todayStr() ? null : HQCore.ymd(d); el.empty(); RENDER.month(el, plugin, res); const f = focus && el.querySelector(focus); if (f) f.focus(); };
+  // Another month opens on today, or on its first day with something due
+  const goMonth = (n, focus) => {
+    const a = new Date(sel.getFullYear(), sel.getMonth() + n, 1), b = new Date(a.getFullYear(), a.getMonth() + 1, 0);
+    if (today >= a && today <= b) { go(today, focus); return; }
+    const busy = [...monthItems(plugin, res, a, b, today)].filter(([, l]) => l.some((i) => !i.done)).map(([k]) => k).sort()[0];
+    go(busy ? HQCore.parseDate(busy) : a, focus);
   };
-  for (const r of rows) line(body.createEl('tr', { cls: r.m === nowKey ? 'is-now' : '' }), r, name(r.m));
-  if (rows.length > 1) {
-    const T = (k) => rows.reduce((a, r) => a + r[k], 0);
-    line(tbl.createEl('tfoot').createEl('tr'), { inc: T('inc'), spent: T('spent'), net: T('net') }, `${rows.length} months`);
-  }
-  // The money that moved but was not earned or spent
-  const det = el.createEl('details', { cls: 'hq-disclose' });
-  det.createEl('summary', { text: 'Transfers and goal moves (not counted above)' });
-  const t2 = det.createDiv({ cls: 'hq-scroll' }).createEl('table', { cls: 'hq-t hq-t-cash' });
-  const h2 = t2.createEl('thead').createEl('tr');
-  for (const [h, c, tip] of [['Month', ''], ['Into goals', 'num', 'Put into savings goals minus taken out. Negative means more came out of goals than went in.'], ['Between accounts', 'num', 'Money moved between your own accounts']]) h2.createEl('th', { cls: c, text: h, attr: { title: tip || null } });
-  const b2 = t2.createEl('tbody');
-  for (const r of rows) { const tr = b2.createEl('tr'); tr.createEl('td', { text: name(r.m) }); tr.createEl('td', { cls: 'num' + (r.goals ? '' : ' hq-dim'), text: money(r.goals, { signed: true }) }); tr.createEl('td', { cls: 'num' + (r.tr ? '' : ' hq-dim'), text: money(r.tr) }); }
-  det.createDiv({ cls: 'hq-note', text: 'A negative Into goals means more was taken out of goals than put in that month.' });
-};
-RENDER['cashflow-chart'] = function (el, plugin, res) {
-  const X = plugin.records.transactions.map(HQCore.txnDerived).filter((x) => x.month);
-  const months = [...new Set(X.map((x) => x.month))].sort().slice(-12);
-  if (!months.length) return; // the summary above says what to do
-  const nowKey = HQCore.ym(HQCore.parseDate(todayStr()));
-  const rows = months.map((m) => { const t = X.filter((x) => x.month === m); const s = (f) => t.reduce((a, x) => a + f(x), 0); const inc = s((x) => x.income), exp = s((x) => x.expense) - s((x) => x.refund); return { m, inc, exp, net: inc - exp }; });
-  // One unusual month (a big one-off inflow) should not flatten the rest: clip it and say so
-  const vals = rows.flatMap((r) => [r.inc, r.exp]).filter((v) => v > 0).sort((a, b) => b - a);
-  const clip = vals.length > 2 && vals[0] > 2.5 * vals[1] ? vals[1] * 1.25 : null;
-  const max = Math.max(1, clip || vals[0] || 1);
-  const nice = (v) => { const p = Math.pow(10, Math.floor(Math.log10(v))); return Math.ceil(v / p) * p; };
-  const top = nice(max);
-  const wrap = el.createDiv({ cls: 'hq-chart' });
-  const legend = wrap.createDiv({ cls: 'hq-legend' });
-  for (const [k, l] of [['inc', 'Income'], ['exp', 'Spent']]) { const s = legend.createSpan({ cls: 'hq-legend-item' }); s.createSpan({ cls: 'hq-swatch s-' + k }); s.appendText(l); }
-  if (clip) legend.createSpan({ cls: 'hq-legend-item hq-legend-note', text: 'A cut bar is taller than the scale; hover it for the amount' });
-  const plot = wrap.createDiv({ cls: 'hq-chart-plot' });
-  const axis = plot.createDiv({ cls: 'hq-chart-axis' });
-  for (const f of [1, 0.5, 0]) { const t = axis.createDiv({ cls: 'hq-chart-tick', attr: { style: `bottom:${f * 100}%` } }); t.createSpan({ text: compactMoney(top * f) }); }
-  const cols = plot.createDiv({ cls: 'hq-chart-cols' }); cols.style.setProperty('--hq-cols', String(Math.max(rows.length, 3)));
-  const tip = wrap.createDiv({ cls: 'hq-tip' });
-  rows.forEach((r, i) => {
-    const [yy, mm] = r.m.split('-');
-    const col = cols.createDiv({ cls: 'hq-chart-col' + (r.m === nowKey ? ' is-current' : '') });
-    const bars = col.createDiv({ cls: 'hq-chart-bars' });
-    for (const [k, v, l] of [['inc', r.inc, 'Income'], ['exp', r.exp, 'Spent']]) {
-      const over = v > top;
-      const b = bars.createDiv({ cls: 'hq-chart-bar s-' + k + (over ? ' is-clipped' : ''), attr: { style: `height:${over ? 100 : Math.max(v > 0 ? 1.5 : 0, (v / top) * 100)}%`, tabindex: '0', 'aria-label': `${monthName(+mm - 1)} ${yy}: ${l} ${money(v)}` } });
-      if (over) b.createSpan({ cls: 'hq-chart-val', text: compactMoney(v) });
-      const show = () => { tip.empty(); tip.createDiv({ cls: 'hq-tip-title', text: `${monthName(+mm - 1)} ${yy}` + (r.m === nowKey ? ', so far' : '') }); for (const [kk, ll, vv] of [['inc', 'Income', r.inc], ['exp', 'Spent', r.exp]]) { const ln = tip.createDiv({ cls: 'hq-tip-row' + (kk === k ? ' is-on' : '') }); ln.createSpan({ cls: 'hq-swatch s-' + kk }); ln.createSpan({ text: ll }); ln.createSpan({ cls: 'hq-tip-v', text: money(vv) }); } const n = tip.createDiv({ cls: 'hq-tip-row hq-tip-net' }); n.createSpan(); n.createSpan({ text: 'Net' }); n.createSpan({ cls: 'hq-tip-v', text: money(r.net, { signed: true }) });
-        const pr = wrap.getBoundingClientRect(), br = b.getBoundingClientRect(); tip.style.left = `${Math.min(pr.width - 190, Math.max(0, br.left - pr.left + br.width / 2 - 90))}px`; tip.style.top = `${Math.max(0, br.top - pr.top - 8)}px`; tip.addClass('is-on'); };
-      b.addEventListener('mouseenter', show); b.addEventListener('focus', show);
-      b.addEventListener('mouseleave', () => tip.removeClass('is-on')); b.addEventListener('blur', () => tip.removeClass('is-on'));
+
+  const wrap = el.createDiv({ cls: 'hq-mo' }), left = wrap.createDiv({ cls: 'hq-mo-main' });
+  const bar = left.createDiv({ cls: 'hq-mo-bar' }), name = fmtDate(first1, { month: 'long', year: 'numeric' });
+  bar.createEl('h2', { cls: 'hq-h-title', text: name, attr: { 'aria-live': 'polite' } });
+  const nav = bar.createDiv({ cls: 'hq-mo-nav' });
+  iconBtn(nav, 'chevron-left', 'Previous month', () => goMonth(-1, '.hq-mo-prev'), 'hq-mo-prev');
+  const bt = nav.createEl('button', { cls: 'hq-textbtn hq-mo-now', text: 'Today' }); bt.disabled = selKey === todayStr(); bt.addEventListener('click', () => go(today, '.hq-mo-day.is-on'));
+  iconBtn(nav, 'chevron-right', 'Next month', () => goMonth(1, '.hq-mo-next'), 'hq-mo-next');
+
+  // One Tab stop for the month; arrow keys move between days, Page Up and Page Down between months
+  const grid = left.createDiv({ cls: 'hq-mo-grid', attr: { role: 'grid', 'aria-label': `${name}. Arrow keys move between days.` } });
+  const long = weekdayNames('long'), narrow = weekdayNames('narrow'), hr = grid.createDiv({ cls: 'hq-mo-row is-head', attr: { role: 'row' } });
+  weekdayNames('short').forEach((n, i) => { const h = hr.createDiv({ cls: 'hq-mo-dow', attr: { role: 'columnheader', 'aria-label': long[i] } }); h.createSpan({ cls: 'hq-mo-wide', text: n }); h.createSpan({ cls: 'hq-mo-slim', text: narrow[i] }); });
+  let row = null; const marks = new Set();
+  for (let i = 0, d = start; d <= end; i++, d = day(start, i)) {
+    if (i % 7 === 0) row = grid.createDiv({ cls: 'hq-mo-row', attr: { role: 'row' } });
+    const at = d, k = HQCore.ymd(d), items = map.get(k) || [], on = k === selKey, isToday = k === todayStr(), open = items.filter((x) => !x.done);
+    const label = `${fmtDate(d, { weekday: 'long', month: 'long', day: 'numeric' })}${isToday ? ', today' : ''}. ${items.length ? items.slice(0, 6).map((x) => [x.title, x.full, x.late ? 'overdue' : KIND_WORD[x.kind], x.done ? 'done' : ''].filter(Boolean).join(', ')).join('; ') + (items.length > 6 ? `; ${items.length - 6} more` : '') : 'Nothing due'}`;
+    const c = row.createDiv({ cls: 'hq-mo-day' + (d.getMonth() !== sel.getMonth() ? ' is-out' : '') + (isToday ? ' is-today' : '') + (on ? ' is-on' : ''), attr: { role: 'gridcell', tabindex: on ? '0' : '-1', 'aria-selected': String(on), 'aria-current': isToday ? 'date' : null, 'aria-label': label } });
+    c.addEventListener('click', () => go(at, '.hq-mo-day.is-on'));
+    const nb = c.createDiv({ cls: 'hq-mo-num' }); nb.createEl('b', { text: String(d.getDate()) }); if (isToday) nb.createSpan({ cls: 'hq-mo-wide', text: 'Today' });
+    // Wide: names, on up to two lines each
+    const list = c.createDiv({ cls: 'hq-mo-items' }), max = items.length > 3 ? 2 : 3;
+    for (const it of items.slice(0, max)) {
+      const e = list.createDiv({ cls: `hq-mo-it k-${it.kind}` + (it.done ? ' is-done' : '') + (it.late ? ' is-late' : ''), attr: { title: [it.full, it.title].filter(Boolean).join(' ') } });
+      if (it.full) tint(e, it.full, it.course);
+      const w = [it.code, kindWord(it)].filter(Boolean).join(' '); if (w) { e.createEl('b', { text: w }); e.appendText(' '); }
+      e.createSpan({ text: it.title });
     }
-    const lab = col.createDiv({ cls: 'hq-chart-label' });
-    lab.createDiv({ text: monthName(+mm - 1, 'short') + (i === 0 || mm === '01' ? ` ${yy}` : '') + (r.m === nowKey ? ' (so far)' : '') });
-    lab.createDiv({ cls: 'hq-chart-net', text: `Net ${r.net >= 0 ? '+' : ''}${compactMoney(r.net)}` });
+    if (items.length > max) list.createDiv({ cls: 'hq-mo-more', text: `${items.length - max} more` });
+    // Narrow: one mark each, whose shape is the kind
+    const mk = c.createDiv({ cls: 'hq-mo-marks' }), show = open.length ? open : items, fit = show.length > 3 ? 2 : 3;
+    for (const it of show.slice(0, fit)) { markOf(mk, it); marks.add(it.late ? 'late' : it.done ? 'done' : it.kind); }
+    if (show.length > fit) mk.createSpan({ text: `+${show.length - fit}` });
+  }
+  grid.addEventListener('keydown', (e) => {
+    const wd = (sel.getDay() - ws + 7) % 7, step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7, Home: -wd, End: 6 - wd }[e.key];
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (step !== undefined) { e.preventDefault(); go(day(sel, step), '.hq-mo-day.is-on'); }
+    else if (e.key === 'PageUp' || e.key === 'PageDown') {
+      e.preventDefault(); const n = e.key === 'PageUp' ? -1 : 1, days = new Date(sel.getFullYear(), sel.getMonth() + n + 1, 0).getDate();
+      go(new Date(sel.getFullYear(), sel.getMonth() + n, Math.min(sel.getDate(), days)), '.hq-mo-day.is-on');
+    } else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); const f = el.querySelector('.hq-mo-side a, .hq-mo-side button'); if (f) f.focus(); }
   });
+  dayPanel(plugin, res, wrap.createEl('section', { cls: 'hq-mo-side', attr: { 'aria-label': 'The day you picked' } }), sel, map.get(selKey) || [], today, go);
+  // Phones show marks instead of names; what they mean comes last, so the day's list stays in view
+  if (marks.size) {
+    const key = wrap.createDiv({ cls: 'hq-mo-key', attr: { 'aria-hidden': 'true' } });
+    for (const [k, l] of [['late', 'Overdue'], ['exam', 'Exam'], ['work', 'Class work'], ['bill', 'Bill'], ['todo', 'To-do'], ['event', 'Event'], ['done', 'Done']]) if (marks.has(k)) { const s = key.createSpan(); markOf(s, { kind: k, late: k === 'late', done: k === 'done' }); s.appendText(l); }
+  }
 };
+function markOf(parent, it) { const m = parent.createSpan({ cls: 'hq-mark k-' + (it.late ? 'late' : it.done ? 'done' : it.kind) }); if (it.late) m.setText('!'); if (it.full) tint(m, it.full, it.course); return m; }
+
+// One day in full. Its rows work like the ones on Home and Tasks: tick, edit, pay.
+function dayPanel(plugin, res, box, d, items, today, go) {
+  const R = plugin.records, n = daysTo(d, today), mine = (t) => !t.fm.done && t.fm.date && taskInActiveTerm(plugin, t);
+  head(box, fmtDate(d, { weekday: 'long', month: 'long', day: 'numeric' }), { note: n === 0 ? 'today' : n === 1 ? 'tomorrow' : n === -1 ? 'yesterday' : n > 0 ? `in ${n} days` : `${-n} days ago` });
+  const part = (title, tone) => { const s = box.createDiv({ cls: 'hq-mo-part' }); if (title) head(s, title, { tone, level: 'h3' }); return s; };
+  if (n === 0) {
+    const late = R.tasks.filter((t) => mine(t) && taskDate(t) && taskDate(t) < today).map((x) => ({ x, d: taskDate(x) }))
+      .concat(personalItems(plugin).map((p) => ({ p, d: HQCore.parseDate(p.date) })).filter((o) => o.d && o.d < today)).sort((a, b) => a.d - b.d);
+    if (late.length) { const s = part('Overdue', 'late'); for (const o of late) if (o.x) dueRow(plugin, res, s, o.x, daysTo(o.d, today)); else todoLine(plugin, s, o.p, daysTo(o.d, today)); if (items.length) part('Due today'); }
+  }
+  const list = box.createDiv({ cls: 'hq-mo-due' });
+  for (const it of items) {
+    if (it.task) { if (it.done) doneLine(plugin, list, it.task); else dueRow(plugin, res, list, it.task, it.late ? n : 0); }
+    else if (it.bill) billRow(plugin, res, list, it.bill, today);
+    else if (it.todo) todoLine(plugin, list, it.todo, it.late ? n : 0);
+    else { const r = dueLine(list, 'is-event'); r.main.createSpan({ cls: 'hq-wr-title', text: it.title }); r.right.setText([it.ev.time, it.ev.cal].filter(Boolean).join(', ')); }
+  }
+  if (!items.length) {
+    const q = list.createDiv({ cls: 'hq-quiet', text: 'Nothing due. ' }), next = R.tasks.filter((t) => mine(t) && taskDate(t) && taskDate(t) > d && taskDate(t) >= today).sort((a, b) => taskDate(a) - taskDate(b))[0];
+    if (next) { const nd = taskDate(next), b = q.createEl('button', { cls: 'hq-link-btn', text: `Next is ${titleOf(next)}, ${dayWord(nd, today).replace(/^on /, '')}` }); b.addEventListener('click', () => go(nd, '.hq-mo-day.is-on')); }
+  }
+  // Classes from class times. A course whose term has no dates only counts while its term is the active one.
+  const terms = new Map(R.terms.map((t) => [t.path, t.fm])), running = R.courses.filter((c) => { const t = terms.get(courseTerm(c)); return inActiveTerm(plugin, c) || !!(t && t.start && t.end); });
+  const classes = HQCore.classesOn(running, d, R.terms);
+  if (!classes.length) return;
+  const s = part('Classes');
+  for (const c of classes) {
+    const r = s.createDiv({ cls: 'hq-class' }); r.createSpan({ cls: 'hq-class-at', text: clockShort(c.start) });
+    const m = r.createDiv(), a = m.createEl('a', { href: '#' }); courseDot(a, c.code, c.path); a.addEventListener('click', (e) => { e.preventDefault(); openCourse(plugin, c.path); });
+    m.createDiv({ cls: 'hq-quiet', text: [roomText(c.room), `until ${clockShort(c.end)}`].filter(Boolean).join(', ') });
+  }
+}
+
+// External calendar events from Full Calendar Remastered's in-memory cache (read-only).
+// Local calendars (tasks, bills) are skipped because the HQ already shows them.
+function externalEvents(plugin, from, to) {
+  try {
+    const fc = plugin.app.plugins.plugins['full-calendar-remastered'];
+    const cache = fc && (fc.cache || (fc.getCache && fc.getCache()));
+    if (!cache || !cache.getAllEvents) return [];
+    const sources = (fc.settings && fc.settings.calendarSources) || [];
+    const out = [];
+    for (const group of cache.getAllEvents()) {
+      const src = sources.find((s) => s.id === group.id);
+      if (!src || src.type === 'local') continue;
+      for (const e of group.events || []) {
+        const ev = e.event || e;
+        if (ev.type && ev.type !== 'single') continue; // recurring series are shown in the calendar view itself
+        const d = ev.date && HQCore.parseDate(ev.date);
+        if (!d || d < from || d > to) continue;
+        out.push({ date: d, title: ev.title || '(untitled)', time: ev.allDay ? '' : (ev.startTime || ''), cal: src.name || src.type });
+      }
+    }
+    return out;
+  } catch (e) { console.warn('Student Tracker: could not read calendar cache', e); return []; }
+}
+
+// ---------- Full Calendar: show a task's own `done` on its event (display only) ----------
+function markCalendarDone(plugin, root) {
+  const els = root.querySelectorAll('.fc-event[data-event-id]'); if (!els.length || !plugin.records) return { events: 0, mapped: 0 };
+  // Read-only: each Full Calendar view keeps a FullCalendar instance whose events carry the note path as extendedProps.uid.
+  const calendars = [];
+  plugin.app.workspace.iterateAllLeaves((leaf) => { const c = leaf.view && leaf.view.fullCalendarView; if (c && typeof c.getEventById === 'function') calendars.push(c); });
+  if (!calendars.length) return { events: els.length, mapped: 0 };
+  const pathOf = (id) => { for (const c of calendars) { try { const ev = c.getEventById(id); const uid = ev && ev.extendedProps && ev.extendedProps.uid; if (uid) return String(uid); } catch (e) { /* ignore */ } } return null; };
+  const done = new Set(plugin.records.tasks.filter((t) => t.fm.done === true).map((t) => t.path));
+  let mapped = 0;
+  for (const el of els) {
+    const p = pathOf(el.getAttribute('data-event-id'));
+    if (p) mapped++;
+    const isDone = !!p && done.has(p);
+    if (el.classList.contains('hq-event-done') !== isDone) { el.classList.toggle('hq-event-done', isDone); el.classList.toggle('is-completed', isDone); }
+    const tone = p ? courseTone(taskCourseCode(plugin, p)) : null;
+    if ((el.style.getPropertyValue('--hq-ev') || null) !== tone) { if (tone) el.style.setProperty('--hq-ev', tone); else el.style.removeProperty('--hq-ev'); }
+    const harness = el.closest('.fc-daygrid-event-harness, .fc-timegrid-event-harness, .fc-list-event');
+    if (harness && harness.classList.contains('hq-event-done') !== isDone) { harness.classList.toggle('hq-event-done', isDone); harness.classList.toggle('is-completed', isDone); }
+  }
+  return { events: els.length, mapped };
+}
+
+// ---------- calendar: right-click an event that is an HQ task or bill ----------
+function calendarMenus(plugin) {
+  plugin.registerDomEvent(document, 'contextmenu', (e) => {
+    const ev = e.target.closest && e.target.closest('.fc-event[data-event-id]'); if (!ev || !plugin.records || !plugin.result) return;
+    let path = null;
+    plugin.app.workspace.iterateAllLeaves((leaf) => { const c = leaf.view && leaf.view.fullCalendarView; if (path || !c || typeof c.getEventById !== 'function') return; try { const x = c.getEventById(ev.getAttribute('data-event-id')); const uid = x && x.extendedProps && x.extendedProps.uid; if (uid) path = String(uid); } catch (err) { /* ignore */ } });
+    if (!path) return; // not one of ours: Full Calendar's own menu stays
+    const t = plugin.records.tasks.find((x) => x.path === path), b = plugin.records.bills.find((x) => x.path === path);
+    if (!t && !b) return;
+    e.preventDefault(); e.stopPropagation();
+    const m = new Menu();
+    if (t) taskMenu(plugin, t, m); else billMenu(plugin, plugin.result, b, m);
+    m.showAtMouseEvent(e);
+  }, { capture: true });
+}
 
 // =====================================================================
 // Grade estimates and the target calculator (what-if).
@@ -3538,7 +4914,7 @@ async function whatIfSave(plugin) {
   WI.ver++;
 }
 
-const isScored = (t) => !blank(t.fm.raw_score) && Number(t.fm.total_score) > 0;
+const isScored = (t) => HQCore.isScored(t.fm);
 // The estimate that applies to a task, or null (none, unreadable, or a real score exists)
 function estimateOf(t) {
   const e = WI.data[t.path];
@@ -3641,24 +5017,21 @@ function estimateFigure(figs, plugin, res, c) {
   const sim = simulate(plugin, res), sf = sim.fields.get(c.path) || {};
   const term = first(c.fm.term), now = res.terms.find((x) => x.path === term), then = sim.terms.find((x) => x.path === term);
   const A = avgName();
-  const avg = now && then && then.average !== null ? (now.average === null ? ` · term ${A} ${fmtAvg(then.average)}` : then.average !== now.average ? ` · term ${A} ${fmtAvg(then.average)} (now ${fmtAvg(now.average)})` : ` · term ${A} stays ${fmtAvg(now.average)}`) : '';
-  figure(figs, 'With your estimates', sf.live_grade ? `${sf.live_grade}${sf.calc_grade && !isPctGrading() ? ' · ' + sf.calc_grade : ''}` : '–', { cls: 'is-est', sub: `${ests.length} ${ests.length === 1 ? 'estimate' : 'estimates'}, not recorded${avg}`, define: 'The projected grade if your estimates turn out right. Estimates are kept apart from scores and never change the official or calculated grade.' });
+  const avg = now && then && then.average !== null ? (now.average === null ? `, term ${A} ${fmtAvg(then.average)}` : then.average !== now.average ? `, term ${A} ${fmtAvg(then.average)} (now ${fmtAvg(now.average)})` : `, term ${A} stays ${fmtAvg(now.average)}`) : '';
+  figs.createDiv({ cls: 'hq-gr-est', text: `With your ${plural(ests.length, 'estimate')}: ${sf.live_grade || '–'}${sf.live_grade && sf.calc_grade && !isPctGrading() ? ', ' + fmtGrade(sf.calc_grade) : ''}${avg}. Not recorded.` });
 }
 
-function targetSection(ws, plugin, res, c, comps) {
-  const sec = ws.createDiv({ cls: 'hq-ws-sec hq-target' });
-  const cuts = HQCore.cutoffsFor(c.fm, grading());
+// What each grade still needs, or null when there is nothing to work it out from.
+// rows: [{ l: grade, cut: percent it starts at, r: average needed on what is left (null when nothing is left) }]
+function targetMath(plugin, res, c, comps) {
+  if (!comps.length || !blank(c.fm.official_grade)) return null;
+  const cuts = HQCore.cutoffsFor(c.fm, grading()), mark = grading().passMark;
   // Targets: each grade whose minimum is known, for letter scales; for percentages, the pass mark
-  const letters = isPctGrading() ? (isFinite(Number(grading().passMark)) && grading().passMark !== null && grading().passMark !== '' ? [['Pass', Number(grading().passMark)]] : [])
+  const letters = isPctGrading() ? (isFinite(Number(mark)) && mark !== null && mark !== '' ? [['Pass', Number(mark)]] : [])
     : grading().scale.slice(0, -1).map((r, i) => [r.label, cuts[i]]).filter(([, at]) => at !== null && at !== undefined);
-  if (!blank(c.fm.official_grade)) { head(sec, 'Target grade'); sec.createDiv({ cls: 'hq-quiet', text: `The official grade (${fmtGrade(c.fm.official_grade)}) is recorded, so there is nothing left to target here.` }); return; }
-  if (!comps.length) return sec.remove();
   const ests = estimatesIn(plugin, c.path);
   const useEst = ests.length ? store.get('target-est:' + c.path) !== 'false' : false;
-  const R2 = useEst ? simulate(plugin, res) : res, F2 = R2.fields, cf = F2.get(c.path) || {};
-  const h = head(sec, 'Target grade', { note: 'A projection to plan with. Nothing here is saved to your records' });
-  if (!letters.length) { sec.createDiv({ cls: 'hq-quiet', text: isPctGrading() ? 'Set a pass mark in Settings to see what passing needs.' : 'Add this course\'s grade cutoffs (Edit course) to see what each grade needs. No cutoffs are assumed.' }); return; }
-
+  const cf = (useEst ? simulate(plugin, res) : res).fields.get(c.path) || {};
   // What is left: unscored items (estimates count as scored when switched on), and components with no items yet
   let wsum = 0, remaining = 0; const left = [];
   for (const g of comps) {
@@ -3670,73 +5043,73 @@ function targetSection(ws, plugin, res, c, comps) {
       const iw = w / items.length; remaining += iw; left.push({ g, t, w: iw });
     }
   }
-  const locked = Number(cf.grade_pct) || 0;
-  const avg = Number(cf.live_pct) || 0, hasAvg = !!cf.live_grade;
+  const locked = Number(cf.grade_pct) || 0, done = remaining <= 1e-9;
   // Engine rule: once everything is scored, projected = points earned ÷ total weight, and each item is capped at 100%
-  const need = (cut) => (cut / 100 * wsum - locked) / remaining;
-  const rows = letters.map(([l, at]) => ({ l, cut: Number(at), r: remaining > 1e-9 ? need(Number(at)) : null }));
-
-  if (remaining <= 1e-9) {
+  const rows = letters.map(([l, at]) => ({ l, cut: Number(at), r: done ? null : (Number(at) / 100 * wsum - locked) / remaining }));
+  const key = 'target:' + c.path, saved = store.get(key), avg = Number(cf.live_pct) || 0;
+  // Until you choose, aim for the grade above the projected one, if it can still be reached
+  const reach = rows.filter((x) => x.r !== null && x.r <= 1 + 1e-9), up = reach.filter((x) => x.cut > avg * 100);
+  const pick = rows.find((x) => x.l === saved) || (cf.live_grade && up[up.length - 1]) || reach[0] || rows[rows.length - 1] || null;
+  return { rows, pick, key, ests, useEst, wsum, remaining, left, locked, done, avg, hasAvg: !!cf.live_grade, best: wsum > 0 ? (locked + remaining) / wsum : 0 };
+}
+// One line that answers "what do I need?", with the full tool folded behind it
+function targetSection(ws, plugin, res, c, comps, T) {
+  if (!T) return;
+  const { rows, pick: x, ests, useEst, wsum, remaining, left, locked, avg, hasAvg } = T;
+  const p2 = (v) => `${Math.round(v * 10000) / 100}%`;
+  const sec = ws.createDiv({ cls: 'hq-target' });
+  if (!rows.length) { sec.createDiv({ cls: 'hq-target-say', text: isPctGrading() ? 'Set a pass mark in Settings to see what passing needs.' : 'Add this course’s grade cutoffs in Edit course to see what each grade needs.' }); return; }
+  if (T.done) {
     const p = wsum > 0 ? locked / wsum * 100 : 0;
-    const pText = `${Math.round(p * 100) / 100}%`;
-    sec.createDiv({ cls: 'hq-quiet', text: `Everything is ${useEst ? 'scored or estimated' : 'scored'}: ${isPctGrading() ? pText : `${pText}, ${letterFromCutoffs(c, p)} by this course's cutoffs`}.` });
-    estToggle(sec, plugin, c, ests, useEst);
-    return;
+    sec.createDiv({ cls: 'hq-target-say', text: `Everything is ${useEst ? 'scored or estimated' : 'scored'}: ${isPctGrading() ? p2(p / 100) : `${p2(p / 100)}, ${letterFromCutoffs(c, p)} by this course’s cutoffs`}.` });
+    estToggle(sec, plugin, c, ests, useEst); return;
   }
-  const key = 'target:' + c.path;
-  let pick = store.get(key);
-  if (!rows.some((x) => x.l === pick)) pick = (rows.find((x) => x.r <= 1) || rows[rows.length - 1]).l;
-  const bar = sec.createDiv({ cls: 'hq-seg hq-seg-quiet hq-target-tabs', attr: { role: 'tablist', 'aria-label': 'Target grade' } });
-  for (const x of rows) {
-    const b = bar.createEl('button', { text: x.l, cls: x.l === pick ? 'is-active' : '', attr: { role: 'tab', 'aria-selected': String(x.l === pick), title: `${x.l}: ${x.cut} and up` } });
-    b.addEventListener('click', () => { store.set(key, x.l); rerender(plugin); });
+  const line = sec.createDiv({ cls: 'hq-target-line' });
+  if (rows.length > 1) {
+    const s = line.createEl('select', { cls: 'dropdown', attr: { 'aria-label': 'Grade to aim for', 'data-hq-key': T.key } });
+    for (const y of rows) s.createEl('option', { value: y.l, text: `Aim for ${y.l}` });
+    s.value = x.l; s.addEventListener('change', () => { store.set(T.key, s.value); rerender(plugin); });
   }
-  const x = rows.find((y) => y.l === pick);
-  const status = x.r <= 0 ? ['Already secured', 'is-ok'] : x.r > 1 + 1e-9 ? ['Not possible', 'is-no'] : hasAvg && x.r > avg + 1e-9 ? ['Difficult', 'is-hard'] : ['Within reach', 'is-reach'];
-  const out = sec.createDiv({ cls: 'hq-target-out' });
-  const line = out.createDiv({ cls: 'hq-target-line' });
-  line.createSpan({ cls: 'hq-target-status ' + status[1], text: status[0], attr: { title: x.r > 0 && x.r <= 1 + 1e-9 ? '"Within reach" and "Difficult" compare your average so far with what is needed. They are this app\'s labels, not a school rule.' : null } });
-  const share = fracPct(remaining);
-  line.createSpan({ cls: 'hq-target-say', text:
-    x.r <= 0 ? `${x.l} (${x.cut}) holds even if the remaining ${share} of the grade scores zero.`
-    : x.r > 1 + 1e-9 ? `${x.l} needs ${x.cut}; even 100% on the remaining ${share} of the grade reaches ${Math.round((locked + remaining) / (wsum || 1) * 10000) / 100}%.`
-    : `Average ${fracPct(x.r)} on the remaining ${share} of the grade to reach ${x.l} (${x.cut}).` });
-  const why = [];
-  if (useEst) why.push(`Counts your ${ests.length} ${ests.length === 1 ? 'estimate' : 'estimates'} as scored.`);
-  if (hasAvg) why.push(`Your average on ${useEst ? 'scored and estimated' : 'scored'} work so far is ${fracPct(avg)}.`);
-  if (Math.abs(wsum - 1) > 1e-6) why.push(`Weights add up to ${Math.round(wsum * 100000) / 1000}%, so the target is ${x.cut}% of that total.`);
-  out.createDiv({ cls: 'hq-target-why', text: why.join(' ') });
+  const say = line.createDiv({ cls: 'hq-target-say' }), best = `The best you can still reach is ${p2(T.best)}.`;
+  const b = (t) => say.createEl('b', { text: t }), goal = isPctGrading() ? 'pass' : `reach ${x.l}`;
+  if (x.r <= 0) { b(isPctGrading() ? 'Already a pass.' : `${x.l} is already yours`); say.appendText(isPctGrading() ? '' : ', even if the rest scores zero.'); }
+  else if (x.r > 1 + 1e-9) { b(isPctGrading() ? 'Passing is out of reach.' : `${x.l} is out of reach.`); say.appendText(` It starts at ${x.cut}%. ${best}`); }
+  else { say.appendText('Average '); b(fracPct(x.r)); say.appendText(` on what is left to ${goal}.${hasAvg && x.r > avg + 1e-9 ? ` Your average so far is ${fracPct(avg)}.` : ''} ${best}`); }
+  if (useEst) say.appendText(` This counts your ${plural(ests.length, 'estimate')}.`);
 
+  const more = sec.createEl('details', { cls: 'hq-target-more' }); more.createEl('summary', { text: 'What that means for each item' });
+  const why = [];
+  if (hasAvg) why.push(`Your average on ${useEst ? 'scored and estimated' : 'scored'} work so far is ${fracPct(avg)}. ${fracPct(remaining)} of the grade is still open.`);
+  if (Math.abs(wsum - 1) > 1e-6) why.push(`Weights add up to ${Math.round(wsum * 100000) / 1000}%, so the target is ${x.cut}% of that total.`);
+  if (why.length) more.createDiv({ cls: 'hq-quiet', text: why.join(' ') });
   // Per remaining item: the score that average means on each
   if (x.r > 0 && x.r <= 1 + 1e-9 && left.length) {
-    const list = out.createDiv({ cls: 'hq-target-items', attr: { role: 'list' } });
+    const list = more.createDiv({ cls: 'hq-target-items', attr: { role: 'list' } });
     for (const it of left) {
-      const r = list.createDiv({ cls: 'hq-target-item', attr: { role: 'listitem' } });
-      if (it.none) { r.createSpan({ cls: 'hq-target-name', text: `${compShort(it.g)} (no items yet)` }); r.createSpan({ cls: 'hq-target-need num', text: fracPct(x.r) }); r.createSpan({ cls: 'hq-target-w', text: fracPct(it.w) }); continue; }
-      const nm = r.createSpan({ cls: 'hq-target-name' }); noteLink(plugin, nm, titleOf(it.t), it.t.path);
-      const tot = Number(it.t.fm.total_score) > 0 ? Number(it.t.fm.total_score) : null;
-      r.createSpan({ cls: 'hq-target-need num', text: tot ? `${Math.ceil(x.r * tot * 10) / 10} / ${tot}` : fracPct(x.r) });
-      r.createSpan({ cls: 'hq-target-w', text: `${compShort(it.g)} · ${fracPct(it.w)}` });
+      const r = list.createDiv({ cls: 'hq-target-item', attr: { role: 'listitem' } }), nm = r.createSpan({ cls: 'hq-target-name' });
+      if (it.none) nm.setText(`${compShort(it.g)} (no items yet)`); else noteLink(plugin, nm, titleOf(it.t), it.t.path);
+      r.createSpan({ cls: 'hq-target-w', text: `${it.none ? '' : compShort(it.g) + ', '}${fracPct(it.w)}` });
+      const tot = !it.none && Number(it.t.fm.total_score) > 0 ? Number(it.t.fm.total_score) : null;
+      r.createSpan({ cls: 'hq-target-need', text: tot ? `${Math.ceil(x.r * tot * 10) / 10} / ${tot}` : fracPct(x.r) });
     }
   }
-
   // Try an average on the rest, without saving anything
-  const tryRow = out.createDiv({ cls: 'hq-target-try' });
+  const tryRow = more.createEl('label', { cls: 'hq-target-try' });
   tryRow.createSpan({ text: 'If I average' });
   const ti = tryRow.createEl('input', { cls: 'hq-cell num hq-target-in', type: 'number', attr: { 'data-hq-key': 'target-try:' + c.path, 'aria-label': 'Average on the remaining work, in percent', min: '0', max: '100', step: 'any', placeholder: hasAvg ? String(Math.round(avg * 1000) / 10) : '85' } });
   const tv = store.get('target-try:' + c.path); if (tv) ti.value = tv;
-  tryRow.createSpan({ text: '% on the rest:' });
-  const res2 = tryRow.createSpan({ cls: 'hq-target-tryout' });
+  tryRow.createSpan({ text: '% on the rest, I get' });
+  const out = tryRow.createEl('b');
   const show = () => {
     const v = ti.value.trim(); store.set('target-try:' + c.path, v);
     const use = v === '' ? ti.placeholder : v;
-    if (use === '' || !isFinite(Number(use))) { res2.setText('type a percent'); res2.addClass('is-empty'); return; }
-    res2.toggleClass('is-empty', v === '');
+    if (use === '' || !isFinite(Number(use))) { out.setText('type a percent'); return; }
     const a = Math.max(0, Math.min(Number(use), 100)) / 100, p = (locked + a * remaining) / (wsum || 1) * 100;
-    res2.setText(isPctGrading() ? `${Math.round(p * 100) / 100}%` : `${Math.round(p * 100) / 100}%, ${letterFromCutoffs(c, p)}`);
+    out.setText(isPctGrading() ? p2(p / 100) : `${p2(p / 100)}, ${letterFromCutoffs(c, p)}`);
   };
   ti.addEventListener('input', show); show();
-  estToggle(out, plugin, c, ests, useEst);
+  estToggle(more, plugin, c, ests, useEst);
+  more.createDiv({ cls: 'hq-quiet', text: 'This is for planning. Nothing here is saved to your records.' });
 }
 function estToggle(parent, plugin, c, ests, useEst) {
   if (!ests.length) return;
@@ -3748,7 +5121,7 @@ function estToggle(parent, plugin, c, ests, useEst) {
 
 // =====================================================================
 // Review: things that need a decision wait here, out of the way.
-// Pages show a quiet count in the nav; only urgent money problems
+// Home shows a quiet count; only urgent money problems
 // (over budget, negative free to spend, goals holding more than an account)
 // get one line on Home and Finance. "Hide until it changes" stores the
 // item's signature in the plugin's own data; a changed item comes back.
@@ -3805,54 +5178,145 @@ function urgentLines(plugin, parent, res, scope, keep, opt = {}) {
 }
 // A quiet pointer for pages that used to list problems inline
 function reviewPointer(plugin, parent, res, scope) {
-  const shown = reviewState(plugin, res).shown.filter((x) => x.scope === scope);
+  const shown = reviewState(plugin, res).shown.filter((x) => !scope || x.scope === scope);
   const n = shown.filter((x) => !x.urgent).length, more = shown.some((x) => x.urgent) ? 'more ' : '';
   if (!n) return false;
   const p = parent.createDiv({ cls: 'hq-reviewptr' });
   const a = p.createEl('a', { href: '#', text: `${n} ${more}${n === 1 ? 'thing' : 'things'} to review` });
   openLink(plugin, a, 'Review.md');
-  p.appendText(' when you have a moment');
   return true;
+}
+
+// ---------- what needs a decision (shared by Home, Academics, Finance) ----------
+// Dated work lives in agendas; this list is for things that need a decision and have no slot in time.
+function decisions(plugin, res, scope) {
+  const R = plugin.records, F = res.fields, d = res.dashboard;
+  const out = [];
+  if (scope !== 'fin') {
+    const odd = R.tasks.filter((t) => !blank(t.fm.raw_score) && !HQCore.isScored(t.fm));
+    if (odd.length) out.push({ sev: 'warning', scope: 'acad', affects: 'avg', short: `${plural(odd.length, 'score')} not counted`, title: `${plural(odd.length, 'score')} can’t be read`, note: 'A score needs a plain number, and a number for what it is out of. Until then it is left out of the grade.', links: odd.map((t) => [taskLabel(t), t.path]) });
+    const wait = R.tasks.filter((t) => blank(t.fm.raw_score) && needsScore(plugin, t) && taskInActiveTerm(plugin, t)).sort((a, b) => String(a.fm.date || '').localeCompare(String(b.fm.date || '')));
+    if (wait.length) out.push({ sev: 'warning', scope: 'acad', kind: 'awaiting', affects: 'avg', short: `${wait.length} ${wait.length === 1 ? 'score' : 'scores'} not entered`, title: `${plural(wait.length, 'score')} to enter`, note: 'Finished work without a score is left out of the grade.', links: wait.map((t) => [taskLabel(t), t.path]) });
+  }
+  if (!scope && (plugin.conflicts || []).length) out.push({ sev: 'warning', scope: 'all', title: `${plugin.conflicts.length} synced ${plugin.conflicts.length === 1 ? 'copy is' : 'copies are'} not counted`, note: 'Your sync tool saved two versions of a note. Keep the right one and delete the other.', links: plugin.conflicts.map((p) => [p.split('/').pop().replace(/\.md$/, ''), p]) });
+  if (scope !== 'acad') {
+    for (const a of R.accounts) {
+      const f = F.get(a.path) || {};
+      const name = a.fm.account || a.file.basename;
+      if (a.fm.kind !== 'Receivable' && (f.in_savings_goals || 0) > 0.004 && (f.free_to_spend || 0) < -0.004)
+        out.push({ sev: 'error', urgent: true, affects: 'free', short: `${name}: goals exceed balance`, scope: 'fin', title: `${name}: goals hold more than the account has`, note: `${money(f.in_savings_goals)} is set aside in goals, but ${name} has ${money(f.current_balance)}. Take ${money(-f.free_to_spend)} out of a goal, or record the money that is missing from ${name}.`, path: a.path,
+          fixes: [[`Take ${money(-f.free_to_spend)} out of a goal…`, () => openTxn(plugin, { type: 'Savings Withdrawal', account: a.path, amount: String(Math.round(-f.free_to_spend * 100) / 100) })], [`Show ${name}’s transactions`, () => showTxnsFor(plugin, a.path)]] });
+    }
+    const gaps = R.accounts.filter((a) => !blank(a.fm.actual_balance) && Math.abs((F.get(a.path) || {}).difference_vs_actual || 0) >= 0.01);
+    if (gaps.length) out.push({ sev: 'warning', affects: 'free', short: `${gaps.length} ${gaps.length === 1 ? 'account doesn’t' : 'accounts don’t'} match`, scope: 'fin', title: `${gaps.length} ${gaps.length === 1 ? 'account does' : 'accounts do'} not match what the app shows`, note: 'A transaction may be missing. Gap = what you typed as the app balance − the recorded balance.', links: gaps.map((a) => { const g = (F.get(a.path) || {}).difference_vs_actual || 0; return [`${a.fm.account || a.file.basename} ${money(g, { signed: true })}`, a.path]; }), path: 'Finance/Accounts.md' });
+    for (const ck of d.checks.filter((x) => !x.ok && x.id !== 'over_budget')) out.push({ sev: 'warning', scope: 'fin', title: ck.text, path: 'Finance/Finance Overview.md' });
+    const fixes = R.transactions.filter((t) => (F.get(t.path) || {}).fix_needed !== 'OK');
+    if (fixes.length) out.push({ sev: 'warning', affects: 'budget', short: `${fixes.length} ${fixes.length === 1 ? 'transaction is' : 'transactions are'} incomplete`, scope: 'fin', title: `${fixes.length} ${fixes.length === 1 ? 'transaction needs' : 'transactions need'} a fix`, links: fixes.map((t) => [`${t.fm.description || 'Untitled'}: ${txnProblem(t, F.get(t.path).fix_needed).toLowerCase()}`, t.path]), path: 'Finance/Transactions.md' });
+    const over = R.categories.filter((c) => (F.get(c.path) || {}).status === HQCore.BUDGET.OVER);
+    if (over.length) out.push({ sev: 'error', urgent: true, scope: 'fin', title: `Over budget: ${over.map((c) => c.fm.category).join(', ')}`, path: 'Finance/Budget.md' });
+    const near = R.categories.filter((c) => (F.get(c.path) || {}).status === HQCore.BUDGET.NEAR);
+    if (near.length) out.push({ sev: 'warning', scope: 'fin', title: `Near the limit: ${near.map((c) => `${c.fm.category} ${F.get(c.path).pct_used}`).join(', ')}`, path: 'Finance/Budget.md' });
+    if (d.free_to_spend < 0) out.push({ sev: 'error', urgent: true, scope: 'fin', title: `Free to spend is negative (${money(d.free_to_spend)})`, path: 'Finance/Accounts.md' });
+  }
+  const rank = { error: 0, warning: 1, info: 2 };
+  return out.sort((a, b) => rank[a.sev] - rank[b.sev]);
 }
 
 RENDER.review = function (el, plugin, res) {
   const st = reviewState(plugin, res);
   reviewPrune(plugin, st);
   el.addClass('hq-review');
-  if (!st.shown.length) el.createDiv({ cls: 'hq-quiet', text: st.hidden.length ? 'Nothing else to review. Hidden items come back here if they change.' : 'Nothing to review. Items appear here when something needs a decision.' });
-  const areas = [['Academics', 'acad'], ['Finance', 'fin']];
-  for (const [label, scope] of areas) {
+  if (!st.shown.length) el.createDiv({ cls: 'hq-say', text: st.hidden.length ? 'Nothing else needs you. Hidden items come back if they change.' : 'Nothing needs you right now. Missing scores and money that does not add up will show here.' });
+  if (!st.shown.length) noteLink(plugin, el.createDiv({ cls: 'hq-quiet' }), 'Back to Home', 'Home.md');
+  for (const [label, scope] of [['Courses', 'acad'], ['Money', 'fin'], ['Files', 'all']]) {
     const items = st.shown.filter((x) => x.scope === scope);
     if (!items.length) continue;
     const s = el.createEl('section', { cls: 'hq-group' });
-    head(s, label, { count: items.length });
-    const list = s.createDiv({ cls: 'hq-rlist' });
-    for (const it of items) reviewRow(plugin, list, it, false);
+    head(s, label);
+    for (const it of items) reviewRow(plugin, s, it, false);
   }
   if (st.hidden.length) {
     const det = el.createEl('details', { cls: 'hq-disclose' });
     det.createEl('summary', { text: `Hidden (${st.hidden.length})` });
-    const list = det.createDiv({ cls: 'hq-rlist' });
-    for (const it of st.hidden) reviewRow(plugin, list, it, true);
+    for (const it of st.hidden) reviewRow(plugin, det, it, true);
   }
 };
 function reviewRow(plugin, list, it, hidden) {
-  const row = list.createDiv({ cls: 'hq-ritem' + (it.urgent ? ' is-urgent' : '') + (hidden ? ' is-hidden' : '') });
-  const main = row.createDiv({ cls: 'hq-ritem-main' });
-  const t = main.createDiv({ cls: 'hq-ritem-title' });
-  if (it.urgent) t.createSpan({ cls: 'hq-urgent-dot', attr: { 'aria-label': 'Urgent', title: 'Urgent' } });
-  if (it.path) { const a = t.createEl('a', { href: '#', text: it.title }); openLink(plugin, a, it.path); } else t.appendText(it.title);
+  const row = list.createDiv({ cls: 'hq-ritem' + (it.urgent ? ' is-urgent' : '') });
+  const main = row.createDiv({ cls: 'hq-ritem-main' }), t = main.createDiv({ cls: 'hq-ritem-title' });
+  if (it.urgent) t.createSpan({ cls: 'hq-urgent-dot', attr: { role: 'img', 'aria-label': 'Urgent', title: 'Urgent' } });
+  if (it.path) openLink(plugin, t.createEl('a', { href: '#', text: it.title }), it.path); else t.createSpan({ text: it.title });
   if (it.note) main.createDiv({ cls: 'hq-ritem-note', text: it.note });
   if (it.links) {
     const l = main.createDiv({ cls: 'hq-ritem-links' });
-    it.links.slice(0, 8).forEach(([x, p], i) => { if (i) l.appendText(' · '); noteLink(plugin, l, x, p); });
-    if (it.links.length > 8) l.appendText(` · +${it.links.length - 8} more`);
+    it.links.slice(0, 8).forEach(([x, p]) => noteLink(plugin, l, x, p));
+    if (it.links.length > 8) l.createSpan({ text: `and ${it.links.length - 8} more` });
   }
   const acts = row.createDiv({ cls: 'hq-ritem-acts' });
-  const b = acts.createEl('button', { cls: 'hq-textbtn', text: hidden ? 'Show again' : it.kind ? 'Hide for now' : 'Hide until it changes', attr: { title: hidden ? 'Put it back in the list' : it.kind ? 'Comes back if the list grows to about twice its size' : 'Hide this exact item. If it changes (another item, a different amount), it comes back.' } });
+  if (!hidden) {
+    if (it.kind === 'awaiting') actionButton(acts, 'Enter scores', null, () => plugin.open('Academics/Tasks.md'));
+    for (const [label, run] of (it.fixes || []).slice(0, 1)) actionButton(acts, label, null, run);
+  }
+  const b = acts.createEl('button', { cls: 'hq-link-btn', text: hidden ? 'Show again' : 'Hide', attr: { 'aria-label': `${hidden ? 'Show again' : 'Hide'}: ${it.title}`, title: hidden ? 'Put it back in the list' : it.kind ? 'Comes back if the list grows to about twice its size' : 'Comes back if anything about it changes' } });
   b.addEventListener('click', () => reviewHide(plugin, it, !hidden));
 }
 
+// =====================================================================
+// Academics ("Compare courses"): the term average, then every course on
+// one scale. These replace the older versions of the same sections.
+// =====================================================================
+RENDER['acad-strip'] = function (el, plugin, res) {
+  const t = activeTerm(plugin, res); if (!t) return;
+  const nEst = estimatesInTerm(plugin, t.path).length, st = nEst ? simulate(plugin, res).terms.find((x) => x.path === t.path) : null;
+  if (t.average === null) { el.createDiv({ cls: 'hq-say', text: `No course has a grade yet. The term ${avgName()} appears after your first score.` }); return; }
+  const p = el.createDiv({ cls: 'hq-big', text: `${fmtAvg(t.average)} ` }); p.createSpan({ cls: 'hq-big-unit', text: `term ${avgName()}` });
+  const say = [`${avgSource(plugin, t)}, from ${plural(t.graded_units, 'graded unit')}.`];
+  if (honorsOn() && t.honors) say.push(`${t.honors}.`);
+  if (honorsOn() && t.next_name) say.push(`${t.gap} away from ${t.next_name}.`);
+  if (st && st.average !== null) say.push(`${fmtAvg(st.average)} with your ${nEst === 1 ? 'estimate' : 'estimates'}.`);
+  el.createDiv({ cls: 'hq-quiet', text: say.join(' ') });
+};
+RENDER['acad-overview'] = function (el, plugin, res) {
+  RENDER['course-ledger'](el, plugin, res);
+  reviewPointer(plugin, el, res, 'acad');
+};
+// Courses side by side, the weakest first: the grade, where it stands from 0 to 100, and what the next grade takes
+RENDER['course-ledger'] = function (el, plugin, res) {
+  const R = plugin.records, F = res.fields, off = (c) => c.fm.status === 'Withdrawn';
+  const list = R.courses.filter((c) => inActiveTerm(plugin, c)).map((c) => ({ c, f: F.get(c.path) || {} }))
+    .sort((a, b) => off(a.c) - off(b.c) || weakFirst(a.f.grade_points, b.f.grade_points) || (Number(a.f.live_pct) || 0) - (Number(b.f.live_pct) || 0));
+  if (!list.length) { emptyState(el, R.courses.length ? 'No courses in the active term yet.' : 'No courses yet.', ['Open Courses', () => plugin.open('Academics/Courses.md')]); return; }
+  const sec = el.createEl('section', { cls: 'hq-group hq-cmp' });
+  head(sec, 'Courses', { note: list.length > 1 ? 'weakest first' : null });
+  for (const { c, f } of list) {
+    const code = c.fm.course_code || baseName(c.path), official = !blank(c.fm.official_grade), graded = !!f.live_grade, letter = fmtGrade(f.final_grade), p = res.parts && res.parts.get(c.path);
+    const r = tint(sec.createDiv({ cls: 'hq-cmp-row' + (off(c) ? ' is-off' : '') }), code, c.path);
+    r.createEl('b', { cls: 'hq-cmp-grade' + (isFail(f.final_grade) ? ' hq-bad' : ''), text: letter || '–' });
+    const who = r.createDiv({ cls: 'hq-cmp-who' }), a = who.createEl('a', { href: '#', cls: 'hq-cmp-name', attr: { 'aria-label': `Open ${code}` } }); courseDot(a, code, c.path);
+    if (c.fm.course_title) a.createSpan({ text: c.fm.course_title });
+    a.addEventListener('click', (e) => { e.preventDefault(); openCourse(plugin, c.path); });
+    who.createDiv({ cls: 'hq-quiet', text: [off(c) ? 'Withdrawn' : null, blank(c.fm.units) ? 'No units yet' : plural(Number(c.fm.units), 'unit'), official ? 'official grade' : graded && !isPctGrading() ? `${f.live_grade} projected` : graded ? 'projected' : 'nothing scored yet'].filter(Boolean).join(', ') });
+    const st = r.createDiv({ cls: 'hq-cmp-stand' });
+    if (off(c)) continue;
+    if (p && p.locked !== null) {
+      const b = st.createDiv({ cls: 'hq-cmp-bar', attr: { role: 'img', 'aria-label': `${pct(p.locked)} locked in, ${pct(p.open)} still open, ${pct(p.lost)} lost` } });
+      for (const [k, x] of [['is-locked', p.locked], ['is-open', p.open]]) if (x > 0.0005) b.createSpan({ cls: 'hq-gb-part ' + k }).style.width = `${Math.min(100, x * 100).toFixed(2)}%`;
+    }
+    st.createDiv({ cls: 'hq-quiet', text: official ? 'Final' : (p && p.locked === null && p.note) || nextGradeText(plugin, res, c) });
+  }
+  sec.createDiv({ cls: 'hq-cap', text: 'Each bar is the whole grade. Solid is locked in, striped is still open, empty is lost.' });
+};
+// "B needs an average of 87.3% on the rest", from the same target the Courses page shows
+function nextGradeText(plugin, res, c) {
+  const T = targetMath(plugin, res, c, compsOf(plugin, c.path)), x = T && T.pick, est = T && T.useEst ? ', counting your estimates' : '';
+  if (!T) return '';
+  if (!x) return isPctGrading() ? '' : 'Add grade cutoffs to see what each grade needs';
+  if (T.done) return 'Everything is scored';
+  const what = isPctGrading() ? 'Passing' : x.l;
+  if (x.r <= 0) return `${what} is already yours${est}`;
+  if (x.r > 1 + 1e-9) return `${what} is out of reach${est}`;
+  return `${what} needs an average of ${fracPct(x.r)} on the rest${est}`;
+}
 // =====================================================================
 // Everyday actions from the interface: row menus, a date picker, bills,
 // savings goals and quiet feedback. Every action writes the same input
@@ -3887,23 +5351,8 @@ function menuItem(m, title, icon, fn, o = {}) {
 // Click opens the in-app editor; Cmd/Ctrl-click or middle-click still opens the note
 function editLink(plugin, el, path, edit) {
   el.addClass('hq-clickable');
-  el.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); if (e.metaKey || e.ctrlKey) plugin.app.workspace.openLinkText(path, '', true); else edit(); });
-  el.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); plugin.app.workspace.openLinkText(path, '', true); } });
-}
-// ---------- accounts ----------
-function showTxnsFor(plugin, acctPath) {
-  plugin.txnState = Object.assign(plugin.txnState || { q: '', filter: 'All', month: '', limit: 60 }, { account: acctPath, q: '', filter: 'All', month: '', limit: 60 });
-  plugin.open('Finance/Transactions.md'); window.setTimeout(() => rerender(plugin), 300);
-}
-function accountMenu(plugin, a, m) {
-  const owed = a.fm.kind === 'Receivable';
-  if (!owed) {
-    menuItem(m, 'Log expense from here…', 'minus', () => new PrefilledTxnModal(plugin, { type: 'Expense', account: a.path }, 'Add expense').open());
-    menuItem(m, 'Log income here…', 'plus', () => new PrefilledTxnModal(plugin, { type: 'Income', account: a.path }, 'Add income').open());
-    menuItem(m, 'Transfer from here…', 'arrow-right-left', () => new PrefilledTxnModal(plugin, { type: 'Transfer', account: a.path }, 'Transfer').open());
-  }
-  menuItem(m, 'Show its transactions', 'list', () => showTxnsFor(plugin, a.path));
-  menuItem(m, 'Open note', 'file-text', () => plugin.open(a.path));
+  el.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); if (e.metaKey || e.ctrlKey) openPath(plugin, path, true); else edit(); });
+  el.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); openPath(plugin, path, true); } });
 }
 // A "⋯" button that opens a menu; the row also opens it on right-click
 function moreButton(parent, label, build) {
@@ -3927,13 +5376,13 @@ class DateModal extends Modal {
     const o = this.o, c = this.contentEl;
     this.titleEl.setText(o.title || 'Change date'); this.modalEl.addClass('hq-modal'); this.modalEl.addClass('hq-modal-date');
     const today = HQCore.parseDate(todayStr());
-    const plus = (n) => HQCore.ymd(new Date(today.getTime() + n * DAY_MS));
+    const plus = (n) => HQCore.ymd(new Date(today.getFullYear(), today.getMonth(), today.getDate() + n));
     const quick = c.createDiv({ cls: 'hq-date-quick' });
     const pick = (v) => { this.close(); o.onPick(v); };
     // The first day of next week, by the week start chosen in Settings
     const nextWeek = (() => { const d = today.getDay(); return plus(((7 + (CFG.weekStart || 0) - d) % 7) || 7); })();
     const seen = new Set();
-    for (const [l, v] of [['Today', todayStr()], ['Tomorrow', plus(1)], [`Next ${fmtDate(HQCore.parseDate(nextWeek), { weekday: 'long' })}`, nextWeek], ['In a week', plus(7)]]) {
+    for (const [l, v] of o.past ? [['Today', todayStr()], ['Yesterday', plus(-1)], ['2 days ago', plus(-2)], ['A week ago', plus(-7)]] : [['Today', todayStr()], ['Tomorrow', plus(1)], [`Next ${fmtDate(HQCore.parseDate(nextWeek), { weekday: 'long' })}`, nextWeek], ['In a week', plus(7)]]) {
       if (seen.has(v)) continue; seen.add(v);
       const b = quick.createEl('button', { cls: 'hq-textbtn hq-date-chip' }); b.createSpan({ text: l });
       b.createSpan({ cls: 'hq-date-sub', text: fmtDate(HQCore.parseDate(v), { weekday: 'short', month: 'short', day: 'numeric' }) });
@@ -3943,7 +5392,7 @@ class DateModal extends Modal {
     const i = row.createEl('input', { type: 'date', cls: 'hq-date-in', attr: { 'aria-label': 'Date' } }); i.value = o.value || '';
     const foot = c.createDiv({ cls: 'hq-form-foot' });
     if (o.allowClear !== false && o.value) foot.createEl('button', { cls: 'hq-danger-link', text: 'Remove date' }).addEventListener('click', () => pick(null));
-    foot.createSpan({ cls: 'hq-faint', text: '↵ to save' });
+    foot.createSpan({ cls: 'hq-faint hq-kbd', text: '↵ to save' });
     foot.createEl('button', { text: 'Cancel' }).addEventListener('click', () => this.close());
     const ok = foot.createEl('button', { text: 'Set date', cls: 'mod-cta' });
     const go = () => { if (!/^\d{4}-\d{2}-\d{2}$/.test(i.value)) { i.focus(); return; } pick(i.value); };
@@ -3976,200 +5425,4 @@ function taskMenu(plugin, t, m, o = {}) {
   menuItem(m, 'Open note', 'file-text', () => plugin.open(t.path));
   m.addSeparator();
   menuItem(m, 'Delete…', 'trash-2', () => deleteAssessments(plugin, [t]), { warning: true });
-}
-
-// ---------- transactions ----------
-class PrefilledTxnModal extends TransactionModal {
-  constructor(plugin, v, title) { super(plugin); Object.assign(this.v, v); this.title = title; }
-  onOpen() { super.onOpen(); if (this.title) this.titleEl.setText(this.title); }
-}
-function txnMenu(plugin, t, m) {
-  menuItem(m, 'Edit…', 'pencil', () => new TxnEditModal(plugin, t).open());
-  menuItem(m, 'Log again today…', 'copy', () => new PrefilledTxnModal(plugin, { type: t.fm.type || 'Expense', amount: blank(t.fm.amount) ? '' : String(t.fm.amount), description: t.fm.description || '', account: first(t.fm.account), to_account: first(t.fm.to_account), category: first(t.fm.category), savings_goal: first(t.fm.savings_goal), notes: '' }, 'Log again').open());
-  menuItem(m, 'Open note', 'file-text', () => plugin.open(t.path));
-  m.addSeparator();
-  menuItem(m, 'Delete…', 'trash-2', () => new ConfirmModal(plugin, { title: 'Delete this transaction?', danger: true, confirm: 'Delete', body: `${t.fm.type || ''} ${fmtMoney(Number(t.fm.amount) || 0)} on ${t.fm.date || 'no date'}: ${t.fm.description || ''}. Balances recalculate without it.`, note: 'Recoverable from the trash', run: async () => { await trash(plugin, [t.path]); toast(`Deleted ${t.fm.description || 'transaction'}; balances recalculated`); } }).open(), { warning: true });
-}
-
-// ---------- bills ----------
-const FREQS = ['Weekly', 'Every 2 weeks', 'Monthly', 'Every 3 months', 'Every 6 months', 'Yearly', 'One-time'];
-const freqDays = (f) => ({ Weekly: 7, 'Every 2 weeks': 14 }[f] || null);
-const freqMonths = (f) => ({ Monthly: 1, 'Every 3 months': 3, 'Every 6 months': 6, Yearly: 12 }[f] || null);
-const billName = (b) => b.fm.bill || b.fm.title || baseName(b.path);
-// Paid this cycle = an Expense with the bill's name dated after the previous due date, up to the next one.
-// Read from transactions (the source of truth); nothing is stored on the bill.
-function billPayment(plugin, res, b) {
-  const nd = (res.fields.get(b.path) || {}).next_due; if (!nd) return null;
-  const next = HQCore.parseDate(nd), f = b.fm.frequency;
-  const prev = freqDays(f) ? new Date(next.getTime() - freqDays(f) * DAY_MS) : freqMonths(f) ? HQCore.addMonths(next, -freqMonths(f)) : null;
-  const name = billName(b).trim().toLowerCase();
-  // Counts for the coming due date only in the second half of the cycle; earlier is a late payment for the last one
-  const from = prev ? new Date(prev.getTime() + (next - prev) / 2) : null;
-  const hits = plugin.records.transactions.filter((t) => t.fm.type === 'Expense' && String(t.fm.description || '').trim().toLowerCase().startsWith(name) && t.fm.date)
-    .filter((t) => { const d = HQCore.parseDate(t.fm.date); return d <= next && (!from || d > from); })
-    .sort((a, c) => String(c.fm.date).localeCompare(String(a.fm.date)));
-  return hits[0] || null;
-}
-function payBill(plugin, b) {
-  new PrefilledTxnModal(plugin, { type: 'Expense', amount: blank(b.fm.amount) ? '' : String(b.fm.amount), description: billName(b), account: first(b.fm.pay_from) || null, category: first(b.fm.budget_category) || null, date: todayStr(), notes: '' }, `Pay ${billName(b)}`).open();
-}
-class BillModal extends Modal {
-  constructor(plugin, rec) {
-    super(plugin.app); this.plugin = plugin; this.rec = rec || null; const f = rec ? rec.fm : {};
-    this.v = { bill: f.bill || f.title || '', amount: blank(f.amount) ? '' : String(f.amount), frequency: f.frequency || 'Monthly', first_due: f.first_due || todayStr(), pay_from: first(f.pay_from) || window.localStorage.getItem('hq-last-account') || null, budget_category: first(f.budget_category), active: rec ? f.active === true : true, notes: f.notes || '' };
-  }
-  onOpen() { modalBase(this, this.rec ? 'Edit bill' : 'Add bill'); this.draw(); }
-  draw() {
-    const c = this.contentEl; c.empty(); const v = this.v, R = this.plugin.records;
-    new Setting(c).setName('Name').addText((x) => { x.setPlaceholder('e.g. Phone plan').setValue(v.bill).onChange((s) => (v.bill = s)); window.setTimeout(() => x.inputEl.focus(), 30); });
-    new Setting(c).setName(amountLabel('Amount')).addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = '0.01'; x.setValue(v.amount).onChange((s) => (v.amount = s)); });
-    new Setting(c).setName('Repeats').addDropdown((d) => { for (const f of FREQS) d.addOption(f, f); d.setValue(v.frequency).onChange((s) => (v.frequency = s)); });
-    new Setting(c).setName(this.rec ? 'First due date' : 'Next due date').setDesc('Later due dates follow from this and how often it repeats').addText((x) => { x.inputEl.type = 'date'; x.setValue(v.first_due).onChange((s) => (v.first_due = s)); });
-    new Setting(c).setName('Pay from').addDropdown((d) => { d.addOption('', '—'); for (const [r, l] of options(R.accounts.filter((a) => a.fm.kind !== 'Receivable'), 'account')) d.addOption(r.path, l); d.setValue(v.pay_from || '').onChange((s) => (v.pay_from = s || null)); });
-    new Setting(c).setName('Budget category').addDropdown((d) => { d.addOption('', '—'); for (const [r, l] of options(R.categories.filter((k) => k.fm.kind !== 'Income'), 'category')) d.addOption(r.path, l); d.setValue(v.budget_category || '').onChange((s) => (v.budget_category = s || null)); });
-    new Setting(c).setName('Active').setDesc('Paused bills stay listed but leave the calendar and budget').addToggle((t) => t.setValue(v.active).onChange((b) => (v.active = b)));
-    new Setting(c).setName('Notes').addText((x) => x.setValue(v.notes).onChange((s) => (v.notes = s)));
-    formFoot(this, c, this.rec ? 'Save' : 'Add bill', this.rec ? { del: () => { this.close(); deleteBill(this.plugin, this.rec); } } : {});
-  }
-  save(again) { return guardedSave(this, again); }
-  async _save() {
-    const P = this.plugin, v = this.v, R = P.records;
-    const name = v.bill.trim(); if (!name) { this.msg.setText('Give the bill a name.'); return; }
-    const amt = numOrNull(v.amount); if (!(amt > 0)) { this.msg.setText('Enter an amount greater than zero.'); return; }
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(v.first_due || '')) { this.msg.setText('Pick a due date.'); return; }
-    const acct = R.accounts.find((a) => a.path === v.pay_from), cat = R.categories.find((k) => k.path === v.budget_category);
-    const patch = { title: name, bill: name, amount: amt, frequency: v.frequency, first_due: v.first_due, active: v.active, pay_from: acct ? lk(acct.path, acct.fm.account || baseName(acct.path)) : null, budget_category: cat ? lk(cat.path, cat.fm.category || baseName(cat.path)) : null, notes: v.notes.trim() || null };
-    if (this.rec) {
-      await setFm(P, this.rec.path, patch);
-      const want = normalizePath(`${DB.bills}/${fileSafe(name)}.md`), f = fileOf(P, this.rec.path);
-      if (f && want !== f.path && !P.app.vault.getAbstractFileByPath(want)) await P.app.fileManager.renameFile(f, want);
-      toast(`Saved ${name}`); this.close(); return;
-    }
-    if (R.bills.some((b) => billName(b).toLowerCase() === name.toLowerCase())) { this.msg.setText(`There is already a bill called ${name}.`); return; }
-    await P.createRecord(DB.bills, name, Object.entries(patch).concat([['allDay', true]]));
-    toast(`Added ${name}`); this.close();
-  }
-}
-function deleteBill(P, b) {
-  new ConfirmModal(P, { title: `Delete ${billName(b)}?`, danger: true, confirm: 'Delete bill', body: ['The bill leaves the list and the calendar. Past payments stay as transactions.', 'To stop it for a while instead, use Pause.'], note: 'Recoverable from the trash', run: async () => { await trash(P, [b.path]); toast(`Deleted ${billName(b)}`); } }).open();
-}
-function billMenu(plugin, res, b, m) {
-  const paid = billPayment(plugin, res, b);
-  menuItem(m, paid ? 'Log another payment…' : 'Pay…', 'banknote', () => payBill(plugin, b));
-  if (paid) menuItem(m, 'Open the payment', 'receipt', () => new TxnEditModal(plugin, paid).open());
-  menuItem(m, 'Edit…', 'pencil', () => new BillModal(plugin, b).open());
-  menuItem(m, b.fm.active !== true ? 'Resume' : 'Pause', b.fm.active !== true ? 'play' : 'pause', () => setFmUndoable(plugin, b.path, { active: b.fm.active !== true }, b.fm.active !== true ? `Resumed ${billName(b)}` : `Paused ${billName(b)}`));
-  menuItem(m, 'Open note', 'file-text', () => plugin.open(b.path));
-  m.addSeparator();
-  menuItem(m, 'Delete…', 'trash-2', () => deleteBill(plugin, b), { warning: true });
-}
-// A bill's state in words: paid, due, overdue, paused
-function billState(plugin, res, b, today) {
-  const f = res.fields.get(b.path) || {};
-  if (b.fm.active !== true) return { text: 'Paused', cls: 'is-paused' };
-  const paid = billPayment(plugin, res, b);
-  if (paid) return { text: `Paid ${shortDate(HQCore.parseDate(paid.fm.date), today, { plain: true })}`, cls: 'is-paid', paid };
-  if (!f.next_due) return { text: 'No due date', cls: 'is-none' };
-  const d = HQCore.parseDate(f.next_due), n = Math.round((d - today) / DAY_MS);
-  return { text: n < 0 ? `${-n}d overdue` : n === 0 ? 'Due today' : n === 1 ? 'Due tomorrow' : `Due ${shortDate(d, today, { plain: true })}`, cls: n < 0 ? 'is-late' : n <= 1 ? 'is-soon' : '', due: d };
-}
-
-RENDER.bills = function (el, plugin, res) {
-  const R = plugin.records, F = res.fields, today = HQCore.parseDate(todayStr());
-  const bills = R.bills.slice().sort((a, b) => (a.fm.active === false) - (b.fm.active !== true) || String((F.get(a.path) || {}).next_due || '9999').localeCompare(String((F.get(b.path) || {}).next_due || '9999')));
-  const monthly = R.bills.reduce((s, b) => s + (Number((F.get(b.path) || {}).monthly_equivalent) || 0), 0);
-  const unpaid = bills.filter((b) => { const s = billState(plugin, res, b, today); return s.due && s.due - today <= 7 * DAY_MS; });
-  lede(el, [[`${money(monthly)} a month`, 'hq-strong'], `${bills.filter((b) => b.fm.active === true).length} active`, unpaid.length ? `${unpaid.length} due in the next 7 days` : 'nothing due this week']);
-  if (!bills.length) { emptyState(el, 'No bills yet. Add the ones that repeat: rent, a phone plan, subscriptions. Paying one logs a normal expense.', ['Add bill', () => new BillModal(plugin).open()]); return; }
-  const list = el.createDiv({ cls: 'hq-blist' });
-  for (const b of bills) {
-    const st = billState(plugin, res, b, today);
-    const row = list.createDiv({ cls: 'hq-brow ' + st.cls });
-    const main = row.createDiv({ cls: 'hq-brow-main' });
-    const nm = main.createEl('button', { cls: 'hq-brow-name', text: billName(b), attr: { title: 'Edit bill' } }); nm.addEventListener('click', () => new BillModal(plugin, b).open());
-    main.createSpan({ cls: 'hq-brow-meta', text: [b.fm.frequency, linkLabel(((plugin.app.metadataCache.getFileCache(b.file) || {}).frontmatter || {}).pay_from)].filter(Boolean).join(' · ') });
-    row.createSpan({ cls: 'hq-brow-state', text: st.text });
-    row.createSpan({ cls: 'hq-brow-amt hq-num', text: money(Number(b.fm.amount) || 0) });
-    const acts = row.createDiv({ cls: 'hq-brow-acts' });
-    if (b.fm.active === true && !st.paid) { const p = acts.createEl('button', { cls: 'hq-textbtn hq-pay', text: 'Pay', attr: { title: `Log a ${money(Number(b.fm.amount) || 0)} expense for ${billName(b)}` } }); p.addEventListener('click', () => payBill(plugin, b)); }
-    moreButton(acts, `More for ${billName(b)}`, (m) => billMenu(plugin, res, b, m));
-    rowMenu(row, (m) => billMenu(plugin, res, b, m));
-  }
-};
-
-// ---------- savings goals ----------
-class GoalModal extends Modal {
-  constructor(plugin, rec) { super(plugin.app); this.plugin = plugin; this.rec = rec || null; const f = rec ? rec.fm : {}; this.v = { goal: f.goal || '', target: blank(f.target) ? '' : String(f.target), deadline: f.deadline || '' }; }
-  onOpen() { modalBase(this, this.rec ? 'Edit goal' : 'Add savings goal'); this.draw(); }
-  draw() {
-    const c = this.contentEl; c.empty(); const v = this.v;
-    new Setting(c).setName('Goal').addText((x) => { x.setPlaceholder('e.g. Laptop').setValue(v.goal).onChange((s) => (v.goal = s)); window.setTimeout(() => x.inputEl.focus(), 30); });
-    new Setting(c).setName(amountLabel('Target')).addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = '0.01'; x.setValue(v.target).onChange((s) => (v.target = s)); });
-    new Setting(c).setName('Deadline').setDesc('Optional. With one, the page shows how much to save each month').addText((x) => { x.inputEl.type = 'date'; x.setValue(v.deadline).onChange((s) => (v.deadline = s)); });
-    formFoot(this, c, this.rec ? 'Save' : 'Add goal', this.rec ? { del: () => { this.close(); deleteGoal(this.plugin, this.rec); } } : {});
-  }
-  save(again) { return guardedSave(this, again); }
-  async _save() {
-    const P = this.plugin, v = this.v; const name = v.goal.trim();
-    if (!name) { this.msg.setText('Name the goal.'); return; }
-    const tgt = numOrNull(v.target); if (v.target !== '' && !(tgt > 0)) { this.msg.setText('The target must be an amount greater than zero.'); return; }
-    const patch = { goal: name, target: tgt, deadline: v.deadline || null };
-    if (this.rec) { await setFm(P, this.rec.path, patch); toast(`Saved ${name}`); this.close(); return; }
-    if (P.records.goals.some((g) => String(g.fm.goal || '').toLowerCase() === name.toLowerCase())) { this.msg.setText(`There is already a goal called ${name}.`); return; }
-    await P.createRecord(DB.goals, name, Object.entries(patch)); toast(`Added ${name}`); this.close();
-  }
-}
-function deleteGoal(P, g) {
-  const used = P.records.transactions.filter((t) => first(t.fm.savings_goal) === g.path);
-  if (used.length) { new ConfirmModal(P, { title: `${g.fm.goal || baseName(g.path)} has ${used.length} savings ${used.length === 1 ? 'transaction' : 'transactions'}`, body: ['Deleting it would leave those transactions pointing at nothing, and the money set aside would no longer add up. Withdraw the money to zero first, or keep the goal.'], confirm: 'OK', run: async () => {} }).open(); return; }
-  new ConfirmModal(P, { title: `Delete ${g.fm.goal || baseName(g.path)}?`, danger: true, confirm: 'Delete goal', body: 'It has no transactions, so nothing else changes.', note: 'Recoverable from the trash', run: async () => { await trash(P, [g.path]); toast('Goal deleted'); } }).open();
-}
-const goalMove = (plugin, g, type) => new PrefilledTxnModal(plugin, { type, savings_goal: g.path, description: `${type === 'Savings Deposit' ? 'To' : 'From'} ${g.fm.goal || baseName(g.path)}` }, `${type === 'Savings Deposit' ? 'Add to' : 'Take from'} ${g.fm.goal || baseName(g.path)}`).open();
-function goalMenu(plugin, g, m) {
-  menuItem(m, 'Add money…', 'plus', () => goalMove(plugin, g, 'Savings Deposit'));
-  const saved = ((plugin.result && plugin.result.fields.get(g.path)) || {}).current_saved || 0;
-  menuItem(m, 'Take money out…', 'minus', () => goalMove(plugin, g, 'Savings Withdrawal'), { disabled: saved <= 0 });
-  menuItem(m, 'Edit…', 'pencil', () => new GoalModal(plugin, g).open());
-  menuItem(m, 'Open note', 'file-text', () => plugin.open(g.path));
-  m.addSeparator();
-  menuItem(m, 'Delete…', 'trash-2', () => deleteGoal(plugin, g), { warning: true });
-}
-RENDER.goals = function (el, plugin, res) {
-  const R = plugin.records, F = res.fields;
-  const goals = R.goals.filter((g) => g.fm.goal || (F.get(g.path) || {}).current_saved).sort((a, b) => ((F.get(b.path) || {}).current_saved || 0) - ((F.get(a.path) || {}).current_saved || 0));
-  const total = goals.reduce((s, g) => s + ((F.get(g.path) || {}).current_saved || 0), 0);
-  if (!goals.length) { emptyState(el, 'No savings goals yet. Add one, then use Add money to set money aside for it.', ['Add goal', () => new GoalModal(plugin).open()]); return; }
-  lede(el, [[`${money(total)} set aside`, 'hq-strong'], `across ${goals.length} ${goals.length === 1 ? 'goal' : 'goals'}`, 'still in your accounts, not free to spend']);
-  const list = el.createDiv({ cls: 'hq-glist' });
-  for (const g of goals) {
-    const f = F.get(g.path) || {}, name = g.fm.goal || 'Untitled goal', tgt = Number(g.fm.target) || 0;
-    const row = list.createDiv({ cls: 'hq-grow' });
-    const main = row.createDiv({ cls: 'hq-grow-main' });
-    const nm = main.createEl('button', { cls: 'hq-brow-name', text: name, attr: { title: 'Edit goal' } }); nm.addEventListener('click', () => new GoalModal(plugin, g).open());
-    const sub = [tgt ? `${money(f.current_saved || 0)} of ${money(tgt)}` : `${money(f.current_saved || 0)} saved`, g.fm.deadline ? `by ${fmtDate(HQCore.parseDate(g.fm.deadline), { month: 'short', day: 'numeric', year: 'numeric' })}` : null, f.monthly_saving_needed && /\d/.test(f.monthly_saving_needed) && f.goal_status === HQCore.GOAL.ACTIVE ? `${f.monthly_saving_needed} a month` : f.goal_status && f.goal_status !== HQCore.GOAL.ACTIVE ? f.goal_status : null].filter(Boolean);
-    main.createSpan({ cls: 'hq-brow-meta', text: sub.join(' · ') });
-    const bar = row.createDiv({ cls: 'hq-gbar', attr: { role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.max(0, Math.min(100, f.progress_pct || 0))), 'aria-label': `${name} progress` } });
-    bar.createDiv({ cls: 'hq-gbar-fill' }).style.width = `${Math.max(0, Math.min(100, f.progress_pct || 0))}%`;
-    row.createSpan({ cls: 'hq-brow-amt hq-num', text: tgt ? `${Math.max(0, f.progress_pct || 0)}%` : '' });
-    const acts = row.createDiv({ cls: 'hq-brow-acts' });
-    const add = acts.createEl('button', { cls: 'hq-textbtn', text: 'Add money' }); add.addEventListener('click', () => goalMove(plugin, g, 'Savings Deposit'));
-    moreButton(acts, `More for ${name}`, (m) => goalMenu(plugin, g, m));
-    rowMenu(row, (m) => goalMenu(plugin, g, m));
-  }
-};
-
-// ---------- calendar: right-click an event that is an HQ task or bill ----------
-function calendarMenus(plugin) {
-  plugin.registerDomEvent(document, 'contextmenu', (e) => {
-    const ev = e.target.closest && e.target.closest('.fc-event[data-event-id]'); if (!ev || !plugin.records || !plugin.result) return;
-    let path = null;
-    plugin.app.workspace.iterateAllLeaves((leaf) => { const c = leaf.view && leaf.view.fullCalendarView; if (path || !c || typeof c.getEventById !== 'function') return; try { const x = c.getEventById(ev.getAttribute('data-event-id')); const uid = x && x.extendedProps && x.extendedProps.uid; if (uid) path = String(uid); } catch (err) { /* ignore */ } });
-    if (!path) return; // not one of ours: Full Calendar's own menu stays
-    const t = plugin.records.tasks.find((x) => x.path === path), b = plugin.records.bills.find((x) => x.path === path);
-    if (!t && !b) return;
-    e.preventDefault(); e.stopPropagation();
-    const m = new Menu();
-    if (t) taskMenu(plugin, t, m); else billMenu(plugin, plugin.result, b, m);
-    m.showAtMouseEvent(e);
-  }, { capture: true });
 }

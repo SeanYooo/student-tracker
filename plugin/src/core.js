@@ -123,9 +123,10 @@ function gradeFor(pct100, courseFm, grading) {
   const cuts = cutoffsFor(courseFm, grading);
   const rows = grading.scale;
   if (!rows.length) return '';
+  // The sliver added below undoes computer rounding: exactly 83 can come out as 82.99999999999999
   for (let i = 0; i < rows.length - 1; i++) {
     if (cuts[i] === null) return '';
-    if (pct100 >= cuts[i]) return rows[i].label;
+    if (pct100 + 1e-9 >= cuts[i]) return rows[i].label;
   }
   return rows[rows.length - 1].label;
 }
@@ -162,6 +163,8 @@ function honorsFor(avg, grading) {
 // =====================================================================
 // ACADEMICS
 // =====================================================================
+// A score counts only when both numbers can be read. "88/100", "85%" or "abs" typed as the score is not a zero.
+const isScored = (f) => realNum(f.raw_score) && num(f.total_score) > 0;
 function computeAcademics(R, now, out, cfg) {
   const grading = cfg.grading;
   const courses = Object.fromEntries(R.courses.map((r) => [r.path, r]));
@@ -172,7 +175,7 @@ function computeAcademics(R, now, out, cfg) {
   for (const t of R.tasks) {
     const f = t.fm;
     // A score counts once it is entered and the total is above zero; a blank score is never zero
-    const graded = !isBlank(f.raw_score) && num(f.total_score) > 0;
+    const graded = isScored(f);
     const pctGraded = graded ? num(f.raw_score) / num(f.total_score) : 0;
     const capped = graded ? Math.min(pctGraded, 1) : 0;
     T[t.path] = { t, graded, pctGraded, capped, done: f.done === true, course: first(f.course), component: first(f.component) };
@@ -187,7 +190,7 @@ function computeAcademics(R, now, out, cfg) {
     const weightedScore = gradedCount > 0 ? Math.min(avg * weight, weight) : 0; // what it adds to the projection
     const actual = taskCount > 0 ? (weight / taskCount) * sum(tasks, (x) => x.capped) : 0; // points earned so far
     const weightCounted = gradedCount > 0 ? weight : 0;
-    C[g.path] = { weight, taskCount, actual, weightedScore, weightCounted, course: first(g.fm.course) };
+    C[g.path] = { weight, taskCount, gradedCount, actual, weightedScore, weightCounted, course: first(g.fm.course) };
     out.set(g.path, {
       task_count: taskCount, graded_count: gradedCount,
       avg_pct: round6(avg), avg_score: gradedCount > 0 ? pct2(avg) : '',
@@ -202,7 +205,7 @@ function computeAcademics(R, now, out, cfg) {
     const compWeight = comp ? comp.weight : 0, compTasks = comp ? comp.taskCount : 0;
     let days = '', daysUntil = null;
     if (x.done) days = 'Done';
-    else if (f.date) {
+    else if (parseDate(f.date)) { // a date that cannot be read counts as no date
       daysUntil = dayDiff(parseDate(f.date), now);
       days = daysUntil < 0 ? 'Overdue' : daysUntil === 0 ? 'Due today' : daysUntil === 1 ? 'Due tomorrow' : daysUntil + ' days';
     } else days = 'No date';
@@ -216,13 +219,14 @@ function computeAcademics(R, now, out, cfg) {
     });
   }
   // ---- Courses ----
-  const CO = {};
+  const CO = {}, parts = new Map();
   for (const c of R.courses) {
     const f = c.fm;
     const tasks = Object.values(T).filter((x) => x.course === c.path);
     const cmp = Object.values(C).filter((x) => x.course === c.path);
     const sumActual = sum(cmp, (x) => x.actual), sumWeighted = sum(cmp, (x) => x.weightedScore), sumWeightCounted = sum(cmp, (x) => x.weightCounted);
     const live = sumWeightCounted > 0 ? sumWeighted / sumWeightCounted : 0; // projected
+    parts.set(c.path, gradeParts(cmp));
     const calcGrade = sumWeightCounted > 0 && hasCutoffs(f, grading) ? gradeFor(live * 100, f, grading) : '';
     const withdrawn = f.status === 'Withdrawn';
     const official = isBlank(f.official_grade) ? '' : String(f.official_grade).trim();
@@ -255,7 +259,18 @@ function computeAcademics(R, now, out, cfg) {
     out.set(t.path, v);
     terms.push({ path: t.path, term: t.fm.term, ...v, next_name: h.next ? h.next.name : '', next_threshold: h.next ? h.next.threshold : null, gap: h.next && average !== null ? r2(Math.abs(h.next.threshold - average)) : null });
   }
+  terms.parts = parts;
   return terms;
+}
+// Where the whole course grade stands, as shares of 1: earned for good, still open, and gone.
+// Work not scored yet, components with no items and weight not entered yet all count as open.
+function gradeParts(cmp) {
+  const total = sum(cmp, (x) => x.weight);
+  if (!cmp.length) return { locked: null, open: null, lost: null, best: null, note: 'No grade components yet.' };
+  if (total > 1.000001) return { locked: null, open: null, lost: null, best: null, note: `Weights add up to ${pct2(total)}, more than 100%.` };
+  const locked = sum(cmp, (x) => x.actual);
+  const open = sum(cmp, (x) => (x.taskCount ? (x.weight * (x.taskCount - x.gradedCount)) / x.taskCount : x.weight)) + (1 - total);
+  return { locked: round6(locked), open: round6(open), lost: round6(Math.max(0, 1 - locked - open)), best: round6(locked + open), note: total < 0.999999 ? `${pct2(1 - total)} of the grade has no component yet.` : '' };
 }
 
 // =====================================================================
@@ -476,13 +491,250 @@ function computeAll(R, now, cfg) {
   const out = new Map();
   const terms = computeAcademics(R, now, out, c);
   const dashboard = computeFinance(R, now, out, c);
-  return { fields: out, terms, dashboard };
+  const parts = terms.parts; delete terms.parts; // display only: never written into notes
+  return { fields: out, terms, dashboard, parts };
 }
 
 // Date-relative values: recalculated on every render, never written into notes
 const VOLATILE = { tasks: ['days_left', 'days_until'], bills: ['days_until_due', 'due_status', 'due_within_7_days'] };
 
+// =====================================================================
+// CLASS TIMES AND ABSENCES
+// =====================================================================
+const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const clock24 = (m) => `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
+function clockText(m, use12h) {
+  if (!use12h) return clock24(m);
+  const h = Math.floor(m / 60);
+  return `${h % 12 || 12}:${pad(m % 60)} ${h < 12 ? 'AM' : 'PM'}`;
+}
+const formatMeeting = (m) => `${DAY_NAMES[m.day]} ${clock24(m.start)}-${clock24(m.end)}${m.room ? `, ${m.room}` : ''}`;
+// A course's class_times: "Tue 09:30-11:00, A102". Also reads "Tue/Thu 9:30 AM - 11:00 AM".
+// A line that could mean two things is returned as a problem, not guessed.
+function parseMeetings(v) {
+  const meetings = [], problems = [];
+  for (const line of listOf(v)) {
+    const m = /^([a-z]+(?:\s*[/&+]\s*[a-z]+)*)\.?\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:-|–|to)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:,\s*(.*))?$/i.exec(line);
+    const days = m ? m[1].split(/[/&+]/).map((d) => { const t = d.trim().toLowerCase(); return t.length < 3 ? -1 : ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'].findIndex((n) => n.startsWith(t) || (t === 'tues' && n === 'tuesday') || (t === 'thurs' && n === 'thursday')); }) : [];
+    if (!m || days.includes(-1)) { problems.push(`"${line}" should look like "Tue 09:30-11:00, Room 102".`); continue; }
+    const ap2 = (m[7] || '').toLowerCase(), ap1 = (m[4] || '').toLowerCase();
+    const mins = (h, mi, ap) => { let x = Number(h); if (Number(mi || 0) > 59 || x > (ap ? 12 : 24) || (ap && x < 1)) return NaN; if (ap === 'pm' && x < 12) x += 12; if (ap === 'am' && x === 12) x = 0; return x * 60 + Number(mi || 0); };
+    const end = mins(m[5], m[6], ap2);
+    let start = mins(m[2], m[3], ap1 || ap2);
+    if (!ap1 && ap2 === 'pm' && start >= end) start = mins(m[2], m[3], 'am'); // "11:00 - 1:00 PM"
+    if (!ap1 && !ap2 && start < 360 && m[2].length < 2) { problems.push(`"${line}": add AM or PM.`); continue; }
+    if (!(end > start) || end > 1440) { problems.push(`"${line}": the end time should be after the start time.`); continue; }
+    for (const day of days) meetings.push({ day, start, end, room: (m[8] || '').trim() });
+  }
+  meetings.sort((a, b) => ((a.day + 6) % 7) - ((b.day + 6) % 7) || a.start - b.start);
+  return { meetings, problems };
+}
+// Classes on one date, for courses that are running then
+function classesOn(courses, date, terms) {
+  const day = startOfDay(date), byPath = new Map((terms || []).map((t) => [t.path, t.fm])), out = [];
+  for (const c of courses) {
+    if (['Withdrawn', 'Completed'].includes(c.fm.status)) continue;
+    const t = byPath.get((Array.isArray(c.fm.term) ? c.fm.term : [])[0]);
+    if (t) {
+      const s = parseDate(t.start), e = parseDate(t.end);
+      if ((s && day < s) || (e && day > e)) continue;
+      if (!s && !e && ['Completed', 'Planned'].includes(t.status)) continue;
+    }
+    for (const m of parseMeetings(c.fm.class_times).meetings) if (m.day === day.getDay()) out.push({ path: c.path, code: c.fm.course_code || '', start: m.start, end: m.end, room: m.room });
+  }
+  return out.sort((a, b) => a.start - b.start || a.end - b.end);
+}
+// The next class to start, looking up to a week ahead
+function nextClass(courses, now, terms) {
+  const mins = now.getHours() * 60 + now.getMinutes();
+  for (let i = 0; i <= 7; i++) {
+    const d = addDays(startOfDay(now), i), hit = classesOn(courses, d, terms).find((c) => i > 0 || c.start > mins);
+    if (hit) return Object.assign({ date: d }, hit);
+  }
+  return null;
+}
+// Absences are a list of dates on the course; the limit is the most the school allows, typed by the student
+function absenceInfo(fm) {
+  const dates = [...new Set(listOf(fm.absences).map((x) => x.slice(0, 10)).filter((x) => parseDate(x)))].sort();
+  const limit = realNum(fm.absence_limit) && Number(fm.absence_limit) >= 0 ? Number(fm.absence_limit) : null, used = dates.length;
+  const left = limit === null ? null : limit - used;
+  return { used, limit, left: left === null ? null : Math.max(0, left), state: limit === null ? 'none' : left < 0 ? 'over' : left <= 1 && used > 0 ? 'near' : 'ok', dates };
+}
+
+// =====================================================================
+// MONEY PER DAY AND REPEAT EXPENSES
+// =====================================================================
+const ALLOWANCE_EVERY = ['Weekly', 'Every 2 weeks', 'Monthly'];
+// Money that can be spent each day until the next allowance: what is free now, minus bills due before
+// that day, over the days left (today counts, the allowance day does not). Rounded down.
+// bills: [{ amount, first_due, frequency, active, paid, missed }], where paid means the coming due date is already
+// paid, and missed is the date of a repeating bill that has passed without a payment (see missedDue).
+function dailyMoney(o) {
+  const today = startOfDay(o.now), no = (why) => ({ perDay: null, why });
+  let next = parseDate(o.nextAllowance); if (!next) return no('no-date');
+  if (dayDiff(next, today) <= 0) {
+    if (!ALLOWANCE_EVERY.includes(o.every)) return no('passed');
+    next = nextDue(next, o.every, addDays(today, 1));
+  }
+  const days = dayDiff(next, today), due = [];
+  for (const b of o.bills || []) {
+    if (b.active !== true || !(num(b.amount) > 0)) continue;
+    if (b.missed) due.push({ name: b.name || '', date: b.missed, amount: num(b.amount) });
+    let d = nextDue(parseDate(b.first_due), b.frequency, today), first = true;
+    while (d && dayDiff(d, next) < 0) {
+      if (!(first && b.paid)) due.push({ name: b.name || '', date: ymd(d), amount: num(b.amount) });
+      first = false;
+      if (!b.frequency || b.frequency === 'One-time') break;
+      const after = nextDue(parseDate(b.first_due), b.frequency, addDays(d, 1));
+      if (!after || dayDiff(after, d) <= 0) break;
+      d = after;
+    }
+  }
+  const billsDue = r2(sum(due, (x) => x.amount)), left = r2(num(o.free) - billsDue);
+  return { perDay: left > 0 ? Math.floor((left / days) * 100 + 1e-6) / 100 : 0, short: left < 0 ? -left : 0, left, free: r2(num(o.free)), billsDue, bills: due, days, until: ymd(next), why: '' };
+}
+// The last due date of a repeating bill, if it has passed and no payment matches it; otherwise null.
+// A payment belongs to the due date it is closest to, so halfway to the next one this lets go.
+function missedDue(firstDue, frequency, payments, now) {
+  const start = parseDate(firstDue), today = startOfDay(now), len = { Weekly: 7, 'Every 2 weeks': 14, Monthly: 31, 'Every 3 months': 92, 'Every 6 months': 184, Yearly: 366 }[frequency];
+  if (!start || !len || dayDiff(today, start) <= 0) return null;
+  const after = (d) => nextDue(start, frequency, addDays(d, 1));
+  let last = nextDue(start, frequency, addDays(today, -len)), next = after(last);
+  while (dayDiff(next, today) < 0) { last = next; next = after(last); }
+  const half = dayDiff(next, last) / 2;
+  if (dayDiff(last, today) >= 0 || dayDiff(today, last) > half) return null;
+  return payments.some((p) => { const d = parseDate(p); return d && Math.abs(dayDiff(d, last)) <= half; }) ? null : ymd(last);
+}
+// The last day any money was logged, and how many days ago
+function lastLogged(transactions, now) {
+  const today = ymd(now), ds = transactions.map((t) => t.fm.date && parseDate(t.fm.date)).filter(Boolean).map(ymd).filter((d) => d <= today).sort();
+  const d = ds.pop(); return d ? { date: d, days: dayDiff(startOfDay(now), parseDate(d)) } : null;
+}
+// Expenses logged at least twice in the last 60 days, most often first, with the latest amount.
+// Needing two keeps a one-off laptop from becoming a button. skip: lower-case names to leave out (bills).
+function repeatExpenses(transactions, now, o) {
+  const opt = Object.assign({ n: 3, days: 60, skip: [] }, o), today = startOfDay(now), by = new Map();
+  for (const t of transactions) {
+    const d = parseDate(t.fm.date), name = String(t.fm.description || '').trim();
+    if (t.fm.type !== 'Expense' || !name || !d || txnDerived(t).fix !== FIX.OK) continue;
+    const ago = dayDiff(today, d); if (ago < 0 || ago > opt.days || opt.skip.some((s) => s && name.toLowerCase().startsWith(s))) continue;
+    const key = [name.toLowerCase(), t.fm.category[0], t.fm.account[0]].join('|'), g = by.get(key) || { count: 0, last: null };
+    g.count++; const at = ymd(d); if (!g.last || at >= g.last) { g.last = at; g.description = name; g.amount = num(t.fm.amount); g.category = t.fm.category[0]; g.account = t.fm.account[0]; g.path = t.path; }
+    by.set(key, g);
+  }
+  return [...by.values()].filter((g) => g.count >= 2).sort((a, b) => b.count - a.count || (a.last < b.last ? 1 : a.last > b.last ? -1 : a.description.localeCompare(b.description))).slice(0, opt.n);
+}
+
+// =====================================================================
+// SETTINGS NOTE
+// The settings every device must share live in one readable note in the vault.
+// noteFromSettings writes it, settingsFromNote reads it back strictly: anything
+// unclear is reported as a problem and nothing is guessed.
+// =====================================================================
+const NOTE_VERSION = 1;
+const WEEKDAYS = ['Sunday', 'Monday'];
+const PRESET_KEYS = ['gpa4', 'gwa', 'percentage', 'qpi', 'custom'];
+const TERM_KEYS = ['semesters', 'trimesters', 'quarters', 'custom'];
+const realNum = (v) => v !== null && v !== undefined && String(v).trim() !== '' && typeof v !== 'boolean' && isFinite(Number(v));
+const listOf = (v) => (Array.isArray(v) ? v : isBlank(v) ? [] : [v]).map((x) => String(x).trim()).filter(Boolean);
+
+// The part of the settings that decides grades, in a fixed order, and a short check value for it.
+// The plugin stamps the check when it saves; a note edited by hand no longer matches, so the change is confirmed first.
+function gradingKey(s) {
+  const g = s.grading;
+  return JSON.stringify([s.gradingPreset, g.kind, g.averageName || '', g.higherIsBetter !== false, Number.isInteger(g.decimals) ? g.decimals : 2,
+    g.kind === 'percentage' ? [] : (g.scale || []).filter((r) => r.label).map((r) => [r.label, Number(r.points) || 0, realNum(r.min) ? Number(r.min) : null]),
+    g.dropped || [], (g.honors || []).filter((h) => h && h.name).map((h) => [String(h.name), realNum(h.threshold) ? Number(h.threshold) : null]),
+    g.kind === 'percentage' && realNum(g.passMark) ? Number(g.passMark) : null]);
+}
+function gradingCheck(s) {
+  let h = 5381; const t = gradingKey(s);
+  for (let i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0;
+  return 'v1-' + h.toString(36);
+}
+function noteFromSettings(s) {
+  const g = s.grading, pct = g.kind === 'percentage';
+  const out = {
+    tracker_settings: NOTE_VERSION, school: s.schoolName || null,
+    grading_system: s.gradingPreset, grading_kind: g.kind, average_name: g.averageName || 'Average',
+    higher_is_better: g.higherIsBetter !== false, decimals: Number.isInteger(g.decimals) ? g.decimals : 2,
+  };
+  if (pct) out.pass_mark = realNum(g.passMark) ? Number(g.passMark) : null;
+  else out.grade_scale = (g.scale || []).filter((r) => r.label).map((r) => `${r.label} = ${Number(r.points) || 0}${realNum(r.min) ? `, from ${Number(r.min)}` : ''}`);
+  out.withdrawal_grades = (g.dropped || []).slice();
+  out.honors = (g.honors || []).filter((h) => h && h.name).map((h) => (realNum(h.threshold) ? `${h.name} = ${Number(h.threshold)}` : String(h.name)));
+  Object.assign(out, {
+    term_structure: s.termPreset, terms: s.termPeriods.slice(), term_name: s.termName, year_spans_two: s.yearSpans !== false,
+    currency: s.currency || null, region: s.locale || null, week_starts_on: WEEKDAYS[s.weekStart] || WEEKDAYS[0], pasted_dates: s.datePaste === 'DMY' ? 'DMY' : 'MDY',
+    submission_types: s.submissionTypes.slice(), grading_check: gradingCheck(s),
+  });
+  return out;
+}
+// Returns { settings, problems, checked }. With any problem, settings is null: the caller keeps what it had.
+function settingsFromNote(fm) {
+  const bad = [], no = (t) => { bad.push(t); };
+  if (!fm || typeof fm !== 'object' || Array.isArray(fm)) return { settings: null, problems: ['The settings at the top of the note are missing or cannot be read.'], checked: false };
+  if (!realNum(fm.tracker_settings)) no('"tracker_settings" is missing.');
+  else if (Number(fm.tracker_settings) > NOTE_VERSION) return { settings: null, problems: ['This note was saved by a newer version of Student Tracker. Update the plugin on this device.'], checked: false, newer: true };
+  if (!PRESET_KEYS.includes(fm.grading_system)) no('"grading_system" should be one of: ' + PRESET_KEYS.join(', ') + '.');
+  if (!['letter', 'percentage'].includes(fm.grading_kind)) no('"grading_kind" should be letter or percentage.');
+  const bool = (k) => { if (typeof fm[k] !== 'boolean') no(`"${k}" should be true or false.`); return fm[k]; };
+  const oneOf = (k, list) => { if (!list.includes(fm[k])) no(`"${k}" should be one of: ${list.join(', ')}.`); return fm[k]; };
+  const higher = bool('higher_is_better'), spans = bool('year_spans_two');
+  const dec = fm.decimals; if (!realNum(dec) || !Number.isInteger(Number(dec)) || dec < 0 || dec > 3) no('"decimals" should be 0, 1, 2 or 3.');
+  const g = { kind: fm.grading_kind, averageName: String(fm.average_name || 'Average'), higherIsBetter: higher, decimals: Number(dec), scale: [], dropped: listOf(fm.withdrawal_grades), honors: [], passMark: null };
+  g.name = (GRADING_PRESETS[fm.grading_system] || { name: 'Custom' }).name;
+  if (fm.grading_kind === 'percentage') { if (!isBlank(fm.pass_mark)) { if (realNum(fm.pass_mark)) g.passMark = Number(fm.pass_mark); else no('"pass_mark" should be a number or blank.'); } }
+  else {
+    for (const line of listOf(fm.grade_scale)) {
+      const m = /^(.+?)\s*=\s*(-?\d+(?:\.\d+)?)(?:\s*,\s*from\s+(-?\d+(?:\.\d+)?)\s*%?)?$/.exec(line);
+      if (!m) { no(`Grade scale line "${line}" should look like "A = 4" or "A = 4, from 93".`); continue; }
+      if (g.scale.some((r) => r.label.toUpperCase() === m[1].toUpperCase())) no(`Grade "${m[1]}" is listed twice.`);
+      const r = { label: m[1], points: Number(m[2]) }; if (m[3] !== undefined) r.min = Number(m[3]);
+      g.scale.push(r);
+    }
+    if (g.scale.length < 2) no('"grade_scale" needs at least two grades.');
+  }
+  for (const line of listOf(fm.honors)) {
+    const m = /^(.+?)\s*=\s*(-?\d+(?:\.\d+)?)$/.exec(line);
+    if (m) g.honors.push({ name: m[1], threshold: Number(m[2]) }); else if (!line.includes('=')) g.honors.push({ name: line, threshold: null }); else no(`Honors line "${line}" should look like "Dean's list = 3.5".`);
+  }
+  const terms = listOf(fm.terms); if (!terms.length) no('"terms" needs at least one period.');
+  const cur = isBlank(fm.currency) ? '' : String(fm.currency).trim().toUpperCase(); if (cur && !/^[A-Z]{3}$/.test(cur)) no('"currency" should be a three-letter code such as PHP, or blank.');
+  const region = isBlank(fm.region) ? '' : String(fm.region).trim();
+  if (region) { try { new Intl.NumberFormat(region); } catch (e) { no('"region" should look like en-PH or en-US, or be blank.'); } }
+  const settings = {
+    schoolName: isBlank(fm.school) ? '' : String(fm.school), gradingPreset: fm.grading_system, grading: g,
+    termPreset: oneOf('term_structure', TERM_KEYS), termPeriods: terms, termName: isBlank(fm.term_name) ? '{period} {year}' : String(fm.term_name), yearSpans: spans,
+    currency: cur, locale: region, weekStart: Math.max(0, WEEKDAYS.indexOf(oneOf('week_starts_on', WEEKDAYS))), datePaste: oneOf('pasted_dates', ['MDY', 'DMY']), submissionTypes: listOf(fm.submission_types),
+  };
+  if (bad.length) return { settings: null, problems: bad, checked: false };
+  return { settings, problems: [], checked: fm.grading_check === gradingCheck(settings) };
+}
+// Do these settings agree with the grades already stored in the vault? Counts what agrees and what does not,
+// so settings from the wrong school are caught before they can change or blank a stored grade.
+// `edited` lists courses whose own cutoffs were just changed in their form, where losing a grade is expected.
+function gradesFit(R, grading, edited) {
+  let agree = 0; const clash = [];
+  for (const c of R.courses) {
+    const f = c.fm, name = f.course_code || c.path;
+    const label = isBlank(f.final_grade) ? '' : String(f.final_grade), gp = f.grade_points;
+    if (label && realNum(gp)) { const v = gradeValue(label, grading); if (v.counts && Math.abs(v.points - Number(gp)) < 0.005) agree++; else { clash.push(name); continue; } }
+    if (!isBlank(f.calc_grade)) {
+      // A stored grade that these settings could no longer give means their minimums are missing
+      const gone = grading.kind !== 'percentage' && realNum(f.live_pct) && !(edited && edited.has(c.path)) && gradeFor(Number(f.live_pct) * 100, f, grading) === '';
+      const ok = gone ? false : grading.kind === 'percentage' ? realNum(f.live_pct) && Math.abs(Number(f.calc_grade) - Number(f.live_pct) * 100) < 0.011 : gradeValue(f.calc_grade, grading).counts;
+      if (ok) agree++; else clash.push(name);
+    }
+  }
+  return { agree, clash };
+}
+// Sync tools leave copies such as "Lunch (Conflicted copy MacBook 202612231030).md". Counting one would double its amount.
+const isConflictCopy = (path) => /\([^(]*conflicted copy\b.*\)(?: \d+)?\.[a-z0-9]+$/i.test(String(path)) || /\.sync-conflict-\d{8}-\d{6}/.test(String(path));
+
 const HQCore = {
+  DAY_NAMES, clockText, formatMeeting, parseMeetings, classesOn, nextClass, absenceInfo, ALLOWANCE_EVERY, dailyMoney, missedDue, lastLogged, repeatExpenses,
+  isScored, NOTE_VERSION, noteFromSettings, settingsFromNote, gradingKey, gradingCheck, gradesFit, isConflictCopy,
   computeAll, defaultConfig, GRADING_PRESETS, parseCutoffs, formatCutoffs, cutoffsFor, gradeFor, gradeValue, hasCutoffs, isFailing, honorsFor,
   parseDate, ymd, ym, daysBetween, dayDiff, addMonths, monthsBetween, nextDue, txnDerived, plainMoney,
   BUDGET, GOAL, BILL, FIX, VOLATILE,

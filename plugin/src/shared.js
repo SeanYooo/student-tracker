@@ -143,7 +143,7 @@ function shareBanner(el, P, after) {
   if (s.state === 'newer') return; // nothing here may write the note
   if (s.problems.length) b.createEl('p', { cls: 'hq-hold-why', text: s.state === 'broken' ? s.problems.slice(0, 3).join(' ') : `Grades that do not match: ${s.problems.slice(0, 5).join(', ')}${s.problems.length > 5 ? ` and ${s.problems.length - 5} more` : ''}.` });
   const bar = b.createDiv({ cls: 'hq-hold-acts' });
-  const btn = (text, run, main) => { const x = bar.createEl('button', { cls: main ? 'mod-cta' : '', text }); x.addEventListener('click', async () => { x.disabled = true; try { await run(); } catch (e) { console.error(e); new Notice(e.problems ? `Not saved. ${e.message}` : 'Could not save the settings note'); } if (after) after(); }); };
+  const btn = (text, run, main) => { const x = bar.createEl('button', { cls: main ? 'mod-cta' : '', text }); x.addEventListener('click', async () => { x.disabled = true; try { await run(); } catch (e) { console.error(e); new Notice(e.problems ? `Not saved. ${e.message}` : 'Could not save the settings note'); } x.disabled = false; if (after) after(); }); };
   const known = CFG.noteSeen || CFG.onboarded;
   if (s.pending) btn(s.state === 'edited' ? 'Use the edited settings' : 'Use the settings in the note', async () => { await shareAdopt(P, s.pending); await P.saveSettings(true); }, !known);
   if (known) btn(s.state === 'missing' ? 'Put it back' : s.state === 'unknown' ? 'Use this device’s settings' : 'Keep the last working settings', () => P.saveSettings(true), true);

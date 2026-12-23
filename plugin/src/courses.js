@@ -301,9 +301,10 @@ function asmtRow(plugin, list, t, tf, today) {
   whenB.addEventListener('click', (e) => { e.stopPropagation(); changeTaskDate(plugin, t); });
   if (isHigh(t)) row.addClass('is-high');
   const sc = row.createDiv({ cls: 'hq-arow-score' });
-  cell(sc, { key: 'raw:' + t.path, value: t.fm.raw_score, type: 'number', label: `Score for ${t.fm.title}`, placeholder: wait ? 'score' : '–', col: 'raw', cls: 'num', commit: (s) => { const n = numOrNull(s); if (s.trim() !== '' && n === null) return rerender(plugin); return setFm(plugin, t.path, { raw_score: n }); } });
+  const rawIn = cell(sc, { key: 'raw:' + t.path, value: t.fm.raw_score, type: 'number', label: `Score for ${t.fm.title}`, placeholder: wait ? 'score' : '–', col: 'raw', cls: 'num', commit: (s) => { const n = numOrNull(s); if (s.trim() !== '' && n === null) return rerender(plugin); return setFm(plugin, t.path, { raw_score: n }); } });
   sc.createSpan({ cls: 'hq-unit', text: '/' });
-  cell(sc, { key: 'tot:' + t.path, value: t.fm.total_score, type: 'number', label: `Out of, for ${t.fm.title}`, placeholder: '–', col: 'tot', cls: 'num', commit: (s) => { const n = numOrNull(s); if (s.trim() !== '' && !(n > 0)) { new Notice('"Out of" must be greater than zero'); return rerender(plugin); } return setFm(plugin, t.path, { total_score: n }); } });
+  const totIn = cell(sc, { key: 'tot:' + t.path, value: t.fm.total_score, type: 'number', label: `Out of, for ${t.fm.title}`, placeholder: '–', col: 'tot', cls: 'num', commit: (s) => { const n = numOrNull(s); if (s.trim() !== '' && !(n > 0)) { new Notice('"Out of" must be greater than zero'); return rerender(plugin); } return setFm(plugin, t.path, { total_score: n }); } });
+  slashMoves(rawIn, totIn);
   // Score, or your estimate (marked ≈ and "est"), or a quiet way to add one; estimates never touch the note
   const est = graded ? null : estimateOf(t);
   if (est) row.addClass('has-est');
@@ -331,6 +332,9 @@ function asmtRow(plugin, list, t, tf, today) {
   }), name);
 }
 
+// A number box ignores "/", so 18/20 would become 1820. Typing it moves on to the "out of" box instead.
+function slashMoves(raw, total) { raw.addEventListener('keydown', (e) => { if (e.key !== '/') return; e.preventDefault(); total.focus(); if (total.select) total.select(); }); }
+
 // One quick-add row per course: pick the component, type a name, Enter
 function quickAdd(plugin, list, c, comps) {
   const row = list.createDiv({ cls: 'hq-arow hq-qa' });
@@ -345,6 +349,7 @@ function quickAdd(plugin, list, c, comps) {
   const r = cell(sc, { key: 'qa-raw:' + k, value: '', type: 'number', label: 'Score', placeholder: 'score', cls: 'num', commit: null });
   sc.createSpan({ cls: 'hq-unit', text: '/' });
   const tot = cell(sc, { key: 'qa-tot:' + k, value: '', type: 'number', label: 'Out of', placeholder: 'of', cls: 'num', commit: null });
+  slashMoves(r, tot);
   const go = async () => {
     const g = comps.find((x) => x.path === sel.value) || comps[0];
     const title = n.value.trim(); if (!title) { n.focus(); return; }

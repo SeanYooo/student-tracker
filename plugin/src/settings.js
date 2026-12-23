@@ -159,7 +159,7 @@ class TrackerSettingTab extends PluginSettingTab {
     try { await this.plugin.saveSettings(); } catch (e) {
       console.error(e); new Notice(e.problems ? `Not saved. ${e.message}` : 'Could not save the settings note', 8000);
       if (!e.problems) return;
-      const got = await shareRead(this.plugin); if (got && got.settings) Object.assign(CFG, got.settings);
+      if (this.plugin.goodSettings) Object.assign(CFG, deepCopy(this.plugin.goodSettings));
       FMT_CACHE.clear(); await this.plugin.recompute(); if (this.containerEl.isConnected) this.display();
     }
   }
@@ -315,7 +315,7 @@ class SetupModal extends Modal {
     }
     CFG.schoolName = v.school.trim();
     if (HQCore.GRADING_PRESETS[v.preset] && v.preset !== CFG.gradingPreset) { CFG.gradingPreset = v.preset; CFG.grading = deepCopy(HQCore.GRADING_PRESETS[v.preset]); }
-    await this.plugin.saveSettings(fit.clash.length > 0); // only after the second press
+    await this.plugin.saveSettings(fit.clash.length > 0 || 'chosen'); // replacing grades only after the second press
     return true;
   }
   // Create a first record, or correct the one this setup made when someone comes back a step

@@ -36,7 +36,7 @@ class El {
   getAttribute(k) { return this.attrs[k] === undefined ? null : this.attrs[k]; }
   hasAttribute(k) { return k in this.attrs; }
   removeAttribute(k) { delete this.attrs[k]; }
-  addEventListener() {}
+  addEventListener(ev, f) { ((this.listeners = this.listeners || {})[ev] = this.listeners[ev] || []).push(f); }
   querySelector() { return null; }
   querySelectorAll() { return []; }
   closest() { return null; }

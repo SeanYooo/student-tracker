@@ -37,6 +37,13 @@ async function oldVault(preset, extra) {
   return { v, disk: SET(preset, extra), before: grades(v) };
 }
 
+// Press a button on the banner, the way a person would
+const buttonsIn = (e) => (e.children || []).flatMap((k) => [...(k.tagName === 'BUTTON' ? [k] : []), ...buttonsIn(k)]);
+async function press(P, re) {
+  const el = new stub.El('div'); P.T.shareBanner(el, P); const b = buttonsIn(el).find((x) => re.test(x.text())); if (!b) return `no button ${re}: ${el.text()}`;
+  for (const f of (b.listeners || {}).click || []) await f({}); return '';
+}
+
 (async () => {
   // ---- the note round-trips every grading system exactly ----
   const T0 = load().__t;
@@ -107,8 +114,7 @@ async function oldVault(preset, extra) {
     ok(`${act}: still paused after a restart`, !['ok', 'new'].includes(a.share.state) && v.writes.length === 0 && grades(v) === before, a.share.state);
     const c = await device(v, null);
     ok(`${act}: a new device is safe too`, c.share.state !== 'ok' && v.writes.length === 0 && grades(v) === before, c.share.state);
-    // what the "put it back" button does
-    await a.saveSettings();
+    const none = await press(a, /Put it back|Keep the last working/); ok(`${act}: the banner has the button`, !none, none);
     const strip = (t) => t.replace(/^---[\s\S]*?\n---\n/, (m) => m);
     ok(`${act}: putting it back works`, a.share.state === 'ok' && grades(v) === before && strip(note(v, a.T).raw).startsWith(saved.split('\n---\n')[0]), a.share);
   }
@@ -272,5 +278,24 @@ async function oldVault(preset, extra) {
     const x = { type: 'date', dataset: { hqKey: 'k' }, ownerDocument: { activeElement: null } }; x.ownerDocument.activeElement = x; b.typedIn = x; const st = global.window.setTimeout; let waits = 0; global.window.setTimeout = () => { waits++; };
     b.typedAt = Date.now() - 60000; b.render(); x.type = 'text'; b.typedAt = Date.now(); b.render(); ok('a half-typed date and fresh text are left alone', n === 0 && waits === 2, [n, waits]);
     global.window.setTimeout = st; b.typedAt = Date.now() - 2000; ok('a pause in text is enough', b.typing() === false); b.typedAt = 0; x.type = 'date'; ok('Enter ends it', b.typing() === false); x.ownerDocument.activeElement = null; b.typedAt = Date.now(); ok('leaving the field ends it', b.typing() === false); }
+  // ---- while saving is on hold, only a clear choice may save ----
+  {
+    const gwaFiles = async () => { const w = await oldVault('gwa'); const d = await device(w.v, w.disk); return { w, d }; };
+    const swap = (v, o) => { for (const [p, x] of v.map) if (o.map.has(p) && o.map.get(p).fm && x.fm) x.fm = clone(o.map.get(p).fm); };
+    { const { v, disk } = await oldVault('gpa4'), a = await device(v, disk), { w } = await gwaFiles(); v.map.delete(a.T.SHARED_PATH); await a.T.shareChanged(a); swap(v, w.v); await a.recompute(); const held = grades(v);
+      ok('put it back: first', a.share.state === 'missing', a.share); const e1 = await press(a, /Put it back/); await a.recompute();
+      ok('put it back: says the grades do not match and changes nothing', !e1 && a.share.state === 'clash' && grades(v) === held, [e1, a.share.state]);
+      const el = new stub.El('div'); a.T.shareBanner(el, a); ok('then offers to choose settings', /do not match/.test(el.text()) && /Choose settings/.test(el.text()) && !/settings in the note/.test(el.text()), el.text());
+      const e2 = await press(a, /Keep the last/); ok('a second, clear choice goes ahead', !e2 && a.share.state === 'ok' && v.map.has(a.T.SHARED_PATH) && grades(v) !== held, [e2, a.share.state]); }
+    { const { v, disk } = await oldVault('gpa4'), a = await device(v, disk), held = grades(v); v.map.delete(a.T.SHARED_PATH); await a.T.shareChanged(a); const e = await press(a, /Put it back/);
+      ok('put it back: with matching grades it just works', !e && a.share.state === 'ok' && v.map.has(a.T.SHARED_PATH) && grades(v) === held && !a.T.getCFG().rescale, [e, a.share.state]); }
+    { const { v, disk } = await oldVault('gpa4'), a = await device(v, disk), { w, d } = await gwaFiles(), theirs = note(w.v, d.T).raw, held = grades(v); note(v, a.T).raw = theirs;
+      let err = null; a.T.getCFG().currency = 'USD'; try { await a.saveSettings(); } catch (x) { err = x; } ok('a note that just arrived is not written over', err && err.problems && note(v, a.T).raw === theirs && a.T.getCFG().currency === 'PHP', [err && err.message, a.T.getCFG().currency]);
+      await a.T.shareChanged(a); ok('it is then held', a.share.state === 'clash', a.share.state);
+      err = null; a.T.getCFG().currency = 'USD'; a.T.getCFG().grading.scale[0].min = 50; try { await a.saveSettings(); } catch (x) { err = x; }
+      ok('on hold: a settings change is refused and undone', err && /paused/.test(err.message) && note(v, a.T).raw === theirs && a.share.state === 'clash' && a.T.getCFG().currency === 'PHP' && a.T.getCFG().grading.scale[0].min !== 50 && a.T.getCFG().gradingPreset === 'gpa4' && grades(v) === held, [err && err.message, a.share.state]); }
+    { const { v, disk } = await oldVault('gpa4'), a = await device(v, disk), held = grades(v); note(v, a.T).raw = 'nonsense'; await a.T.shareChanged(a); const { w } = await gwaFiles(); swap(v, w.v); const now = grades(v);
+      const e = await press(a, /Keep the last/); ok('a broken note: mismatch is shown before anything is replaced', !e && a.share.state === 'clash' && grades(v) === now && now !== held, [e, a.share.state]); }
+  }
   console.log(`${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

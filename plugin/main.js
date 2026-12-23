@@ -1340,15 +1340,24 @@ async function shareAdopt(P, s) {
   Object.assign(CFG, s, { onboarded: true, noteSeen: true });
   const key = HQCore.gradingKey(CFG); if (CFG.rescale && CFG.rescale !== key) CFG.rescale = null;
   FMT_CACHE.clear(); P.share = { state: 'ok', problems: [], pending: null, text: P.share.text, key };
-  await P.saveData(P.hqData);
+  keepGood(P); await P.saveData(P.hqData);
 }
+// The last settings that worked, to go back to when a change is refused
+function keepGood(P) { const s = HQCore.settingsFromNote(HQCore.noteFromSettings(CFG)).settings; if (s) P.goodSettings = deepCopy(s); }
 // Settings that could not be read back are never saved. The message says what to change.
 class SettingsError extends Error { constructor(problems) { super(problems.join(' ')); this.problems = problems; } }
 // Write the current settings to the note. Text you added below the settings is kept.
 // `approved` means a person chose these settings knowing they do not match the stored grades. So does changing
 // the grading here. Only then may stored grades be replaced (CFG.rescale, kept until every note is done).
+// `approved` = 'chosen' means a person picked these settings while saving was on hold, and they fit the grades.
 async function shareSave(P, approved) {
-  if (P.share.state === 'newer') throw new SettingsError([SHARE_TEXT.newer[1]]);
+  const refuse = (why) => { if (P.goodSettings) Object.assign(CFG, deepCopy(P.goodSettings)); FMT_CACHE.clear(); throw new SettingsError([why]); };
+  if (P.share.state === 'newer') refuse(SHARE_TEXT.newer[1]);
+  // On hold, a change made elsewhere (a Settings window left open, say) must not settle the question by accident
+  if (shareHeld(P) && !approved) refuse('Saving is paused. Open Home or Settings and choose which settings are right first.');
+  // A note that arrived a moment ago has not been looked at yet, so it is not written over
+  const now = await shareRead(P), top = (t) => (FM_RE.exec(t || '') || [''])[0].trim();
+  if (now && shareReady(P) && P.share.text && top(now.text) !== top(P.share.text)) refuse('The settings just changed on another device. Look at them, then try again.');
   if (!CFG.locale) CFG.locale = systemRegion(); // a blank region means something different on each device
   const block = yamlBlock(HQCore.noteFromSettings(CFG)), back = HQCore.settingsFromNote(parseYaml(FM_RE.exec(block)[1]));
   if (!back.settings) throw new SettingsError(back.problems);
@@ -1357,8 +1366,8 @@ async function shareSave(P, approved) {
   if (f instanceof TFile) await P.app.vault.process(f, put);
   else await P.app.vault.create(SHARED_PATH, put(SHARED_BODY));
   CFG.noteSeen = true;
-  const key = HQCore.gradingKey(CFG); if (approved || (P.share.key && P.share.key !== key)) CFG.rescale = key;
-  P.share.key = key; P.share.state = 'ok'; P.share.problems = []; P.share.pending = null;
+  const key = HQCore.gradingKey(CFG); if (approved === true || (P.share.key && P.share.key !== key)) CFG.rescale = key;
+  P.share.key = key; P.share.state = 'ok'; P.share.problems = []; P.share.pending = null; keepGood(P);
   await P.saveData(P.hqData);
 }
 // Decide what a note that was just read means for this device
@@ -1374,6 +1383,7 @@ async function shareJudge(P, got) {
   await shareAdopt(P, got.settings);
 }
 async function shareStart(P) {
+  keepGood(P);
   try { await shareDecide(P); } catch (e) { console.error('Student Tracker: settings note', e); P.share.state = 'broken'; P.share.problems = e.problems || ['The note could not be opened.']; }
 }
 async function shareDecide(P) {
@@ -1417,7 +1427,7 @@ const SHARE_TEXT = {
   broken: ['The settings note cannot be read', 'Your grades are safe and stay as they are until this is fixed.'],
   newer: ['Update Student Tracker on this device', 'Another device saved the settings with a newer version. Your grades are safe and stay as they are here until you update.'],
   edited: ['The grading settings were edited by hand', 'Your grades have not been recalculated. Was this change on purpose?'],
-  clash: ['The settings note does not match your stored grades', 'Two devices may have used different settings. Nothing has been changed. Choose which settings are right.'],
+  clash: ['Your settings do not match your stored grades', 'Two devices may have used different settings, or a course lost its cutoffs. Nothing has been changed. Choose which settings are right. Grades that do not fit them will be worked out again or left blank.'],
 };
 // Records were added before setup was done, and no grade is stored yet: this is a new student, not a second device
 const setupSkipped = (P) => P.share.state === 'unknown' && !CFG.onboarded && !P.records.courses.some((c) => !blank(c.fm.final_grade) || !blank(c.fm.calc_grade));
@@ -1430,9 +1440,13 @@ function shareBanner(el, P, after) {
   const bar = b.createDiv({ cls: 'hq-hold-acts' });
   const btn = (text, run, main) => { const x = bar.createEl('button', { cls: main ? 'mod-cta' : '', text }); x.addEventListener('click', async () => { x.disabled = true; try { await run(); } catch (e) { console.error(e); new Notice(e.problems ? `Not saved. ${e.message}` : 'Could not save the settings note'); } x.disabled = false; if (after) after(); }); };
   const known = CFG.noteSeen || CFG.onboarded;
-  if (s.pending) btn(s.state === 'edited' ? 'Use the edited settings' : 'Use the settings in the note', async () => { await shareAdopt(P, s.pending); await P.saveSettings(true); }, !known);
-  if (known) btn(s.state === 'missing' ? 'Put it back' : s.state === 'unknown' ? 'Use this device’s settings' : 'Keep the last working settings', () => P.saveSettings(true), true);
-  if (!known || ['unknown', 'broken'].includes(s.state)) btn(fresh ? 'Finish setup' : 'Choose settings', async () => new SetupModal(P).open(), !known && !s.pending);
+  // Grades are only replaced from a banner that has already said they do not match
+  const told = s.state === 'clash' || (s.state === 'unknown' && s.problems.length > 0);
+  const fits = (x) => { const fit = HQCore.gradesFit(P.collect(), x.grading); if (told || !fit.clash.length) return true; Object.assign(s, { state: 'clash', problems: fit.clash, pending: s.pending || deepCopy(P.goodSettings) }); rerender(P); return false; };
+  const other = s.pending && !(s.state === 'clash' && HQCore.gradingKey(s.pending) === HQCore.gradingKey(CFG)); // the note says something else
+  if (other) btn(s.state === 'edited' ? 'Use the edited settings' : 'Use the settings in the note', async () => { if (!fits(s.pending)) return; await shareAdopt(P, s.pending); await P.saveSettings(told ? true : 'chosen'); }, !known);
+  if (known) btn(s.state === 'missing' ? 'Put it back' : s.state === 'unknown' ? 'Use this device’s settings' : 'Keep the last working settings', async () => { if (fits(CFG)) await P.saveSettings(told ? true : 'chosen'); }, true);
+  if (!known || ['unknown', 'broken'].includes(s.state) || (s.state === 'clash' && !other)) btn(fresh ? 'Finish setup' : 'Choose settings', async () => new SetupModal(P).open(), !known && !s.pending);
 }
 
 // ---------- pages ----------
@@ -1646,7 +1660,7 @@ class TrackerSettingTab extends PluginSettingTab {
     try { await this.plugin.saveSettings(); } catch (e) {
       console.error(e); new Notice(e.problems ? `Not saved. ${e.message}` : 'Could not save the settings note', 8000);
       if (!e.problems) return;
-      const got = await shareRead(this.plugin); if (got && got.settings) Object.assign(CFG, got.settings);
+      if (this.plugin.goodSettings) Object.assign(CFG, deepCopy(this.plugin.goodSettings));
       FMT_CACHE.clear(); await this.plugin.recompute(); if (this.containerEl.isConnected) this.display();
     }
   }
@@ -1802,7 +1816,7 @@ class SetupModal extends Modal {
     }
     CFG.schoolName = v.school.trim();
     if (HQCore.GRADING_PRESETS[v.preset] && v.preset !== CFG.gradingPreset) { CFG.gradingPreset = v.preset; CFG.grading = deepCopy(HQCore.GRADING_PRESETS[v.preset]); }
-    await this.plugin.saveSettings(fit.clash.length > 0); // only after the second press
+    await this.plugin.saveSettings(fit.clash.length > 0 || 'chosen'); // replacing grades only after the second press
     return true;
   }
   // Create a first record, or correct the one this setup made when someone comes back a step

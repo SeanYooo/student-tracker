@@ -2,7 +2,7 @@
 
 ## 0.2.0
 
-**Update every device you use before you open your vault on it.** Version 0.1 keeps its grading settings on each device, so an old copy on a second device can still blank or change stored grades. Version 0.2 checks that the settings match your grades first, and stops if they don't.
+**Update every device you use before you go on using the tracker.** Version 0.1 keeps its grading settings on each device, so an old copy on a second device can still blank or change stored grades. Version 0.2 checks that the settings match your grades first, and stops if they don't.
 
 ### New
 - **Shared settings.** Your grading system, terms and currency now live in one note, `Student Tracker settings.md`, so every device works out the same grades. If the note is missing, can't be read, doesn't match your grades, or had its grading part edited by hand, the tracker stops updating calculated grades and balances and tells you what to do. What you type is still saved, and your stored grades stay as they are.
@@ -38,6 +38,7 @@ Nothing in your notes is renamed or removed. New properties are optional: `class
 - Every item in a component counts equally. Grading by total points, dropping the lowest score, and component grades above 100% aren't supported yet.
 - Sync copies named only with a number, such as `Lunch (2)`, still count as records.
 - The class week doesn't know about holidays.
+- Updating doesn't replace the tracker pages already in your vault, so the Guide stays the 0.1 version until you replace it. The README says how.
 
 ## 0.1.0
 First version.

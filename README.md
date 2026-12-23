@@ -46,7 +46,7 @@ You need [Obsidian](https://obsidian.md) 1.10 or later. It's free.
 1. On the [latest release](https://github.com/SeanYooo/student-tracker/releases/latest) page, under **Assets**, download `student-tracker-vault.zip` and unzip it. Keep the folder somewhere safe, because your records will live in it.
 2. Open Obsidian, choose **Open folder as vault**, and pick the folder named `Student Tracker`, the one with `Home` and `Guide` inside.
 3. Choose **Trust author and enable plugins**.
-4. Setup opens by itself. Pick your grading system, terms and currency, then add your first term and course.
+4. Setup opens by itself. Pick your grading system (if yours isn't listed, pick the closest and change it later in Settings), terms and currency, then add your first term and course.
 
 Want to look around first? Choose **Load sample data instead** in setup. **Remove sample data** in **Settings → Student Tracker** clears it again.
 
@@ -62,6 +62,8 @@ Do this on **every device**, because an old copy can still change stored grades.
 2. In Obsidian, open **Settings → Community plugins** and select the folder icon next to **Installed plugins**.
 3. Open the `student-tracker` folder and replace `main.js`, `manifest.json` and `styles.css` with the new ones.
 4. Restart Obsidian.
+5. On your phone, let the vault finish syncing, then close and reopen Obsidian. In **Settings → Community plugins**, check that Student Tracker says 0.2.0. If it doesn't, your sync isn't bringing plugins across; see [On your phone](#on-your-phone).
+6. Your Guide page is still the old one. To get the new one, delete the `Guide` note, then choose **Create missing pages** in **Settings → Student Tracker**. If you wrote anything in it, copy that out first.
 
 ### On your phone
 Set it up on a computer first, then bring the vault to your phone with the sync you use, such as Obsidian Sync or iCloud. The sync has to include the hidden `.obsidian` folder, plugins too. Then open the vault in the Obsidian app and turn on community plugins.

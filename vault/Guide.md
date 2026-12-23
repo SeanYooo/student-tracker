@@ -15,7 +15,7 @@ title: Guide
 To look around first, run **Student Tracker: Load sample data** from the command palette. **Remove sample data** moves only the sample notes to the trash.
 
 ## How grades are worked out
-- **Locked in, still open, lost:** the grade bar on a course. Locked in is what your scores have secured, still open is what unscored work can add, and lost can't come back. A blank score never counts as zero. Tables call locked in "Earned So Far".
+- **Locked in, still open, lost:** the grade bar on a course. Locked in is what your scores have secured, still open is what unscored work can add, and lost can't come back. A blank score never counts as zero, and neither does one that isn't a plain number, such as `88/100`. Review lists those. Tables call locked in "Earned So Far".
 - **Projected:** your average on scored work, weighted by component and scaled to 100%. It assumes the rest goes the same way.
 - **Official:** the grade your school records. It replaces the calculated one.
 - **Cutoffs:** each course can list the minimum percentage for each grade (Edit course). Courses without their own cutoffs use the defaults in Settings. No grade is calculated where the cutoffs can't decide it; nothing is assumed.

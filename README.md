@@ -22,7 +22,7 @@ Every morning it answers three questions for me:
 
 I took my own data out so any student can use it. It's free and open source. 
 
-![Home: what is due next, today's classes, money per day and term average](docs/screenshots/home.png)
+![Home: the term ruler, what is due next, today's classes and money left](docs/screenshots/home.png)
 
 ---
 
@@ -36,7 +36,7 @@ I took my own data out so any student can use it. It's free and open source.
 
 ![Courses: the whole grade as one bar, and what you need on the rest](docs/screenshots/courses.png)
 ![Calendar: a month with deadlines, an exam and a bill](docs/screenshots/calendar.png)
-![Money: what you can spend per day, budgets and recent transactions](docs/screenshots/finance.png)
+![Money: what is free to spend, budgets, bills and accounts](docs/screenshots/finance.png)
 
 ## Install
 

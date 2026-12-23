@@ -70,9 +70,12 @@ module.exports = class StudentTrackerPlugin extends Plugin {
     registerSettings(this);
 
     // Hub pages (cssclasses: hq-page) open in Reading view so they behave like app screens.
-    const toReading = (file) => {
+    const toReading = (file, tries = 0) => {
       if (!file || file.extension !== 'md') return;
-      const fm = (this.app.metadataCache.getFileCache(file) || {}).frontmatter || {};
+      const known = this.app.metadataCache.getFileCache(file);
+      // A page made a moment ago is not read in yet: look again shortly
+      if (!known && tries < 20) { window.setTimeout(() => { if (this.app.workspace.getActiveFile() === file) toReading(file, tries + 1); }, 150); return; }
+      const fm = (known || {}).frontmatter || {};
       const cls = [].concat(fm.cssclasses || fm.cssclass || []);
       if (!cls.includes('hq-page') || cls.includes('hq-editable')) return;
       const view = this.app.workspace.getActiveViewOfType(MarkdownView);
@@ -263,12 +266,16 @@ const FOCUSABLE = 'a[href], button, input, select, textarea, summary, [tabindex]
 const controlName = (x) => [x.tagName, x.getAttribute('aria-label') || x.textContent || ''].join('|').replace(/Mark (not )?done/, 'Done');
 function keepFocus(el) {
   const doc = el.ownerDocument || activeDocument, ae = doc.activeElement;
-  if (!ae || !el.contains(ae)) return () => {};
+  // Text typed in other fields of an unfinished row, such as a name while the date is being picked
+  const drafts = Array.from(el.querySelectorAll('input[data-hq-key]')).filter((x) => x !== ae && x.dataset.hqDirty === '1' && x.value !== x.dataset.hqOrig).map((x) => [x.dataset.hqKey, x.value]);
+  const keep = () => { if (!drafts.length) return; const m = new Map(drafts); for (const x of el.querySelectorAll('input[data-hq-key]')) if (m.has(x.dataset.hqKey)) { x.value = m.get(x.dataset.hqKey); x.dataset.hqDirty = '1'; } };
+  if (!ae || !el.contains(ae)) return keep;
   const all = Array.from(el.querySelectorAll(FOCUSABLE)), at = all.indexOf(ae), name = controlName(ae), key = ae.dataset.hqKey, cls = ae.classList[0];
   const nth = all.filter((x) => controlName(x) === name).indexOf(ae), nthCls = all.filter((x) => x.classList[0] === cls).indexOf(ae);
   const typed = 'value' in ae && ae.tagName !== 'BUTTON' ? { value: ae.value, dirty: ae.dataset.hqDirty === '1' || (ae.dataset.hqOrig !== undefined && ae.value !== ae.dataset.hqOrig) } : null;
   if (typed) try { typed.s = ae.selectionStart; typed.e = ae.selectionEnd; } catch (e) { /* number inputs */ }
   return () => {
+    keep();
     if (at < 0 || el.contains(doc.activeElement)) return;
     const now = Array.from(el.querySelectorAll(FOCUSABLE)), peers = now.filter((x) => x.classList[0] === cls);
     const n = (key ? now.find((x) => x.dataset.hqKey === key) : now.filter((x) => controlName(x) === name)[nth]) || peers[Math.min(nthCls, peers.length - 1)];

@@ -809,9 +809,12 @@ module.exports = class StudentTrackerPlugin extends Plugin {
     registerSettings(this);
 
     // Hub pages (cssclasses: hq-page) open in Reading view so they behave like app screens.
-    const toReading = (file) => {
+    const toReading = (file, tries = 0) => {
       if (!file || file.extension !== 'md') return;
-      const fm = (this.app.metadataCache.getFileCache(file) || {}).frontmatter || {};
+      const known = this.app.metadataCache.getFileCache(file);
+      // A page made a moment ago is not read in yet: look again shortly
+      if (!known && tries < 20) { window.setTimeout(() => { if (this.app.workspace.getActiveFile() === file) toReading(file, tries + 1); }, 150); return; }
+      const fm = (known || {}).frontmatter || {};
       const cls = [].concat(fm.cssclasses || fm.cssclass || []);
       if (!cls.includes('hq-page') || cls.includes('hq-editable')) return;
       const view = this.app.workspace.getActiveViewOfType(MarkdownView);
@@ -1002,12 +1005,16 @@ const FOCUSABLE = 'a[href], button, input, select, textarea, summary, [tabindex]
 const controlName = (x) => [x.tagName, x.getAttribute('aria-label') || x.textContent || ''].join('|').replace(/Mark (not )?done/, 'Done');
 function keepFocus(el) {
   const doc = el.ownerDocument || activeDocument, ae = doc.activeElement;
-  if (!ae || !el.contains(ae)) return () => {};
+  // Text typed in other fields of an unfinished row, such as a name while the date is being picked
+  const drafts = Array.from(el.querySelectorAll('input[data-hq-key]')).filter((x) => x !== ae && x.dataset.hqDirty === '1' && x.value !== x.dataset.hqOrig).map((x) => [x.dataset.hqKey, x.value]);
+  const keep = () => { if (!drafts.length) return; const m = new Map(drafts); for (const x of el.querySelectorAll('input[data-hq-key]')) if (m.has(x.dataset.hqKey)) { x.value = m.get(x.dataset.hqKey); x.dataset.hqDirty = '1'; } };
+  if (!ae || !el.contains(ae)) return keep;
   const all = Array.from(el.querySelectorAll(FOCUSABLE)), at = all.indexOf(ae), name = controlName(ae), key = ae.dataset.hqKey, cls = ae.classList[0];
   const nth = all.filter((x) => controlName(x) === name).indexOf(ae), nthCls = all.filter((x) => x.classList[0] === cls).indexOf(ae);
   const typed = 'value' in ae && ae.tagName !== 'BUTTON' ? { value: ae.value, dirty: ae.dataset.hqDirty === '1' || (ae.dataset.hqOrig !== undefined && ae.value !== ae.dataset.hqOrig) } : null;
   if (typed) try { typed.s = ae.selectionStart; typed.e = ae.selectionEnd; } catch (e) { /* number inputs */ }
   return () => {
+    keep();
     if (at < 0 || el.contains(doc.activeElement)) return;
     const now = Array.from(el.querySelectorAll(FOCUSABLE)), peers = now.filter((x) => x.classList[0] === cls);
     const n = (key ? now.find((x) => x.dataset.hqKey === key) : now.filter((x) => controlName(x) === name)[nth]) || peers[Math.min(nthCls, peers.length - 1)];
@@ -1242,7 +1249,7 @@ const PAGES = {
  "Finance/Reports.md": "---\ncssclasses: [hq-page, hq-fin, wide]\n---\n```tracker\nheader\ntitle: Reports\nsubtitle: Month by month: what came in, what went out, and where it went\n```\n\n```tracker\nreport-summary\n```\n\n```tracker\ncategory-trend\n```\n\n```tracker\ncashflow-chart\n```\n\n```tracker\ncashflow\n```\n",
  "Finance/Savings Goals.md": "---\ncssclasses: [hq-page, hq-fin, wide]\n---\n```tracker\nheader\ntitle: Savings goals\nsubtitle: Money set aside stays in its account but is not free to spend\nactions: goal, transaction\n```\n\n```tracker\ngoals\n```\n",
  "Finance/Transactions.md": "---\ncssclasses: [hq-page, hq-fin, wide]\n---\n```tracker\nheader\ntitle: Transactions\nsubtitle: Search, filter, or click one to edit\nactions: transaction\n```\n\n```tracker\ntxn-history\n```\n\n> [!summary]- Every transaction as a table\n> ![[Transactions.base#All transactions]]\n",
- "Guide.md": "---\ncssclasses: [hq-page]\n---\n```tracker\nheader\ntitle: Guide\n```\n\n## Getting started\n1. **Settings → Student Tracker** holds your grading system, term structure, currency, language and week start. The setup that opens in a new vault asks for the important ones.\n2. **Courses → New term**, then **Add course** for each class, with its grade components and weights from the syllabus.\n3. Add assessments under each component. Type scores in place as they come back.\n4. **Accounts → Add account** for each place your money is, and **Budget → Add category** for what you spend on.\n\nTo look around first, run **Student Tracker: Load sample data** from the command palette. **Remove sample data** moves only the sample notes to the trash.\n\n## How grades are worked out\n- **Earned so far:** points already secured. Unscored work adds nothing yet, and a blank score never counts as zero.\n- **Projected:** your average on scored work, weighted by component and scaled to 100%. It assumes the rest goes the same way.\n- **Official:** the grade your school records. It replaces the calculated one.\n- **Cutoffs:** each course can list the minimum percentage for each grade (Edit course). Courses without their own cutoffs use the defaults in Settings. No grade is calculated where the cutoffs can't decide it; nothing is assumed.\n- **Term average** (GPA, GWA, QPI or whatever you call it): grade points × units, divided by graded units. Withdrawals leave a course out entirely. Other non-grades, such as incomplete, count as units without a grade.\n- **Honors** are optional. Add bands in Settings; a term with no graded units has no average and no honors.\n- **Estimates** for work not yet returned live in `Academics/Grade estimates.json`. They're never copied into your notes, and they're ignored once a real score is recorded.\n\n## Money\n- **Balance:** starting balance + income + refunds − expenses + transfers in − transfers out.\n- **Free to spend:** balance minus money set aside in savings goals. Money owed to you is kept apart.\n- **Transfers** between your own accounts are never income or spending.\n- **Balance adjustments** (a category of kind Adjustment) correct an account to match its app. They're never income, spending or budget.\n- Type what your bank app shows into **App shows** on Accounts to see the gap. Don't store passwords, PINs or card numbers in this vault.\n- **Bills** roll their next due date forward from the first due date and how often they repeat. **Pay** logs a normal expense.\n\n## Dates and the calendar\n- Items with a date show on the Calendar: class work, exams, bills, and to-dos from the Inbox with a due date.\n- Days left and due status are worked out when a page is shown, so notes don't change just because a day passed.\n- Pasting assessment rows reads dates as set in Settings; `2030-03-04` always works.\n\n## Your data\nEvery record is a Markdown note with properties in `Academics/Data` and `Finance/Data`. The plugin writes calculated properties (grades, balances) and updates them when their inputs change; edit the inputs, not those. **Export all data as CSV** writes one file per table to `System/Exports`.\n",
+ "Guide.md": "---\ncssclasses: [hq-page]\n---\n```tracker\nheader\ntitle: Guide\n```\n\n## Getting started\n1. Setup opens by itself in a new vault and asks for your grading system, terms and currency. Change them later in **Settings → Student Tracker**.\n2. On **Courses**, use **Add course** for each class, with its grade components and weights from the syllabus. Setup makes your current term; use **New term** when the next one starts.\n3. Add assessments under each component. Type scores in place as they come back.\n4. **Money → Accounts → Add account** for each place your money is, and **Money → Budget → Add category** for what you spend on.\n\nTo look around first, run **Student Tracker: Load sample data** from the command palette. **Remove sample data** moves only the sample notes to the trash.\n\n## How grades are worked out\n- **Locked in, still open, lost:** the grade bar on a course. Locked in is what your scores have secured, still open is what unscored work can add, and lost can't come back. A blank score never counts as zero. Tables call locked in \"Earned So Far\".\n- **Projected:** your average on scored work, weighted by component and scaled to 100%. It assumes the rest goes the same way.\n- **Official:** the grade your school records. It replaces the calculated one.\n- **Cutoffs:** each course can list the minimum percentage for each grade (Edit course). Courses without their own cutoffs use the defaults in Settings. No grade is calculated where the cutoffs can't decide it; nothing is assumed.\n- **Term average** (GPA, GWA, QPI or whatever you call it): grade points × units, divided by graded units. Withdrawals leave a course out entirely. Other non-grades, such as incomplete, count as units without a grade.\n- **Honors** are optional. Add bands in Settings; a term with no graded units has no average and no honors.\n- **Estimates** for work not yet returned live in `Academics/Grade estimates.json`. They're never copied into your notes, and they're ignored once a real score is recorded.\n\n## Classes and absences\n- Add class times in **Edit course**. Your week then shows on Courses, and today's classes on Home, including on holidays. Absences show on the course after that.\n- **Mark absent** adds today to a course, and **Another date** adds any other day. The limit is the one you type; nothing is assumed about your school's rule.\n\n## Money\n- **Balance:** starting balance + income + refunds − expenses + transfers in − transfers out, plus or minus balance adjustments.\n- **Free to spend:** balance minus money set aside in savings goals. Money owed to you is kept apart.\n- **Transfers** between your own accounts are never income or spending.\n- **Balance adjustments** (a category of kind Adjustment) correct an account to match its app. They're never income, spending or budget.\n- **Check balance** on Accounts compares an account with what your bank or e-wallet app shows. It changes no balance. Don't store passwords, PINs or card numbers in this vault.\n- **Bills** roll their next due date forward from the first due date and how often they repeat. **Mark paid** logs a normal expense. A repeating bill you missed shows as overdue until halfway to the next one, then the tracker assumes you settled it and stops counting it.\n- **A day until your next allowance:** free to spend, minus unpaid bills due before that date, divided by the days left, counting today. Without a date there is no daily figure.\n- **Budget** has its own daily figure: what is left of this month's limits, divided by the days left in the month.\n\n## Dates and the calendar\n- Items with a date show on the Calendar: class work, exams, to-dos from the Inbox with a due date, and each bill at its next due date.\n- Days left and due status are worked out when a page is shown and aren't saved. A few saved figures do move with the date, such as a bill's next due date and this month's spending.\n- Pasting assessment rows reads dates as set in Settings; `2030-03-04` always works.\n\n## More than one device\nYour grading system, terms and currency are kept in `Student Tracker settings.md`, so every device works out the same grades. You don't need to edit it. If it is deleted, can't be read, doesn't match your grades, or has its grading part edited by hand, the tracker stops updating calculated grades and balances and tells you what to do. What you type is still saved. Keep the plugin at the same version on every device.\n\n## Your data\nEvery record is a Markdown note with properties in `Academics/Data` and `Finance/Data`. The plugin writes calculated properties (grades, balances) and updates them when their inputs change; edit the inputs, not those. **Export all data as CSV** writes one file per table to `System/Exports`.\n",
  "Home.md": "---\ncssclasses: [hq-page, wide, hq-home-page]\n---\n```tracker\nheader\ntitle: {status}\nactions: expense, task\nbuttons: split\n```\n\n```tracker\nhome\n```\n",
  "Inbox.md": "---\ncssclasses: [hq-page, hq-editable]\n---\n```tracker\nheader\ntitle: Inbox\nsubtitle: Personal to-dos. Graded work goes in Add task\nactions: task\n```\nAdd to-dos from Tasks, or type one per line here, such as `- [ ] Buy printer ink due 2030-03-10`.\n\n\n",
  "Review.md": "---\ncssclasses: [hq-page, wide]\n---\n```tracker\nheader\ntitle: Review\nsubtitle: Things that need a decision\n```\n\n```tracker\nreview\n```\n"
@@ -1682,7 +1689,8 @@ class SetupModal extends Modal {
   constructor(plugin) {
     super(plugin.app); this.plugin = plugin; this.step = 0;
     const y = new Date().getFullYear(), m = new Date().getMonth();
-    this.v = { school: CFG.schoolName, preset: CFG.onboarded || CFG.noteSeen ? CFG.gradingPreset : '', termPreset: CFG.termPreset, periods: CFG.termPeriods.join(', '), year: String(m < 6 ? y - 1 : y), period: '0', currency: CFG.currency, account: '', balance: '', category: '', limit: '', course: '', title: '', units: '' };
+    const t = ((activeTermRec(plugin) || {}).rec || { fm: {} }).fm;
+    this.v = { start: String(t.start || ''), end: String(t.end || ''), school: CFG.schoolName, preset: CFG.onboarded || CFG.noteSeen ? CFG.gradingPreset : '', termPreset: CFG.termPreset, periods: CFG.termPeriods.join(', '), year: String(m < 6 ? y - 1 : y), period: '0', currency: CFG.currency, account: '', balance: '', category: '', limit: '', course: '', title: '', units: '' };
   }
   onOpen() { this.modalEl.addClass('hq-modal'); this.modalEl.addClass('hq-setup'); this.draw(); }
   onClose() { this.contentEl.empty(); }
@@ -1706,6 +1714,8 @@ class SetupModal extends Modal {
       c.createDiv({ cls: 'hq-form-hint', text: 'Your current term:' });
       text('School year starts in', 'year', { type: 'number', desc: 'The calendar year the school year begins' });
       new Setting(c).setName('Period').addDropdown((d) => { periods.forEach((p, i) => d.addOption(String(i), p)); d.setValue(v.period).onChange((s) => (v.period = s)); });
+      text('Classes start', 'start', { type: 'date', desc: 'Optional. With both dates, Home shows your whole term.' });
+      text('Classes end', 'end', { type: 'date' });
     } else if (this.step === 2) {
       text('Currency', 'currency', { ph: 'e.g. USD, EUR, PHP', desc: 'Three-letter code. Leave blank for plain numbers.' });
       text('First account', 'account', { ph: 'e.g. Wallet or Bank', desc: 'Optional. More accounts can be added on the Accounts page.' });
@@ -1715,11 +1725,11 @@ class SetupModal extends Modal {
     } else {
       text('Course code', 'course', { ph: 'e.g. CS 101', desc: 'Optional. Add the rest on the Courses page, with grade components from each syllabus.' });
       text('Course title', 'title', { ph: 'e.g. Introduction to Programming' });
-      text('Units or credits', 'units', { type: 'number', ph: '3' });
+      text('Units or credits', 'units', { type: 'number', ph: 'e.g. 3' });
     }
     const foot = c.createDiv({ cls: 'hq-form-foot' }); formMsg(this, foot);
     if (this.step > 0) foot.createEl('button', { text: 'Back' }).addEventListener('click', () => { this.step--; this.draw(); });
-    else foot.createEl('button', { text: 'Later' }).addEventListener('click', async () => { CFG.setupLater = true; await P.saveData(P.hqData); this.close(); });
+    else foot.createEl('button', { text: 'Later' }).addEventListener('click', async () => { CFG.setupLater = true; await P.saveData(P.hqData); this.close(); new Notice('You can run setup any time from Settings, Student Tracker.'); });
     const next = foot.createEl('button', { cls: 'mod-cta', text: this.step === steps.length - 1 ? 'Finish' : 'Next' });
     next.addEventListener('click', async () => { next.disabled = true; try { await this.next(); } catch (e) { console.error(e); this.msg.setText('Could not save: ' + e.message); } finally { next.disabled = false; } });
   }
@@ -1740,6 +1750,15 @@ class SetupModal extends Modal {
     await this.plugin.saveSettings();
     return true;
   }
+  // Create a first record, or correct the one this setup made when someone comes back a step
+  async put(key, dir, list, name, patch, create) {
+    if (!name) return;
+    const P = this.plugin, made = (this.made = this.made || {}), f = made[key] && fileOf(P, made[key]);
+    if (!f) { if (!list.some((r) => String(r.fm[key] || '').toLowerCase() === name.toLowerCase())) made[key] = (await create()).path; return; }
+    await setFm(P, f.path, Object.assign({ [key]: name }, patch));
+    const want = normalizePath(`${dir}/${fileSafe(name)}.md`);
+    if (want !== f.path && !P.app.vault.getAbstractFileByPath(want)) { await P.app.fileManager.renameFile(f, want); made[key] = want; }
+  }
   async next() {
     const v = this.v, P = this.plugin;
     if (this.step === 0) { if (!(await this.applyBasics())) return; this.step++; this.draw(); return; }
@@ -1748,15 +1767,23 @@ class SetupModal extends Modal {
       const y = Number(v.year);
       if (!periods.length) { this.msg.setText('List at least one period.'); return; }
       if (!(y > 1900 && y < 2200)) { this.msg.setText('Enter the year as four digits.'); return; }
+      if (v.start && v.end && v.end <= v.start) { this.msg.setText('Classes must end after they start.'); return; }
       CFG.termPreset = v.termPreset; CFG.termPeriods = periods; await P.saveSettings();
-      if (!P.records.terms.length) await createTerm(P, y, Math.min(Number(v.period) || 0, periods.length - 1), true);
+      const idx = Math.min(Number(v.period) || 0, periods.length - 1), dates = { start: v.start || null, end: v.end || null };
+      const made = this.madeTerm && fileOf(P, this.madeTerm);
+      if (made) { // came back a step: correct the term this setup made
+        const name = termNameFor(y, idx), want = normalizePath(`${DB.terms}/${fileSafe(name)}.md`);
+        await setFm(P, made.path, Object.assign({ term: name, year: y, school_year: schoolYearText(y), period: periods[idx] || '' }, dates));
+        if (want !== made.path && !P.app.vault.getAbstractFileByPath(want)) { await P.app.fileManager.renameFile(made, want); this.madeTerm = want; }
+      } else if (!P.records.terms.length) this.madeTerm = (await createTerm(P, y, idx, true, dates)).path;
+      else if (activeTermRec(P) && (v.start || v.end)) await setFm(P, activeTermRec(P).path, Object.assign({}, v.start ? { start: v.start } : {}, v.end ? { end: v.end } : {}));
       this.step++; this.draw(); return;
     }
     if (this.step === 2) {
       if (!validCurrency(v.currency.trim().toUpperCase())) { this.msg.setText('Currency is a three-letter code such as PHP or USD. Leave it blank for plain numbers.'); return; }
       CFG.currency = v.currency.trim().toUpperCase(); FMT_CACHE.clear(); await P.saveSettings();
-      if (v.account.trim() && !P.records.accounts.some((a) => String(a.fm.account || '').toLowerCase() === v.account.trim().toLowerCase())) await createAccount(P, { name: v.account.trim(), kind: 'Liquid', start: numOrNull(v.balance) || 0 });
-      if (v.category.trim() && !P.records.categories.some((k) => String(k.fm.category || '').toLowerCase() === v.category.trim().toLowerCase())) await createCategory(P, { name: v.category.trim(), kind: 'Expense', limit: numOrNull(v.limit) });
+      await this.put('account', DB.accounts, P.records.accounts, v.account.trim(), { starting_balance: numOrNull(v.balance) || 0 }, () => createAccount(P, { name: v.account.trim(), kind: 'Liquid', start: numOrNull(v.balance) || 0 }));
+      await this.put('category', DB.categories, P.records.categories, v.category.trim(), { monthly_limit: numOrNull(v.limit) }, () => createCategory(P, { name: v.category.trim(), kind: 'Expense', limit: numOrNull(v.limit) }));
       this.step++; this.draw(); return;
     }
     if (v.course.trim()) {
@@ -2351,7 +2378,7 @@ class TermModal extends Modal {
       // Suggest the period after the latest one on record
       let start = new Date().getFullYear(), idx = 0;
       if (last && last.start) { start = last.start; idx = last.idx + 1; if (last.idx === 99 || idx >= CFG.termPeriods.length) { idx = 0; start = last.start + 1; } }
-      this.v = { start, key: String(idx), active: false, start_date: '', end_date: '' };
+      this.v = { start, key: String(idx), active: !activeTermRec(plugin), start_date: '', end_date: '' };
     }
   }
   onOpen() { modalBase(this, this.rec ? `Term ${this.rec.fm.term}` : 'New term'); this.draw(); }
@@ -2362,6 +2389,7 @@ class TermModal extends Modal {
       c.createDiv({ cls: 'hq-form-hint', text: [t.period, t.year].filter(Boolean).join(' · ') });
       new Setting(c).setName('Status').setDesc('Home and Courses follow the active term. Archived terms keep every record and grade.').addDropdown((d) => { TERM_STATUS.forEach((s) => d.addOption(s, s)); d.setValue(v.status).onChange((s) => (v.status = s)); });
     } else {
+      if (this.hint) c.createDiv({ cls: 'hq-form-hint', text: this.hint });
       new Setting(c).setName('School year').setDesc(CFG.yearSpans ? `The year it starts, e.g. ${new Date().getFullYear()} for ${schoolYearText(new Date().getFullYear())}` : 'The year').addText((x) => { x.inputEl.type = 'number'; x.setValue(String(v.start)).onChange((s) => { v.start = s; this.preview(); }); window.setTimeout(() => x.inputEl.focus(), 30); });
       new Setting(c).setName('Period').addDropdown((d) => { CFG.termPeriods.forEach((p, i) => d.addOption(String(i), p)); if (CFG.termPeriods.length > 1) d.addOption('year', 'Every period in that school year'); d.setValue(v.key).onChange((s) => { v.key = s; this.preview(); }); });
       new Setting(c).setName('Make it the active term').setDesc('Home, Overview and new tasks follow the active term. The current one becomes Completed.').addToggle((t) => t.setValue(v.active).onChange((b) => (v.active = b)));
@@ -2401,6 +2429,7 @@ class TermModal extends Modal {
     }
     store.set('view-term', firstPath); store.set('view-course', null);
     new Notice(`Created ${cs.map((x) => x.name).join(', ')}`); this.close();
+    if (this.then) await this.then();
     window.setTimeout(() => rerender(P), 900);
   }
   remove() {
@@ -2447,7 +2476,7 @@ class CourseModal extends Modal {
     const text = (parent, name, key, o = {}) => new Setting(parent).setName(name).setDesc(o.desc || '').addText((x) => { if (o.type) x.inputEl.type = o.type; x.setPlaceholder(o.ph || '').setValue(v[key]).onChange((s) => (v[key] = s)); if (o.focus && firstDraw) window.setTimeout(() => x.inputEl.focus(), 30); });
     text(c, 'Course code', 'course_code', { ph: 'e.g. CS 101', focus: !this.rec });
     text(c, 'Course title', 'course_title', { ph: 'e.g. Introduction to Programming' });
-    text(c, 'Units or credits', 'units', { type: 'number', ph: '3' });
+    text(c, 'Units or credits', 'units', { type: 'number', ph: 'e.g. 3' });
     new Setting(c).setName('Term').addDropdown((d) => { for (const t of sortedTerms(P).reverse()) d.addOption(t.path, String(t.code).includes(t.period) ? t.code : `${t.code}, ${t.period}`); d.setValue(v.term || '').onChange((s) => (v.term = s)); });
     new Setting(c).setName('Status').addDropdown((d) => { COURSE_STATUS.forEach((s) => d.addOption(s, s)); d.setValue(v.status).onChange((s) => (v.status = s)); });
 
@@ -2541,7 +2570,7 @@ class CourseModal extends Modal {
       iconBtn(r, 'x', 'Remove component', () => { v.comps.splice(idx, 1); if (!v.comps.length) v.comps.push({ name: '', weight: '' }); this.draw(); });
     });
     const add = sec.createEl('button', { cls: 'hq-link-btn', text: 'Add component' });
-    add.addEventListener('click', () => { v.comps.push({ name: '', weight: '' }); this.draw(); });
+    add.addEventListener('click', () => { v.comps.push({ name: '', weight: '' }); this.draw(); window.setTimeout(() => { const ins = this.contentEl.querySelectorAll('.hq-comp-row input[type=text]'); if (ins.length) ins[ins.length - 1].focus(); }, 0); });
     sumUp();
   }
   save(again) { return guardedSave(this, again); }
@@ -2596,14 +2625,16 @@ async function createComponent(P, coursePath, code, name, weight) {
 // then rewrites the link labels on its components and assessments.
 async function renameCourse(P, rec, code) {
   let path = rec.path;
+  // Listed first: Obsidian may stop to ask about links, and until they are rewritten nothing points here
+  const comps = P.records.components.filter((x) => first(x.fm.course) === rec.path), tasks = P.records.tasks.filter((x) => first(x.fm.course) === rec.path);
   const file = fileOf(P, rec.path);
   const bn = baseName(rec.path);
   if (file && (bn === rec.fm.course_code || bn.startsWith(rec.fm.course_code + ' ('))) {
     let np = normalizePath(`${DB.courses}/${fileSafe(bn.replace(rec.fm.course_code, code))}.md`);
     if (!fileOf(P, np)) { await P.app.fileManager.renameFile(file, np); path = np; }
   }
-  for (const g of P.records.components.filter((x) => first(x.fm.course) === rec.path)) await setFm(P, g.path, { course: lk(path, code), component: `${code} · ${compShort(g)}` });
-  for (const t of P.records.tasks.filter((x) => first(x.fm.course) === rec.path)) await setFm(P, t.path, { course: lk(path, code) });
+  for (const g of comps) await setFm(P, g.path, { course: lk(path, code), component: `${code} · ${compShort(g)}` });
+  for (const t of tasks) await setFm(P, t.path, { course: lk(path, code) });
   return path;
 }
 async function renameComponent(P, g, name) {
@@ -2613,11 +2644,11 @@ async function renameComponent(P, g, name) {
   const code = course ? course.fm.course_code : '';
   if (compsOf(P, first(g.fm.course)).some((x) => x !== g && compShort(x).toUpperCase() === name.toUpperCase())) { new Notice(`${code} already has a component called ${name}.`); rerender(P); return; }
   const label = code ? `${code} · ${name}` : name;
-  let path = g.path; const file = fileOf(P, g.path);
+  let path = g.path; const file = fileOf(P, g.path), tasks = P.records.tasks.filter((x) => first(x.fm.component) === g.path);
   const np = normalizePath(`${DB.components}/${fileSafe(label)}.md`);
   if (file && !fileOf(P, np)) { await P.app.fileManager.renameFile(file, np); path = np; }
   await setFm(P, path, { component: label });
-  for (const t of P.records.tasks.filter((x) => first(x.fm.component) === g.path)) await setFm(P, t.path, { component: lk(path, label) });
+  for (const t of tasks) await setFm(P, t.path, { component: lk(path, label) });
 }
 function deleteCourse(P, rec, after) {
   const comps = P.records.components.filter((g) => first(g.fm.course) === rec.path);
@@ -2656,11 +2687,21 @@ async function exportCSV(plugin, keys, opt = {}) {
 }
 
 // ---------- wiring: header actions and commands ----------
-ACTIONS.course = ['Add course', 'plus', (p) => new CourseModal(p, { term: viewedTermPath(p) }).open()];
+// A course needs a term: without one, ask for that first and then carry on
+function addCourse(p) {
+  if (p.records.terms.length) { new CourseModal(p, { term: viewedTermPath(p) }).open(); return; }
+  const m = new TermModal(p); m.hint = 'A course belongs to a term, so create the current one first.';
+  m.then = async () => {
+    for (let i = 0; i < 30 && !p.collect().terms.length; i++) await new Promise((r) => window.setTimeout(r, 100));
+    await p.recompute(); new CourseModal(p, { term: viewedTermPath(p) }).open();
+  };
+  m.open();
+}
+ACTIONS.course = ['Add course', 'plus', addCourse];
 ACTIONS.semester = ['New term', 'calendar-plus', (p) => new TermModal(p).open()];
 ACTIONS.assessment = ['Add assessment', 'plus', (p) => new AssessmentModal(p, { course: store.get('view-course') }).open()];
 function registerManage(plugin) {
-  plugin.addCommand({ id: 'add-course', name: 'Add course', callback: () => new CourseModal(plugin, { term: viewedTermPath(plugin) }).open() });
+  plugin.addCommand({ id: 'add-course', name: 'Add course', callback: () => addCourse(plugin) });
   plugin.addCommand({ id: 'new-term', name: 'New term', callback: () => new TermModal(plugin).open() });
   plugin.addCommand({ id: 'add-assessment', name: 'Add assessment', callback: () => new AssessmentModal(plugin, { course: store.get('view-course') }).open() });
   plugin.addCommand({ id: 'open-courses', name: 'Open Courses', callback: () => plugin.open('Academics/Courses.md') });
@@ -2930,7 +2971,7 @@ RENDER.taskboard = function (el, plugin, res) {
   group('No date', undated);
   if (!R.tasks.length) {
     const s = main.createEl('section', { cls: 'hq-group' });
-    if (!R.courses.length) emptyState(s, 'No class work yet. Add your courses first, then their tasks.', ['Add course', () => new CourseModal(plugin, { term: viewedTermPath(plugin) }).open()]);
+    if (!R.courses.length) emptyState(s, 'No class work yet. Add your courses first, then their tasks.', ['Add course', () => addCourse(plugin)]);
     else emptyState(s, 'No class work yet. Add a deadline, quiz or exam.', ['Add task', () => new TaskModal(plugin).open()]);
   } else if (!open.length) main.createEl('section', { cls: 'hq-group' }).createDiv({ cls: 'hq-quiet', text: 'Nothing left to do. New tasks appear here.' });
 
@@ -3147,9 +3188,9 @@ class AssessmentModal extends Modal {
       d.addOption('', '–');
       const list = P.records.courses.filter((r) => inActiveTerm(P, r) || r.path === v.course);
       for (const [r, l] of options(list, 'course_code')) d.addOption(r.path, l);
-      d.setValue(v.course || '').onChange((s) => { v.course = s || null; v.component = null; this.draw(); });
+      d.setValue(v.course || '').onChange((s) => { v.course = s || null; v.component = null; v.ungraded = false; this.draw(); });
     });
-    new Setting(c).setName('Grade component').setDesc(v.course ? 'Only work in a component counts toward the grade' : 'Pick a course first').addDropdown((d) => { d.addOption('', 'None (not graded)'); for (const g of v.course ? compsOf(P, v.course) : []) d.addOption(g.path, `${compShort(g)}${blank(g.fm.weight) ? '' : ' · ' + pctText(g.fm.weight) + '%'}`); d.setValue(v.component || '').onChange((s) => (v.component = s || null)); });
+    new Setting(c).setName('Grade component').setDesc(v.course ? 'Only work in a component counts toward the grade' : 'Pick a course first').addDropdown((d) => { const cs = v.course ? compsOf(P, v.course) : [], ask = !this.rec && cs.length > 0; if (ask) d.addOption('?', 'Choose'); d.addOption('', 'None (not graded)'); for (const g of cs) d.addOption(g.path, `${compShort(g)}${blank(g.fm.weight) ? '' : ' · ' + pctText(g.fm.weight) + '%'}`); d.setValue(v.component || (ask && !v.ungraded ? '?' : '')).onChange((s) => { v.component = s && s !== '?' ? s : null; v.ungraded = s === ''; }); });
     new Setting(c).setName('Date').addText((x) => { x.inputEl.type = 'date'; x.setValue(v.date).onChange((s) => (v.date = s)); });
     new Setting(c).setName('Score').setDesc('Leave blank until it is graded. A blank score never counts as zero.').addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = 'any'; x.setPlaceholder('–').setValue(v.raw).onChange((s) => (v.raw = s)); });
     new Setting(c).setName('Out of').addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = 'any'; x.setPlaceholder('e.g. 20').setValue(v.total).onChange((s) => (v.total = s)); });
@@ -3158,11 +3199,14 @@ class AssessmentModal extends Modal {
     new Setting(c).setName('Remarks').addTextArea((x) => { x.setValue(v.remarks).onChange((s) => (v.remarks = s)); x.inputEl.rows = 2; });
     formFoot(this, c, this.rec ? 'Save' : 'Add assessment', this.rec ? { del: () => { this.close(); deleteAssessments(P, [this.rec]); } } : { again: true });
   }
+  // A new assessment never drops out of the grade unnoticed: with components to choose from, one has to be picked
+  mustPick() { return !this.rec && !this.v.component && !this.v.ungraded && compsOf(this.plugin, this.v.course).length > 0; }
   save(again) { return guardedSave(this, again); }
   async _save(again) {
     const P = this.plugin, v = this.v, R = P.records;
     if (!v.title.trim()) { this.msg.setText('Give the assessment a name.'); return; }
     if (!v.course) { this.msg.setText('Pick a course.'); return; }
+    if (this.mustPick()) { this.msg.setText('Pick a grade component, or None if it is not graded.'); return; }
     const raw = numOrNull(v.raw), tot = numOrNull(v.total);
     if (v.raw !== '' && raw === null) { this.msg.setText('The score must be a number.'); return; }
     if (v.total !== '' && !(tot > 0)) { this.msg.setText('"Out of" must be a number greater than zero.'); return; }
@@ -3774,6 +3818,10 @@ class TransactionModal extends Modal {
     if (v.type === 'Savings Deposit' || v.type === 'Savings Withdrawal') pick('Savings goal', 'savings_goal', options(R.goals.filter((g) => g.fm.goal), 'goal'));
     const kind = v.type === 'Income' ? 'Income' : v.type === 'Expense' || v.type === 'Refund' ? 'Expense' : null;
     pick('Category' + (kind ? '' : ' (optional)'), 'category', options(kind ? R.categories.filter((k) => k.fm.kind === kind || k.fm.kind === 'Adjustment') : R.categories, 'category'));
+    if (kind) { // the right category may not exist yet
+      if (v.newCat === undefined) c.createEl('button', { cls: 'hq-link-btn hq-new-cat', text: 'New category' }).addEventListener('click', () => { v.newCat = ''; v.category = null; this.draw(); });
+      else new Setting(c).setName('New category').setDesc('Saved with this transaction').addText((x) => { x.setPlaceholder('e.g. Phone').setValue(v.newCat).onChange((t) => (v.newCat = t)); window.setTimeout(() => x.inputEl.focus(), 60); });
+    }
     const more = c.createEl('details', { cls: 'hq-form-sec' }); more.createEl('summary', { text: 'Notes' }); more.open = !!v.notes;
     new Setting(more).setName('Notes').addText((x) => x.setValue(v.notes).onChange((s) => (v.notes = s)));
     labelFields(c);
@@ -3782,16 +3830,27 @@ class TransactionModal extends Modal {
     const save = foot.createEl('button', { text: 'Save transaction', cls: 'mod-cta' }); save.addEventListener('click', () => this.save(false));
     const again = foot.createEl('button', { text: 'Save and add another' }); again.addEventListener('click', () => this.save(true));
   }
+  // The category to check: a chosen one, or the one typed as new
+  cat() { const v = this.v; return v.category ? [v.category] : (v.newCat || '').trim() && ['Expense', 'Refund', 'Income'].includes(v.type) ? ['new'] : []; }
+  // Creates the typed category once everything else is right, and adds it to the list being saved from
+  async makeCat(R) {
+    const v = this.v, name = (v.newCat || '').trim(); if (v.category || !this.cat().length) return;
+    const have = R.categories.find((k) => String(k.fm.category || '').toLowerCase() === name.toLowerCase());
+    if (have) v.category = have.path;
+    else { const f = await createCategory(this.plugin, { name, kind: v.type === 'Income' ? 'Income' : 'Expense' }); v.category = f.path; R.categories.push({ path: f.path, fm: { category: name } }); }
+    delete v.newCat;
+  }
   async save(again) {
     if (this.saving) return; this.saving = true;
     try { await this._save(again); } finally { this.saving = false; }
   }
   async _save(again) {
     const v = this.v, R = this.plugin.collect();
-    const fm = { date: v.date, type: v.type, amount: v.amount === '' ? null : Number(v.amount), account: v.account ? [v.account] : [], to_account: v.to_account ? [v.to_account] : [], category: v.category ? [v.category] : [], savings_goal: v.savings_goal ? [v.savings_goal] : [] };
+    const fm = { date: v.date, type: v.type, amount: v.amount === '' ? null : Number(v.amount), account: v.account ? [v.account] : [], to_account: v.to_account ? [v.to_account] : [], category: this.cat(), savings_goal: v.savings_goal ? [v.savings_goal] : [] };
     const chk = HQCore.txnDerived({ fm }).fix;
     if (!(fm.amount > 0)) { this.msg.setText('Enter an amount greater than zero.'); return; }
     if (chk !== 'OK') { this.msg.setText(chk); return; }
+    await this.makeCat(R);
     const find = (list, p) => list.find((r) => r.path === p);
     const L = (list, p, key) => { const r = p && find(list, p); return r ? this.plugin.linkTo(r, r.fm[key] || r.path.split('/').pop().replace(/\.md$/, '')) : null; };
     const desc = v.description.trim() || v.type;
@@ -3827,9 +3886,10 @@ class TxnEditModal extends TransactionModal {
   }
   async _save() {
     const v = this.v, R = this.plugin.collect();
-    const fm = { date: v.date, type: v.type, amount: v.amount === '' ? null : Number(v.amount), account: v.account ? [v.account] : [], to_account: v.type === 'Transfer' && v.to_account ? [v.to_account] : [], category: v.category ? [v.category] : [], savings_goal: v.type.startsWith('Savings') && v.savings_goal ? [v.savings_goal] : [] };
+    const fm = { date: v.date, type: v.type, amount: v.amount === '' ? null : Number(v.amount), account: v.account ? [v.account] : [], to_account: v.type === 'Transfer' && v.to_account ? [v.to_account] : [], category: this.cat(), savings_goal: v.type.startsWith('Savings') && v.savings_goal ? [v.savings_goal] : [] };
     if (!(fm.amount > 0)) { this.msg.setText('Enter an amount greater than zero.'); return; }
     const chk = HQCore.txnDerived({ fm }).fix; if (chk !== 'OK') { this.msg.setText(chk); return; }
+    await this.makeCat(R);
     const L = (list, p, key) => { const r = p && list.find((x) => x.path === p); return r ? lk(r.path, r.fm[key] || baseName(r.path)) : null; };
     await setFm(this.plugin, this.rec.path, {
       description: v.description.trim() || v.type, date: v.date, type: v.type, amount: fm.amount,
@@ -4140,7 +4200,8 @@ function coursesHeadline(plugin, res) {
   const units = !vt.graded_units ? 'No course has a grade yet.' : all ? `All ${plural(vt.total_units, 'unit')} have ${off === cs.length ? 'an official' : off ? 'a' : 'a calculated'} grade.` : `${vt.graded_units} of ${plural(vt.total_units, 'unit')} have a grade so far.`;
   const official = !vt.graded_units || off === cs.length ? '' : off ? ` ${off} of ${cs.length} are official.` : ' None are official yet.';
   const honors = honorsOn() && vt.honors ? ` ${vt.honors}.` : '';
-  return { title: name + avg, sub: units + official + honors };
+  const bare = cs.filter((c) => !(Number(c.fm.units) > 0)), none = bare.length ? ` ${bare.length === 1 ? `${bare[0].fm.course_code} has` : `${bare.length} courses have`} no units, so ${bare.length === 1 ? 'it is' : 'they are'} left out.` : '';
+  return { title: name + avg, sub: units + official + honors + none };
 }
 
 RENDER['acad-manager'] = function (el, plugin, res) {
@@ -4206,7 +4267,7 @@ function termTools(plugin, res, parent, terms, view, active) {
 function shortCodes(courses) {
   const last = (c) => { const m = /\s(\S*\d\S*)$/.exec(String(c.fm.course_code || '').trim()); return m ? m[1] : null; };
   const n = new Map(); for (const c of courses) n.set(last(c), (n.get(last(c)) || 0) + 1);
-  return new Map(courses.map((c) => [c.path, last(c) && n.get(last(c)) === 1 ? last(c) : c.fm.course_code || baseName(c.path)]));
+  return new Map(courses.map((c) => [c.path, String(c.fm.course_code || '').length > 6 && last(c) && n.get(last(c)) === 1 ? last(c) : c.fm.course_code || baseName(c.path)]));
 }
 const dayName = (d, weekday) => fmtDate(new Date(2023, 0, 1 + d), { weekday }); // January 1, 2023 was a Sunday
 const joinAnd = (l) => (l.length < 2 ? l.join('') : `${l.slice(0, -1).join(', ')} and ${l[l.length - 1]}`);
@@ -4466,7 +4527,7 @@ function quickAdd(plugin, list, c, comps) {
   for (const g of comps) sel.createEl('option', { value: g.path, text: compShort(g) });
   const last = store.get('qa-comp:' + k); if (last && comps.some((g) => g.path === last)) sel.value = last;
   sel.addEventListener('change', () => store.set('qa-comp:' + k, sel.value));
-  const n = cell(row, { key: 'qa-name:' + k, value: '', label: `New assessment in ${c.fm.course_code}`, placeholder: 'Add an assessment…', cls: 'hq-qa-name', commit: null });
+  const n = cell(row, { key: 'qa-name:' + k, value: '', label: `New assessment in ${c.fm.course_code}`, placeholder: 'New assessment', cls: 'hq-qa-name', commit: null });
   const d = cell(row, { key: 'qa-date:' + k, value: '', type: 'date', label: 'Date', cls: 'hq-qa-date', commit: null });
   const sc = row.createDiv({ cls: 'hq-arow-score' });
   const r = cell(sc, { key: 'qa-raw:' + k, value: '', type: 'number', label: 'Score', placeholder: 'score', cls: 'num', commit: null });

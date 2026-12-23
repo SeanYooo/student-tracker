@@ -1,0 +1,40 @@
+# Changelog
+
+## 0.2.0
+
+**Update every device you use before you open your vault on it.** Version 0.1 keeps its grading settings on each device, so an old copy on a second device can still blank or change stored grades. Version 0.2 checks that the settings match your grades first, and stops if they don't.
+
+### New
+- **Shared settings.** Your grading system, terms and currency now live in one note, `Student Tracker settings.md`, so every device works out the same grades. If the note is missing, can't be read, doesn't match your grades, or had its grading part edited by hand, the tracker stops updating calculated grades and balances and tells you what to do. What you type is still saved, and your stored grades stay as they are.
+- **Works in a vault you already have.** Install the plugin and it offers to create its pages. It never changes or replaces a note of yours, even one with the same name.
+- **Money per day.** Set the date of your next allowance to see what you can spend each day, with unpaid bills taken out first.
+- **Class times.** Add them to a course to see your week on Courses and today's classes on Home.
+- **Absences.** Mark one with a tap and count them against the limit you set for each course.
+- **Repeat an expense.** Log one you often make with one tap, and undo it if you slip.
+- **To-dos.** Add and tick them on Tasks.
+
+### Changed
+- A new look for every page, on desktop and phone, in light and dark.
+- Five main menu items: Home, Courses, Calendar, Tasks and Money, with the Guide beside them on a computer.
+- Home opens with what is due next and a term ruler, where taller bars are worth more of your grade.
+- Each course shows its whole grade as one bar: points locked in, points still open and points lost.
+- Tasks is one list by date. On Calendar, pick a day to see its work, bills and classes.
+- Setup asks for your grading system instead of assuming GPA.
+
+### Fixed
+- A course no longer says "60% scored" when only part of that component has scores.
+- A task with a date that can't be read no longer stops the calculations.
+- A repeating bill you missed is marked overdue and taken out of your money per day until halfway to its next due date. After that the tracker assumes you settled it.
+- Sync copies with "conflicted copy" or "sync-conflict" in the name are no longer counted as second records.
+
+### Your notes
+Nothing in your notes is renamed or removed. New properties are optional: `class_times`, `absences` and `absence_limit` on courses, and `next_allowance` and `allowance_every` in `Finance/Data/Dashboard.md`.
+
+### Known limits
+- Phone screens were checked in Obsidian's phone view on a computer, not on a real phone.
+- Every item in a component counts equally. Grading by total points, dropping the lowest score, and component grades above 100% aren't supported yet.
+- Sync copies named only with a number, such as `Lunch (2)`, still count as records.
+- The class week doesn't know about holidays.
+
+## 0.1.0
+First version.

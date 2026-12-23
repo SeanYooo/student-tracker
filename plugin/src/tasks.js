@@ -30,7 +30,7 @@ RENDER.taskboard = function (el, plugin, res) {
   group('No date', undated);
   if (!R.tasks.length) {
     const s = main.createEl('section', { cls: 'hq-group' });
-    if (!R.courses.length) emptyState(s, 'No class work yet. Add your courses first, then their tasks.', ['Add course', () => new CourseModal(plugin, { term: viewedTermPath(plugin) }).open()]);
+    if (!R.courses.length) emptyState(s, 'No class work yet. Add your courses first, then their tasks.', ['Add course', () => addCourse(plugin)]);
     else emptyState(s, 'No class work yet. Add a deadline, quiz or exam.', ['Add task', () => new TaskModal(plugin).open()]);
   } else if (!open.length) main.createEl('section', { cls: 'hq-group' }).createDiv({ cls: 'hq-quiet', text: 'Nothing left to do. New tasks appear here.' });
 
@@ -247,9 +247,9 @@ class AssessmentModal extends Modal {
       d.addOption('', '–');
       const list = P.records.courses.filter((r) => inActiveTerm(P, r) || r.path === v.course);
       for (const [r, l] of options(list, 'course_code')) d.addOption(r.path, l);
-      d.setValue(v.course || '').onChange((s) => { v.course = s || null; v.component = null; this.draw(); });
+      d.setValue(v.course || '').onChange((s) => { v.course = s || null; v.component = null; v.ungraded = false; this.draw(); });
     });
-    new Setting(c).setName('Grade component').setDesc(v.course ? 'Only work in a component counts toward the grade' : 'Pick a course first').addDropdown((d) => { d.addOption('', 'None (not graded)'); for (const g of v.course ? compsOf(P, v.course) : []) d.addOption(g.path, `${compShort(g)}${blank(g.fm.weight) ? '' : ' · ' + pctText(g.fm.weight) + '%'}`); d.setValue(v.component || '').onChange((s) => (v.component = s || null)); });
+    new Setting(c).setName('Grade component').setDesc(v.course ? 'Only work in a component counts toward the grade' : 'Pick a course first').addDropdown((d) => { const cs = v.course ? compsOf(P, v.course) : [], ask = !this.rec && cs.length > 0; if (ask) d.addOption('?', 'Choose'); d.addOption('', 'None (not graded)'); for (const g of cs) d.addOption(g.path, `${compShort(g)}${blank(g.fm.weight) ? '' : ' · ' + pctText(g.fm.weight) + '%'}`); d.setValue(v.component || (ask && !v.ungraded ? '?' : '')).onChange((s) => { v.component = s && s !== '?' ? s : null; v.ungraded = s === ''; }); });
     new Setting(c).setName('Date').addText((x) => { x.inputEl.type = 'date'; x.setValue(v.date).onChange((s) => (v.date = s)); });
     new Setting(c).setName('Score').setDesc('Leave blank until it is graded. A blank score never counts as zero.').addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = 'any'; x.setPlaceholder('–').setValue(v.raw).onChange((s) => (v.raw = s)); });
     new Setting(c).setName('Out of').addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = 'any'; x.setPlaceholder('e.g. 20').setValue(v.total).onChange((s) => (v.total = s)); });
@@ -258,11 +258,14 @@ class AssessmentModal extends Modal {
     new Setting(c).setName('Remarks').addTextArea((x) => { x.setValue(v.remarks).onChange((s) => (v.remarks = s)); x.inputEl.rows = 2; });
     formFoot(this, c, this.rec ? 'Save' : 'Add assessment', this.rec ? { del: () => { this.close(); deleteAssessments(P, [this.rec]); } } : { again: true });
   }
+  // A new assessment never drops out of the grade unnoticed: with components to choose from, one has to be picked
+  mustPick() { return !this.rec && !this.v.component && !this.v.ungraded && compsOf(this.plugin, this.v.course).length > 0; }
   save(again) { return guardedSave(this, again); }
   async _save(again) {
     const P = this.plugin, v = this.v, R = P.records;
     if (!v.title.trim()) { this.msg.setText('Give the assessment a name.'); return; }
     if (!v.course) { this.msg.setText('Pick a course.'); return; }
+    if (this.mustPick()) { this.msg.setText('Pick a grade component, or None if it is not graded.'); return; }
     const raw = numOrNull(v.raw), tot = numOrNull(v.total);
     if (v.raw !== '' && raw === null) { this.msg.setText('The score must be a number.'); return; }
     if (v.total !== '' && !(tot > 0)) { this.msg.setText('"Out of" must be a number greater than zero.'); return; }

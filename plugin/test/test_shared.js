@@ -12,7 +12,7 @@ global.MutationObserver = class { observe() {} disconnect() {} };
 global.createDiv = (o) => new stub.El('div', o); global.createFragment = (fn) => { const f = new stub.El('f'); fn(f); return f; };
 const C = require('../src/core.js');
 const file = path.join(__dirname, '..', 'main.js');
-const src = fs.readFileSync(file, 'utf8') + '\n;module.exports.__t = { RENDER, HQBlock, PAGES, DB, loadSample, SetupModal, normalizeSettings, shareStart, shareChanged, shareSave, shareBanner, shareBlind, SHARED_PATH, planPages, createPages, pagePath, addTodo, setCFG: (s) => { CFG = s; }, getCFG: () => CFG };';
+const src = fs.readFileSync(file, 'utf8') + '\n;module.exports.__t = { RENDER, HQBlock, PAGES, DB, loadSample, SetupModal, normalizeSettings, shareStart, shareChanged, shareSave, shareBanner, shareBlind, SHARED_PATH, planPages, createPages, pagePath, addTodo, CourseModal, AssessmentModal, setCFG: (s) => { CFG = s; }, getCFG: () => CFG };';
 // Each device gets its own copy of the plugin, with its own settings in memory
 function load() { const m = new Module(file); m.filename = file; m.paths = Module._nodeModulePaths(path.dirname(file)); m._compile(src, file); return m.exports; }
 let pass = 0, fail = 0;
@@ -207,5 +207,26 @@ async function oldVault(preset, extra) {
     const done = await a.T.addTodo(a, 'Buy ink', ''); await new Promise((r) => setImmediate(r)); ok('your own Inbox is left alone', done === false && asked === 1 && v.map.get('Inbox.md').body === 'My own inbox' && v.map.get('Inbox.md').raw === undefined, [done, asked]); }
   // ---- a date that cannot be read does not take Home down ----
   { const { v, disk } = await oldVault('gwa'), a = await device(v, disk); for (const d of ['TBA', '12/24/2030']) { const t = v.files().find((f) => /Data\/Tasks\//.test(f.path)); Object.assign(v.map.get(t.path).fm, { date: d, done: false }); const other = v.files().filter((f) => /Data\/Courses\//.test(f.path)).map((f) => v.map.get(f.path).fm.final_grade).join(); await a.recompute(); ok(`the rest is still worked out with the date ${d}`, !!a.result.fields.get(t.path) && v.files().filter((f) => /Data\/Courses\//.test(f.path)).map((f) => v.map.get(f.path).fm.final_grade).join() === other); const el = new stub.El('div'); let e1 = null; try { a.T.RENDER.home(el, a, a.result, {}, {}); } catch (e) { e1 = e.message; } ok(`Home draws with the date ${d}`, e1 === null, e1); } }
+  // ---- setup: term dates ----
+  { const v = new stub.Vault(), a = await device(v, null), m = new a.T.SetupModal(a); m.msg = new stub.El('div'); m.draw = () => {}; m.v.preset = 'gwa'; await m.next();
+    Object.assign(m.v, { start: '2026-08-10', end: '2026-08-01' }); await m.next(); ok('setup: an end before the start is refused', m.step === 1 && /after they start/.test(m.msg.text()) && !v.files().some((f) => /Data\/Terms\//.test(f.path)), m.msg.text());
+    m.v.end = '2026-12-12'; await m.next(); await a.recompute(); const t = a.records.terms; ok('setup: the term gets its dates', m.step === 2 && t.length === 1 && t[0].fm.start === '2026-08-10' && t[0].fm.end === '2026-12-12' && t[0].fm.status === 'Active', t.map((x) => x.fm));
+    m.step = 1; m.v.end = '2026-12-19'; await m.next(); await a.recompute(); ok('setup: going back changes them, without a second term', a.records.terms.length === 1 && a.records.terms[0].fm.end === '2026-12-19', a.records.terms.map((x) => x.fm)); }
+  // ---- setup: going back corrects what it made ----
+  { const v = new stub.Vault(), a = await device(v, null), m = new a.T.SetupModal(a); m.msg = new stub.El('div'); m.draw = () => {}; const names = (d) => v.files().map((f) => f.path).filter((p) => p.includes(d));
+    m.v.preset = 'gwa'; await m.next(); Object.assign(m.v, { year: '2026', period: '0' }); await m.next(); m.step = 1; m.v.period = '1'; await m.next(); await a.recompute();
+    ok('setup: the period can be corrected', a.records.terms.length === 1 && a.records.terms[0].fm.period === a.T.getCFG().termPeriods[1] && names('Data/Terms/')[0].includes(a.records.terms[0].fm.term), [names('Data/Terms/'), a.records.terms.map((x) => x.fm)]);
+    Object.assign(m.v, { account: 'Wallet', balance: '1500', category: 'Food', limit: '100' }); await m.next(); m.step = 2; Object.assign(m.v, { account: 'Cash', balance: '2000', limit: '300' }); await m.next(); await a.recompute();
+    ok('setup: the balance, name and limit can be corrected', a.records.accounts.length === 1 && a.records.accounts[0].fm.starting_balance === 2000 && a.records.accounts[0].fm.account === 'Cash' && /Cash\.md$/.test(a.records.accounts[0].path) && a.records.categories.length === 1 && a.records.categories[0].fm.monthly_limit === 300, [a.records.accounts, a.records.categories].map((l) => l.map((x) => [x.path, x.fm]))); }
+  // ---- renaming a course while links are left for later ----
+  { const { v, disk } = await oldVault('gwa'), a = await device(v, disk); const c = a.records.courses[0], mine = () => a.records.components.filter((g) => [].concat(g.fm.course)[0] === c.path).length, n = mine(), tasks = a.records.tasks.filter((t) => [].concat(t.fm.course)[0] === c.path).length;
+    const rn = a.app.fileManager.renameFile; a.app.fileManager.renameFile = async (f, np) => { await rn(f, np); await a.recompute(); };
+    const m = new a.T.CourseModal(a, { rec: c }); m.msg = new stub.El('div'); m.v.course_code = 'NEW 999'; await m._save(); await a.recompute();
+    const now = a.records.courses.find((x) => x.fm.course_code === 'NEW 999');
+    ok('a renamed course keeps its components and work', n > 0 && now && now.path !== c.path && a.records.components.filter((g) => [].concat(g.fm.course)[0] === now.path).length === n && a.records.tasks.filter((t) => [].concat(t.fm.course)[0] === now.path).length === tasks, [n, tasks, now && now.path]); }
+  // ---- a new assessment does not silently stay out of the grade ----
+  { const { v, disk } = await oldVault('gwa'), a = await device(v, disk), g = a.records.components[0], course = [].concat(g.fm.course)[0], n = () => v.files().filter((f) => /Data\/Tasks\//.test(f.path)).length, n0 = n();
+    const m = new a.T.AssessmentModal(a, { course }); m.msg = new stub.El('div'); m.v.title = 'Quiz 9'; await m._save(false); ok('component must be picked', n() === n0 && /Pick a grade component/.test(m.msg.text()));
+    m.v.ungraded = true; await m._save(false); ok('None can be picked', n() === n0 + 1); }
   console.log(`${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -81,6 +81,10 @@ const coffee = [{ description: 'Coffee', amount: 4, date: day(-3) }, { descripti
   await undo.on.click[0]({ stopPropagation() {} }); eq('undo twice removes nothing else', v.map.has(`${X}${day(0)} Coffee (2).md`), true);
   s = await setup({ tx: coffee, bills: [{ bill: 'Coffee', amount: 4, first_due: day(3) }] }); eq('bills get no repeat button', T.repeatChoices(s.P).length, 0);
   for (const [n, p] of [['account', A], ['category', K]]) { s = await setup({ tx: coffee }); const g = T.repeatChoices(s.P)[0]; s.v.map.delete(p); const k = s.v.map.size; await T.logAgain(s.P, g); await s.P.recompute(); eq(`${n} gone: nothing logged, no button`, [s.v.map.size - k, T.repeatChoices(s.P).length], [0, 0]); }
+  // ---- a category made while saving ----
+  s = await setup({}); { const f = new T.TransactionModal(s.P), cats = () => [...s.v.map.keys()].filter((p) => /Data\/Categories\//.test(p)).length, n = cats(); f.msg = new stub.El('div'); Object.assign(f.v, { amount: '', description: 'Load', account: A, category: null, newCat: 'Phone' });
+    await f._save(false); eq('nothing is made while the form is wrong', cats(), n); f.v.amount = '50'; await f._save(false);
+    const t = s.v.map.get(`${X}${day(0)} Load.md`); eq('the new category is made and used', [cats(), /Phone/.test(t.raw || JSON.stringify(t.fm))], [n + 1, true]); }
   // ---- the allowance date ----
   s = await setup({ tx: coffee }); ({ P, v } = s); const x = v.map.get(T.DASHBOARD), was = JSON.stringify(x.fm), rest = () => JSON.stringify([...v.map].filter(([p]) => p !== T.DASHBOARD).map(([p, r]) => [p, r.fm])), others = rest();
   P.queue = () => {}; made.length = 0; await T.saveAllowance(P, at, 'Monthly');

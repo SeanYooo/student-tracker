@@ -552,6 +552,10 @@ class TransactionModal extends Modal {
     if (v.type === 'Savings Deposit' || v.type === 'Savings Withdrawal') pick('Savings goal', 'savings_goal', options(R.goals.filter((g) => g.fm.goal), 'goal'));
     const kind = v.type === 'Income' ? 'Income' : v.type === 'Expense' || v.type === 'Refund' ? 'Expense' : null;
     pick('Category' + (kind ? '' : ' (optional)'), 'category', options(kind ? R.categories.filter((k) => k.fm.kind === kind || k.fm.kind === 'Adjustment') : R.categories, 'category'));
+    if (kind) { // the right category may not exist yet
+      if (v.newCat === undefined) c.createEl('button', { cls: 'hq-link-btn hq-new-cat', text: 'New category' }).addEventListener('click', () => { v.newCat = ''; v.category = null; this.draw(); });
+      else new Setting(c).setName('New category').setDesc('Saved with this transaction').addText((x) => { x.setPlaceholder('e.g. Phone').setValue(v.newCat).onChange((t) => (v.newCat = t)); window.setTimeout(() => x.inputEl.focus(), 60); });
+    }
     const more = c.createEl('details', { cls: 'hq-form-sec' }); more.createEl('summary', { text: 'Notes' }); more.open = !!v.notes;
     new Setting(more).setName('Notes').addText((x) => x.setValue(v.notes).onChange((s) => (v.notes = s)));
     labelFields(c);
@@ -560,16 +564,27 @@ class TransactionModal extends Modal {
     const save = foot.createEl('button', { text: 'Save transaction', cls: 'mod-cta' }); save.addEventListener('click', () => this.save(false));
     const again = foot.createEl('button', { text: 'Save and add another' }); again.addEventListener('click', () => this.save(true));
   }
+  // The category to check: a chosen one, or the one typed as new
+  cat() { const v = this.v; return v.category ? [v.category] : (v.newCat || '').trim() && ['Expense', 'Refund', 'Income'].includes(v.type) ? ['new'] : []; }
+  // Creates the typed category once everything else is right, and adds it to the list being saved from
+  async makeCat(R) {
+    const v = this.v, name = (v.newCat || '').trim(); if (v.category || !this.cat().length) return;
+    const have = R.categories.find((k) => String(k.fm.category || '').toLowerCase() === name.toLowerCase());
+    if (have) v.category = have.path;
+    else { const f = await createCategory(this.plugin, { name, kind: v.type === 'Income' ? 'Income' : 'Expense' }); v.category = f.path; R.categories.push({ path: f.path, fm: { category: name } }); }
+    delete v.newCat;
+  }
   async save(again) {
     if (this.saving) return; this.saving = true;
     try { await this._save(again); } finally { this.saving = false; }
   }
   async _save(again) {
     const v = this.v, R = this.plugin.collect();
-    const fm = { date: v.date, type: v.type, amount: v.amount === '' ? null : Number(v.amount), account: v.account ? [v.account] : [], to_account: v.to_account ? [v.to_account] : [], category: v.category ? [v.category] : [], savings_goal: v.savings_goal ? [v.savings_goal] : [] };
+    const fm = { date: v.date, type: v.type, amount: v.amount === '' ? null : Number(v.amount), account: v.account ? [v.account] : [], to_account: v.to_account ? [v.to_account] : [], category: this.cat(), savings_goal: v.savings_goal ? [v.savings_goal] : [] };
     const chk = HQCore.txnDerived({ fm }).fix;
     if (!(fm.amount > 0)) { this.msg.setText('Enter an amount greater than zero.'); return; }
     if (chk !== 'OK') { this.msg.setText(chk); return; }
+    await this.makeCat(R);
     const find = (list, p) => list.find((r) => r.path === p);
     const L = (list, p, key) => { const r = p && find(list, p); return r ? this.plugin.linkTo(r, r.fm[key] || r.path.split('/').pop().replace(/\.md$/, '')) : null; };
     const desc = v.description.trim() || v.type;
@@ -605,9 +620,10 @@ class TxnEditModal extends TransactionModal {
   }
   async _save() {
     const v = this.v, R = this.plugin.collect();
-    const fm = { date: v.date, type: v.type, amount: v.amount === '' ? null : Number(v.amount), account: v.account ? [v.account] : [], to_account: v.type === 'Transfer' && v.to_account ? [v.to_account] : [], category: v.category ? [v.category] : [], savings_goal: v.type.startsWith('Savings') && v.savings_goal ? [v.savings_goal] : [] };
+    const fm = { date: v.date, type: v.type, amount: v.amount === '' ? null : Number(v.amount), account: v.account ? [v.account] : [], to_account: v.type === 'Transfer' && v.to_account ? [v.to_account] : [], category: this.cat(), savings_goal: v.type.startsWith('Savings') && v.savings_goal ? [v.savings_goal] : [] };
     if (!(fm.amount > 0)) { this.msg.setText('Enter an amount greater than zero.'); return; }
     const chk = HQCore.txnDerived({ fm }).fix; if (chk !== 'OK') { this.msg.setText(chk); return; }
+    await this.makeCat(R);
     const L = (list, p, key) => { const r = p && list.find((x) => x.path === p); return r ? lk(r.path, r.fm[key] || baseName(r.path)) : null; };
     await setFm(this.plugin, this.rec.path, {
       description: v.description.trim() || v.type, date: v.date, type: v.type, amount: fm.amount,

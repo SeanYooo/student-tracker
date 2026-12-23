@@ -404,10 +404,14 @@ body.is-mobile { --hq-hit: 44px; --hq-row: 56px; }
 .hq-form-msg { flex: 0 0 100%; color: var(--hq-bad); font-size: var(--hq-fs-s); }
 .hq-form-msg:empty { display: none; }
 /* Save stays in view while a long form scrolls behind it */
+.hq-block { --no-tooltip: true; } /* names for screen readers on headings and tabs are not hover labels */
+.hq-block :is(.hq-icon-btn, .hq-more-btn, .hq-check, .hq-tt-class) { --no-tooltip: false; }
 .hq-form-foot { position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 0; border-top: 1px solid var(--hq-line); background: var(--hq-paper); }
+.hq-form-foot::after { content: ""; position: absolute; inset: 100% 0 auto; height: 16px; background: inherit; } /* covers the strip of form below it */
 .hq-form-foot > .mod-cta { order: 1; }
 .hq-form-foot > .hq-faint { margin-right: auto; font-size: var(--hq-fs-s); }
 .is-mobile .hq-modal .hq-kbd { display: none; }
+.is-phone .hq-modal .hq-form-foot button { padding: 0 9px; }
 .hq-confirm-list { max-height: 200px; overflow: auto; color: var(--hq-mute); font-size: var(--hq-fs-s); }
 .hq-cutoffs { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 8px; margin: 8px 0; }
 .hq-cut { display: flex; align-items: center; gap: 8px; font-size: var(--hq-fs-s); font-weight: 600; }

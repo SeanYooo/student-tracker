@@ -22,34 +22,56 @@ Every morning it answers three questions for me:
 
 I took my own data out so any student can use it. It's free and open source. 
 
-<!-- ![Home: this week's deadlines, term average and money left to spend](docs/screenshots/home.png) -->
+![Home: what is due next, today's classes, money per day and term average](docs/screenshots/home.png)
 
 ---
 
 ## What's inside
-- **Grades:** components and weights from your syllabus, with scores typed in place. Earned, projected and official grades are kept apart, and a target calculator tells you what you need on the rest.
+- **Grades:** components and weights from your syllabus, with scores typed in place. Locked in, projected and official grades are kept apart, and a target calculator tells you what you need on the rest.
 - **Your school's system:** 4.0 GPA, the 1.00 to 5.00 GWA, percentages, QPI, or your own scale. Cutoffs are set per course, honors are optional, and terms can be semesters, trimesters, quarters or your own.
-- **One calendar:** every deadline, exam, bill and to-do in one place.
-- **Money:** accounts, a budget per category, savings goals and recurring bills, in any currency. Transfers between your own accounts never count as spending.
-- **Yours:** plain Markdown notes, CSV export, works offline and on your phone.
+- **Your week:** class times, and absences counted against the limit you set.
+- **One calendar:** dated work, exams and to-dos, and each bill's next due date, in one place.
+- **Money:** what you can spend per day until your next allowance, with unpaid bills taken out first. Accounts, budgets, savings goals and one-tap repeat expenses, in any currency.
+- **Yours:** plain Markdown notes, CSV export, works offline and on your phone. The phone screens were checked in Obsidian's phone view, not yet on a real phone.
 
-<!-- ![Courses: grading table, assessments and target grade](docs/screenshots/courses.png) -->
-<!-- ![Calendar: a month with deadlines, an exam and a bill](docs/screenshots/calendar.png) -->
-<!-- ![Finance: free to spend, budget bars and recent activity](docs/screenshots/finance.png) -->
+![Courses: the whole grade as one bar, and what you need on the rest](docs/screenshots/courses.png)
+![Calendar: a month with deadlines, an exam and a bill](docs/screenshots/calendar.png)
+![Money: what you can spend per day, budgets and recent transactions](docs/screenshots/finance.png)
 
-## Try it in 2 minutes
-1. Download this repo and open the `vault` folder in [Obsidian](https://obsidian.md) (1.10 or later) with **Open folder as vault**.
-2. Choose **Trust author and enable plugins**.
-3. Setup opens on its own: pick your grading system, terms and currency, then add your first course.
+## Install
 
-Want to look around first? Choose **Load sample data** in setup. **Remove sample data** clears it again.
+You need [Obsidian](https://obsidian.md) 1.10 or later. It's free.
+
+### I'm new to Obsidian
+1. On the [latest release](https://github.com/SeanYooo/student-tracker/releases/latest) page, under **Assets**, download `student-tracker-vault.zip` and unzip it. Keep the folder somewhere safe, because your records will live in it.
+2. Open Obsidian, choose **Open folder as vault**, and pick the folder named `Student Tracker`, the one with `Home` and `Guide` inside.
+3. Choose **Trust author and enable plugins**.
+4. Setup opens by itself. Pick your grading system, terms and currency, then add your first term and course.
+
+Want to look around first? Choose **Load sample data instead** in setup. **Remove sample data** in **Settings → Student Tracker** clears it again.
+
+### I already have a vault
+1. Download `main.js`, `manifest.json` and `styles.css` from the [latest release](https://github.com/SeanYooo/student-tracker/releases/latest).
+2. In Obsidian, open **Settings → Community plugins**, turn community plugins on, and select the folder icon next to **Installed plugins**. A `plugins` folder opens.
+3. Make a folder in it named `student-tracker` and put the three files inside.
+4. Back in Obsidian, refresh the list and turn on **Student Tracker**. It asks before it adds its pages, and it never changes your own notes.
+
+### Updating from 0.1
+Do this on **every device**, because an old copy can still change stored grades.
+1. Back up your vault by copying its folder.
+2. In Obsidian, open **Settings → Community plugins** and select the folder icon next to **Installed plugins**.
+3. Open the `student-tracker` folder and replace `main.js`, `manifest.json` and `styles.css` with the new ones.
+4. Restart Obsidian.
+
+### On your phone
+Set it up on a computer first, then bring the vault to your phone with the sync you use, such as Obsidian Sync or iCloud. The sync has to include the hidden `.obsidian` folder, plugins too. Then open the vault in the Obsidian app and turn on community plugins.
 
 ## Settings
-Everything lives in **Settings → Student Tracker**:
+Everything is in **Settings → Student Tracker**. The choices are saved in a note in your vault, so all your devices share them.
 
 | Setting | Default | What it covers |
 |---|---|---|
-| Grading system | GPA, 4.0 scale | GPA, GWA, percentage, QPI or custom: grades, points, default cutoffs, withdrawal grades, and what the average is called |
+| Grading system | Setup asks | GPA, GWA, percentage, QPI or custom: grades, points, default cutoffs, withdrawal grades, and what the average is called |
 | Honors | None | Optional bands with a threshold each |
 | Terms | Two semesters and a summer term | Period names, school years that span two calendar years, and how terms are named |
 | Currency | Plain numbers | Any three-letter currency code |
@@ -69,6 +91,8 @@ No grade cutoffs are filled in for you, because every school and course is diffe
 sh plugin/build.sh             # bundle plugin/src into main.js and copy it into the vault
 node plugin/test/test_core.js  # calculation tests, one section per grading system
 node plugin/test/smoke.js      # draws every page, empty and with sample data
+node plugin/test/test_shared.js  # settings on two devices: grades are never blanked
+node plugin/test/test_money.js   # money per day, bills and repeat expenses
 ```
 
 ## 📄 License

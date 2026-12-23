@@ -104,7 +104,7 @@ class TermModal extends Modal {
       // Suggest the period after the latest one on record
       let start = new Date().getFullYear(), idx = 0;
       if (last && last.start) { start = last.start; idx = last.idx + 1; if (last.idx === 99 || idx >= CFG.termPeriods.length) { idx = 0; start = last.start + 1; } }
-      this.v = { start, key: String(idx), active: false, start_date: '', end_date: '' };
+      this.v = { start, key: String(idx), active: !activeTermRec(plugin), start_date: '', end_date: '' };
     }
   }
   onOpen() { modalBase(this, this.rec ? `Term ${this.rec.fm.term}` : 'New term'); this.draw(); }
@@ -115,6 +115,7 @@ class TermModal extends Modal {
       c.createDiv({ cls: 'hq-form-hint', text: [t.period, t.year].filter(Boolean).join(' · ') });
       new Setting(c).setName('Status').setDesc('Home and Courses follow the active term. Archived terms keep every record and grade.').addDropdown((d) => { TERM_STATUS.forEach((s) => d.addOption(s, s)); d.setValue(v.status).onChange((s) => (v.status = s)); });
     } else {
+      if (this.hint) c.createDiv({ cls: 'hq-form-hint', text: this.hint });
       new Setting(c).setName('School year').setDesc(CFG.yearSpans ? `The year it starts, e.g. ${new Date().getFullYear()} for ${schoolYearText(new Date().getFullYear())}` : 'The year').addText((x) => { x.inputEl.type = 'number'; x.setValue(String(v.start)).onChange((s) => { v.start = s; this.preview(); }); window.setTimeout(() => x.inputEl.focus(), 30); });
       new Setting(c).setName('Period').addDropdown((d) => { CFG.termPeriods.forEach((p, i) => d.addOption(String(i), p)); if (CFG.termPeriods.length > 1) d.addOption('year', 'Every period in that school year'); d.setValue(v.key).onChange((s) => { v.key = s; this.preview(); }); });
       new Setting(c).setName('Make it the active term').setDesc('Home, Overview and new tasks follow the active term. The current one becomes Completed.').addToggle((t) => t.setValue(v.active).onChange((b) => (v.active = b)));
@@ -154,6 +155,7 @@ class TermModal extends Modal {
     }
     store.set('view-term', firstPath); store.set('view-course', null);
     new Notice(`Created ${cs.map((x) => x.name).join(', ')}`); this.close();
+    if (this.then) await this.then();
     window.setTimeout(() => rerender(P), 900);
   }
   remove() {
@@ -200,7 +202,7 @@ class CourseModal extends Modal {
     const text = (parent, name, key, o = {}) => new Setting(parent).setName(name).setDesc(o.desc || '').addText((x) => { if (o.type) x.inputEl.type = o.type; x.setPlaceholder(o.ph || '').setValue(v[key]).onChange((s) => (v[key] = s)); if (o.focus && firstDraw) window.setTimeout(() => x.inputEl.focus(), 30); });
     text(c, 'Course code', 'course_code', { ph: 'e.g. CS 101', focus: !this.rec });
     text(c, 'Course title', 'course_title', { ph: 'e.g. Introduction to Programming' });
-    text(c, 'Units or credits', 'units', { type: 'number', ph: '3' });
+    text(c, 'Units or credits', 'units', { type: 'number', ph: 'e.g. 3' });
     new Setting(c).setName('Term').addDropdown((d) => { for (const t of sortedTerms(P).reverse()) d.addOption(t.path, String(t.code).includes(t.period) ? t.code : `${t.code}, ${t.period}`); d.setValue(v.term || '').onChange((s) => (v.term = s)); });
     new Setting(c).setName('Status').addDropdown((d) => { COURSE_STATUS.forEach((s) => d.addOption(s, s)); d.setValue(v.status).onChange((s) => (v.status = s)); });
 
@@ -294,7 +296,7 @@ class CourseModal extends Modal {
       iconBtn(r, 'x', 'Remove component', () => { v.comps.splice(idx, 1); if (!v.comps.length) v.comps.push({ name: '', weight: '' }); this.draw(); });
     });
     const add = sec.createEl('button', { cls: 'hq-link-btn', text: 'Add component' });
-    add.addEventListener('click', () => { v.comps.push({ name: '', weight: '' }); this.draw(); });
+    add.addEventListener('click', () => { v.comps.push({ name: '', weight: '' }); this.draw(); window.setTimeout(() => { const ins = this.contentEl.querySelectorAll('.hq-comp-row input[type=text]'); if (ins.length) ins[ins.length - 1].focus(); }, 0); });
     sumUp();
   }
   save(again) { return guardedSave(this, again); }
@@ -349,14 +351,16 @@ async function createComponent(P, coursePath, code, name, weight) {
 // then rewrites the link labels on its components and assessments.
 async function renameCourse(P, rec, code) {
   let path = rec.path;
+  // Listed first: Obsidian may stop to ask about links, and until they are rewritten nothing points here
+  const comps = P.records.components.filter((x) => first(x.fm.course) === rec.path), tasks = P.records.tasks.filter((x) => first(x.fm.course) === rec.path);
   const file = fileOf(P, rec.path);
   const bn = baseName(rec.path);
   if (file && (bn === rec.fm.course_code || bn.startsWith(rec.fm.course_code + ' ('))) {
     let np = normalizePath(`${DB.courses}/${fileSafe(bn.replace(rec.fm.course_code, code))}.md`);
     if (!fileOf(P, np)) { await P.app.fileManager.renameFile(file, np); path = np; }
   }
-  for (const g of P.records.components.filter((x) => first(x.fm.course) === rec.path)) await setFm(P, g.path, { course: lk(path, code), component: `${code} · ${compShort(g)}` });
-  for (const t of P.records.tasks.filter((x) => first(x.fm.course) === rec.path)) await setFm(P, t.path, { course: lk(path, code) });
+  for (const g of comps) await setFm(P, g.path, { course: lk(path, code), component: `${code} · ${compShort(g)}` });
+  for (const t of tasks) await setFm(P, t.path, { course: lk(path, code) });
   return path;
 }
 async function renameComponent(P, g, name) {
@@ -366,11 +370,11 @@ async function renameComponent(P, g, name) {
   const code = course ? course.fm.course_code : '';
   if (compsOf(P, first(g.fm.course)).some((x) => x !== g && compShort(x).toUpperCase() === name.toUpperCase())) { new Notice(`${code} already has a component called ${name}.`); rerender(P); return; }
   const label = code ? `${code} · ${name}` : name;
-  let path = g.path; const file = fileOf(P, g.path);
+  let path = g.path; const file = fileOf(P, g.path), tasks = P.records.tasks.filter((x) => first(x.fm.component) === g.path);
   const np = normalizePath(`${DB.components}/${fileSafe(label)}.md`);
   if (file && !fileOf(P, np)) { await P.app.fileManager.renameFile(file, np); path = np; }
   await setFm(P, path, { component: label });
-  for (const t of P.records.tasks.filter((x) => first(x.fm.component) === g.path)) await setFm(P, t.path, { component: lk(path, label) });
+  for (const t of tasks) await setFm(P, t.path, { component: lk(path, label) });
 }
 function deleteCourse(P, rec, after) {
   const comps = P.records.components.filter((g) => first(g.fm.course) === rec.path);
@@ -409,11 +413,21 @@ async function exportCSV(plugin, keys, opt = {}) {
 }
 
 // ---------- wiring: header actions and commands ----------
-ACTIONS.course = ['Add course', 'plus', (p) => new CourseModal(p, { term: viewedTermPath(p) }).open()];
+// A course needs a term: without one, ask for that first and then carry on
+function addCourse(p) {
+  if (p.records.terms.length) { new CourseModal(p, { term: viewedTermPath(p) }).open(); return; }
+  const m = new TermModal(p); m.hint = 'A course belongs to a term, so create the current one first.';
+  m.then = async () => {
+    for (let i = 0; i < 30 && !p.collect().terms.length; i++) await new Promise((r) => window.setTimeout(r, 100));
+    await p.recompute(); new CourseModal(p, { term: viewedTermPath(p) }).open();
+  };
+  m.open();
+}
+ACTIONS.course = ['Add course', 'plus', addCourse];
 ACTIONS.semester = ['New term', 'calendar-plus', (p) => new TermModal(p).open()];
 ACTIONS.assessment = ['Add assessment', 'plus', (p) => new AssessmentModal(p, { course: store.get('view-course') }).open()];
 function registerManage(plugin) {
-  plugin.addCommand({ id: 'add-course', name: 'Add course', callback: () => new CourseModal(plugin, { term: viewedTermPath(plugin) }).open() });
+  plugin.addCommand({ id: 'add-course', name: 'Add course', callback: () => addCourse(plugin) });
   plugin.addCommand({ id: 'new-term', name: 'New term', callback: () => new TermModal(plugin).open() });
   plugin.addCommand({ id: 'add-assessment', name: 'Add assessment', callback: () => new AssessmentModal(plugin, { course: store.get('view-course') }).open() });
   plugin.addCommand({ id: 'open-courses', name: 'Open Courses', callback: () => plugin.open('Academics/Courses.md') });

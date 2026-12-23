@@ -12,7 +12,8 @@ function coursesHeadline(plugin, res) {
   const units = !vt.graded_units ? 'No course has a grade yet.' : all ? `All ${plural(vt.total_units, 'unit')} have ${off === cs.length ? 'an official' : off ? 'a' : 'a calculated'} grade.` : `${vt.graded_units} of ${plural(vt.total_units, 'unit')} have a grade so far.`;
   const official = !vt.graded_units || off === cs.length ? '' : off ? ` ${off} of ${cs.length} are official.` : ' None are official yet.';
   const honors = honorsOn() && vt.honors ? ` ${vt.honors}.` : '';
-  return { title: name + avg, sub: units + official + honors };
+  const bare = cs.filter((c) => !(Number(c.fm.units) > 0)), none = bare.length ? ` ${bare.length === 1 ? `${bare[0].fm.course_code} has` : `${bare.length} courses have`} no units, so ${bare.length === 1 ? 'it is' : 'they are'} left out.` : '';
+  return { title: name + avg, sub: units + official + honors + none };
 }
 
 RENDER['acad-manager'] = function (el, plugin, res) {
@@ -78,7 +79,7 @@ function termTools(plugin, res, parent, terms, view, active) {
 function shortCodes(courses) {
   const last = (c) => { const m = /\s(\S*\d\S*)$/.exec(String(c.fm.course_code || '').trim()); return m ? m[1] : null; };
   const n = new Map(); for (const c of courses) n.set(last(c), (n.get(last(c)) || 0) + 1);
-  return new Map(courses.map((c) => [c.path, last(c) && n.get(last(c)) === 1 ? last(c) : c.fm.course_code || baseName(c.path)]));
+  return new Map(courses.map((c) => [c.path, String(c.fm.course_code || '').length > 6 && last(c) && n.get(last(c)) === 1 ? last(c) : c.fm.course_code || baseName(c.path)]));
 }
 const dayName = (d, weekday) => fmtDate(new Date(2023, 0, 1 + d), { weekday }); // January 1, 2023 was a Sunday
 const joinAnd = (l) => (l.length < 2 ? l.join('') : `${l.slice(0, -1).join(', ')} and ${l[l.length - 1]}`);
@@ -338,7 +339,7 @@ function quickAdd(plugin, list, c, comps) {
   for (const g of comps) sel.createEl('option', { value: g.path, text: compShort(g) });
   const last = store.get('qa-comp:' + k); if (last && comps.some((g) => g.path === last)) sel.value = last;
   sel.addEventListener('change', () => store.set('qa-comp:' + k, sel.value));
-  const n = cell(row, { key: 'qa-name:' + k, value: '', label: `New assessment in ${c.fm.course_code}`, placeholder: 'Add an assessment…', cls: 'hq-qa-name', commit: null });
+  const n = cell(row, { key: 'qa-name:' + k, value: '', label: `New assessment in ${c.fm.course_code}`, placeholder: 'New assessment', cls: 'hq-qa-name', commit: null });
   const d = cell(row, { key: 'qa-date:' + k, value: '', type: 'date', label: 'Date', cls: 'hq-qa-date', commit: null });
   const sc = row.createDiv({ cls: 'hq-arow-score' });
   const r = cell(sc, { key: 'qa-raw:' + k, value: '', type: 'number', label: 'Score', placeholder: 'score', cls: 'num', commit: null });

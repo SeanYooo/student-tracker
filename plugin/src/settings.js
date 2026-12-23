@@ -256,7 +256,8 @@ class SetupModal extends Modal {
   constructor(plugin) {
     super(plugin.app); this.plugin = plugin; this.step = 0;
     const y = new Date().getFullYear(), m = new Date().getMonth();
-    this.v = { school: CFG.schoolName, preset: CFG.onboarded || CFG.noteSeen ? CFG.gradingPreset : '', termPreset: CFG.termPreset, periods: CFG.termPeriods.join(', '), year: String(m < 6 ? y - 1 : y), period: '0', currency: CFG.currency, account: '', balance: '', category: '', limit: '', course: '', title: '', units: '' };
+    const t = ((activeTermRec(plugin) || {}).rec || { fm: {} }).fm;
+    this.v = { start: String(t.start || ''), end: String(t.end || ''), school: CFG.schoolName, preset: CFG.onboarded || CFG.noteSeen ? CFG.gradingPreset : '', termPreset: CFG.termPreset, periods: CFG.termPeriods.join(', '), year: String(m < 6 ? y - 1 : y), period: '0', currency: CFG.currency, account: '', balance: '', category: '', limit: '', course: '', title: '', units: '' };
   }
   onOpen() { this.modalEl.addClass('hq-modal'); this.modalEl.addClass('hq-setup'); this.draw(); }
   onClose() { this.contentEl.empty(); }
@@ -280,6 +281,8 @@ class SetupModal extends Modal {
       c.createDiv({ cls: 'hq-form-hint', text: 'Your current term:' });
       text('School year starts in', 'year', { type: 'number', desc: 'The calendar year the school year begins' });
       new Setting(c).setName('Period').addDropdown((d) => { periods.forEach((p, i) => d.addOption(String(i), p)); d.setValue(v.period).onChange((s) => (v.period = s)); });
+      text('Classes start', 'start', { type: 'date', desc: 'Optional. With both dates, Home shows your whole term.' });
+      text('Classes end', 'end', { type: 'date' });
     } else if (this.step === 2) {
       text('Currency', 'currency', { ph: 'e.g. USD, EUR, PHP', desc: 'Three-letter code. Leave blank for plain numbers.' });
       text('First account', 'account', { ph: 'e.g. Wallet or Bank', desc: 'Optional. More accounts can be added on the Accounts page.' });
@@ -289,11 +292,11 @@ class SetupModal extends Modal {
     } else {
       text('Course code', 'course', { ph: 'e.g. CS 101', desc: 'Optional. Add the rest on the Courses page, with grade components from each syllabus.' });
       text('Course title', 'title', { ph: 'e.g. Introduction to Programming' });
-      text('Units or credits', 'units', { type: 'number', ph: '3' });
+      text('Units or credits', 'units', { type: 'number', ph: 'e.g. 3' });
     }
     const foot = c.createDiv({ cls: 'hq-form-foot' }); formMsg(this, foot);
     if (this.step > 0) foot.createEl('button', { text: 'Back' }).addEventListener('click', () => { this.step--; this.draw(); });
-    else foot.createEl('button', { text: 'Later' }).addEventListener('click', async () => { CFG.setupLater = true; await P.saveData(P.hqData); this.close(); });
+    else foot.createEl('button', { text: 'Later' }).addEventListener('click', async () => { CFG.setupLater = true; await P.saveData(P.hqData); this.close(); new Notice('You can run setup any time from Settings, Student Tracker.'); });
     const next = foot.createEl('button', { cls: 'mod-cta', text: this.step === steps.length - 1 ? 'Finish' : 'Next' });
     next.addEventListener('click', async () => { next.disabled = true; try { await this.next(); } catch (e) { console.error(e); this.msg.setText('Could not save: ' + e.message); } finally { next.disabled = false; } });
   }
@@ -314,6 +317,15 @@ class SetupModal extends Modal {
     await this.plugin.saveSettings();
     return true;
   }
+  // Create a first record, or correct the one this setup made when someone comes back a step
+  async put(key, dir, list, name, patch, create) {
+    if (!name) return;
+    const P = this.plugin, made = (this.made = this.made || {}), f = made[key] && fileOf(P, made[key]);
+    if (!f) { if (!list.some((r) => String(r.fm[key] || '').toLowerCase() === name.toLowerCase())) made[key] = (await create()).path; return; }
+    await setFm(P, f.path, Object.assign({ [key]: name }, patch));
+    const want = normalizePath(`${dir}/${fileSafe(name)}.md`);
+    if (want !== f.path && !P.app.vault.getAbstractFileByPath(want)) { await P.app.fileManager.renameFile(f, want); made[key] = want; }
+  }
   async next() {
     const v = this.v, P = this.plugin;
     if (this.step === 0) { if (!(await this.applyBasics())) return; this.step++; this.draw(); return; }
@@ -322,15 +334,23 @@ class SetupModal extends Modal {
       const y = Number(v.year);
       if (!periods.length) { this.msg.setText('List at least one period.'); return; }
       if (!(y > 1900 && y < 2200)) { this.msg.setText('Enter the year as four digits.'); return; }
+      if (v.start && v.end && v.end <= v.start) { this.msg.setText('Classes must end after they start.'); return; }
       CFG.termPreset = v.termPreset; CFG.termPeriods = periods; await P.saveSettings();
-      if (!P.records.terms.length) await createTerm(P, y, Math.min(Number(v.period) || 0, periods.length - 1), true);
+      const idx = Math.min(Number(v.period) || 0, periods.length - 1), dates = { start: v.start || null, end: v.end || null };
+      const made = this.madeTerm && fileOf(P, this.madeTerm);
+      if (made) { // came back a step: correct the term this setup made
+        const name = termNameFor(y, idx), want = normalizePath(`${DB.terms}/${fileSafe(name)}.md`);
+        await setFm(P, made.path, Object.assign({ term: name, year: y, school_year: schoolYearText(y), period: periods[idx] || '' }, dates));
+        if (want !== made.path && !P.app.vault.getAbstractFileByPath(want)) { await P.app.fileManager.renameFile(made, want); this.madeTerm = want; }
+      } else if (!P.records.terms.length) this.madeTerm = (await createTerm(P, y, idx, true, dates)).path;
+      else if (activeTermRec(P) && (v.start || v.end)) await setFm(P, activeTermRec(P).path, Object.assign({}, v.start ? { start: v.start } : {}, v.end ? { end: v.end } : {}));
       this.step++; this.draw(); return;
     }
     if (this.step === 2) {
       if (!validCurrency(v.currency.trim().toUpperCase())) { this.msg.setText('Currency is a three-letter code such as PHP or USD. Leave it blank for plain numbers.'); return; }
       CFG.currency = v.currency.trim().toUpperCase(); FMT_CACHE.clear(); await P.saveSettings();
-      if (v.account.trim() && !P.records.accounts.some((a) => String(a.fm.account || '').toLowerCase() === v.account.trim().toLowerCase())) await createAccount(P, { name: v.account.trim(), kind: 'Liquid', start: numOrNull(v.balance) || 0 });
-      if (v.category.trim() && !P.records.categories.some((k) => String(k.fm.category || '').toLowerCase() === v.category.trim().toLowerCase())) await createCategory(P, { name: v.category.trim(), kind: 'Expense', limit: numOrNull(v.limit) });
+      await this.put('account', DB.accounts, P.records.accounts, v.account.trim(), { starting_balance: numOrNull(v.balance) || 0 }, () => createAccount(P, { name: v.account.trim(), kind: 'Liquid', start: numOrNull(v.balance) || 0 }));
+      await this.put('category', DB.categories, P.records.categories, v.category.trim(), { monthly_limit: numOrNull(v.limit) }, () => createCategory(P, { name: v.category.trim(), kind: 'Expense', limit: numOrNull(v.limit) }));
       this.step++; this.draw(); return;
     }
     if (v.course.trim()) {

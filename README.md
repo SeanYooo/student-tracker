@@ -57,9 +57,9 @@ Want to look around first? Choose **Load sample data instead** in setup. **Remov
 4. Back in Obsidian, refresh the list and turn on **Student Tracker**. It asks before it adds its pages, and it never changes your own notes.
 
 ### Updating from 0.1
-**Update every device before you use the tracker again.** One device still running 0.1 can blank or change the grades on all of them, so turn the old version off everywhere first.
-1. On **every device**, phone included, open **Settings → Community plugins** and turn Student Tracker off. Then let them finish syncing.
-2. Close Obsidian on all of them and back up your vault by copying its folder.
+**Update every device before you use the tracker again.** One device still running 0.1 can blank or change the grades on all of them, so back up first, then turn the old version off everywhere.
+1. On the computer you use most, close Obsidian and copy your vault folder somewhere safe. Do this before you open Obsidian on any other device.
+2. On **every device**, phone included, open **Settings → Community plugins** and turn Student Tracker off. Let them finish syncing, then close Obsidian on all of them.
 3. On one computer, open the vault's `.obsidian/plugins/student-tracker` folder and replace `main.js`, `manifest.json` and `styles.css` with the new ones. To find it, open Obsidian and select the folder icon next to **Installed plugins**.
 4. Restart Obsidian there, leave Student Tracker off, and let it sync. Your phone gets the new version this way.
 5. Restart Obsidian on your other devices and check that Student Tracker says 0.2.0 in **Settings → Community plugins**. If a computer still shows 0.1, replace the files there too. If your phone does, your sync isn't bringing plugins across; see [On your phone](#on-your-phone).

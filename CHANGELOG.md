@@ -2,7 +2,7 @@
 
 ## 0.2.0
 
-**Coming from 0.1? Update every device before you use the tracker again.** Version 0.1 keeps its grading settings on each device, so an old copy on a second device can still blank or change stored grades. Version 0.2 checks that the settings match your grades first, and stops if they don't.
+**Coming from 0.1? Update every device before you use the tracker again.** Follow the update steps in the README. Version 0.1 keeps its grading settings on each device, so an old copy on a second device can still blank or change stored grades. Version 0.2 checks that the settings match your grades first, and stops if they don't.
 
 ### New
 - **Shared settings.** Your grading system, terms and currency now live in one note, `Student Tracker settings.md`, so every device works out the same grades. If the note is missing, can't be read, doesn't match your grades, or had its grading part edited by hand, the tracker stops updating calculated grades and balances and tells you what to do. What you type is still saved, and your stored grades stay as they are.

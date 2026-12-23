@@ -1,8 +1,8 @@
 > [!WARNING]
 > **Coming from 0.1? Update every device before you use the tracker again.** One device still running 0.1 can blank or change the grades on all of them.
 >
-> 1. On every device, phone included, turn Student Tracker off in **Settings → Community plugins** and let them finish syncing.
-> 2. Back up your vault by copying its folder.
+> 1. Back up first: on the computer you use most, close Obsidian and copy your vault folder. Do this before you open Obsidian on any other device.
+> 2. On every device, phone included, turn Student Tracker off in **Settings → Community plugins** and let them finish syncing.
 > 3. Follow the [update steps](https://github.com/SeanYooo/student-tracker#updating-from-01).
 > 4. Turn Student Tracker back on only when every device says 0.2.0.
 

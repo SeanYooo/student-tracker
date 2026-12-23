@@ -67,6 +67,8 @@ Want to look around first? Choose **Load sample data instead** in setup. **Remov
 7. Your Guide page is still the old one. To get the new one, delete the `Guide` note, then choose **Create missing pages** in **Settings → Student Tracker**. If you wrote anything in it, copy that out first.
 
 ### On your phone
+Tested in Obsidian's phone view on a computer, not yet on a real phone. Please [report anything that looks wrong](https://github.com/SeanYooo/student-tracker/issues).
+
 Set it up on a computer first, then bring the vault to your phone with the sync you use, such as Obsidian Sync or iCloud. The sync has to include the hidden `.obsidian` folder, plugins too. Then open the vault in the Obsidian app and turn on community plugins.
 
 ## Settings

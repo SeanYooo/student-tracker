@@ -13,6 +13,8 @@
 - One-tap repeat expenses, and to-dos on Tasks
 - A new look for every page, on desktop and phone
 
+**On phones:** tested in Obsidian's phone view on a computer, not yet on a real phone. Please [report anything that looks wrong](https://github.com/SeanYooo/student-tracker/issues).
+
 New to Obsidian? Download `student-tracker-vault.zip`, unzip it, and open the `Student Tracker` folder in Obsidian with **Open folder as vault**.
 
 Already have a vault? Download `main.js`, `manifest.json` and `styles.css`, and follow the [install steps](https://github.com/SeanYooo/student-tracker#install).

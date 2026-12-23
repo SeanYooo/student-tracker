@@ -18,7 +18,7 @@ body {
   --hq-fs-3xl: calc(var(--font-ui-medium) * 4.2);
 
   --hq-ink: var(--text-normal);
-  --hq-mute: var(--text-muted);
+  --hq-mute: color-mix(in srgb, var(--text-muted) 88%, var(--text-normal)); /* readable on a gray fill in pale themes too */
   --hq-paper: var(--background-primary);
   --hq-fill: var(--background-secondary);
   --hq-hover: var(--background-modifier-hover);
@@ -53,13 +53,13 @@ body.is-mobile { --hq-hit: 44px; --hq-row: 56px; }
   --interactive-accent: var(--text-normal); --interactive-accent-hover: color-mix(in srgb, var(--text-normal) 85%, var(--background-primary));
   --text-on-accent: var(--background-primary);
   --background-modifier-border-focus: var(--text-normal);
-  --input-placeholder-color: var(--text-muted);
+  --input-placeholder-color: var(--hq-mute);
   --table-column-alt-background: transparent;
   accent-color: var(--text-normal);
 }
 .hq-block { container: hq / inline-size; margin: 0 0 24px; font-size: var(--hq-fs-m); line-height: 1.45; color: var(--hq-ink); font-variant-numeric: tabular-nums; }
 .hq-block ::selection { background: color-mix(in srgb, var(--text-normal) 18%, transparent); }
-.hq-c { --hq-course: color-mix(in srgb, var(--hq-ident, var(--text-muted)) 95%, var(--text-normal)); }
+.hq-c { --hq-course: color-mix(in srgb, var(--hq-ident, var(--text-muted)) 92%, var(--text-normal)); }
 
 /* ---------- the page itself ---------- */
 .markdown-preview-view.hq-page, .markdown-source-view.hq-page {
@@ -224,7 +224,7 @@ body.is-mobile .markdown-preview-view.hq-page { padding-inline: 24px !important;
 
 /* ---------- tables ---------- */
 .hq-scroll, .hq-t-wrap, .hq-cgrid-wrap { overflow-x: auto; }
-.hq-block table { width: 100%; margin: 0; border-collapse: collapse; }
+.hq-block table { width: 100% !important; margin: 0 !important; border-collapse: collapse; }
 .hq-block table :is(th, td) { min-width: 0; padding: 8px 12px; border: 0; border-top: 1px solid var(--hq-line); font-size: var(--hq-fs-m); line-height: 1.4; vertical-align: middle; white-space: nowrap; }
 .hq-block table th { border-top: 0; color: var(--hq-mute); font-size: var(--hq-fs-s); font-weight: 500; background: none; }
 .hq-block table :is(th, td):first-child { padding-left: 0; }

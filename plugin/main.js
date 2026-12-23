@@ -1442,7 +1442,8 @@ function shareBanner(el, P, after) {
   const known = CFG.noteSeen || CFG.onboarded;
   // Grades are only replaced from a banner that has already said they do not match
   const told = s.state === 'clash' || (s.state === 'unknown' && s.problems.length > 0);
-  const fits = (x) => { const fit = HQCore.gradesFit(P.collect(), x.grading); if (told || !fit.clash.length) return true; Object.assign(s, { state: 'clash', problems: fit.clash, pending: s.pending || deepCopy(P.goodSettings) }); rerender(P); return false; };
+  // Only the settings that were picked stay in line. Declined ones must not come back by themselves later.
+  const fits = (x) => { const fit = HQCore.gradesFit(P.collect(), x.grading); if (told || !fit.clash.length) return true; Object.assign(s, { state: 'clash', problems: fit.clash, pending: x === CFG ? deepCopy(P.goodSettings) : x }); rerender(P); return false; };
   const other = s.pending && !(s.state === 'clash' && HQCore.gradingKey(s.pending) === HQCore.gradingKey(CFG)); // the note says something else
   if (other) btn(s.state === 'edited' ? 'Use the edited settings' : 'Use the settings in the note', async () => { if (!fits(s.pending)) return; await shareAdopt(P, s.pending); await P.saveSettings(told ? true : 'chosen'); }, !known);
   if (known) btn(s.state === 'missing' ? 'Put it back' : s.state === 'unknown' ? 'Use this device’s settings' : 'Keep the last working settings', async () => { if (fits(CFG)) await P.saveSettings(told ? true : 'chosen'); }, true);

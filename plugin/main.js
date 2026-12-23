@@ -204,7 +204,7 @@ function computeAcademics(R, now, out, cfg) {
     const compWeight = comp ? comp.weight : 0, compTasks = comp ? comp.taskCount : 0;
     let days = '', daysUntil = null;
     if (x.done) days = 'Done';
-    else if (f.date) {
+    else if (parseDate(f.date)) { // a date that cannot be read counts as no date
       daysUntil = dayDiff(parseDate(f.date), now);
       days = daysUntil < 0 ? 'Overdue' : daysUntil === 0 ? 'Due today' : daysUntil === 1 ? 'Due tomorrow' : daysUntil + ' days';
     } else days = 'No date';
@@ -566,7 +566,8 @@ function absenceInfo(fm) {
 const ALLOWANCE_EVERY = ['Weekly', 'Every 2 weeks', 'Monthly'];
 // Money that can be spent each day until the next allowance: what is free now, minus bills due before
 // that day, over the days left (today counts, the allowance day does not). Rounded down.
-// bills: [{ amount, first_due, frequency, active, paid }], where paid means the coming due date is already paid.
+// bills: [{ amount, first_due, frequency, active, paid, missed }], where paid means the coming due date is already
+// paid, and missed is the date of a repeating bill that has passed without a payment (see missedDue).
 function dailyMoney(o) {
   const today = startOfDay(o.now), no = (why) => ({ perDay: null, why });
   let next = parseDate(o.nextAllowance); if (!next) return no('no-date');
@@ -577,6 +578,7 @@ function dailyMoney(o) {
   const days = dayDiff(next, today), due = [];
   for (const b of o.bills || []) {
     if (b.active !== true || !(num(b.amount) > 0)) continue;
+    if (b.missed) due.push({ name: b.name || '', date: b.missed, amount: num(b.amount) });
     let d = nextDue(parseDate(b.first_due), b.frequency, today), first = true;
     while (d && dayDiff(d, next) < 0) {
       if (!(first && b.paid)) due.push({ name: b.name || '', date: ymd(d), amount: num(b.amount) });
@@ -589,6 +591,18 @@ function dailyMoney(o) {
   }
   const billsDue = r2(sum(due, (x) => x.amount)), left = r2(num(o.free) - billsDue);
   return { perDay: left > 0 ? Math.floor((left / days) * 100 + 1e-6) / 100 : 0, short: left < 0 ? -left : 0, left, free: r2(num(o.free)), billsDue, bills: due, days, until: ymd(next), why: '' };
+}
+// The last due date of a repeating bill, if it has passed and no payment matches it; otherwise null.
+// A payment belongs to the due date it is closest to, so halfway to the next one this lets go.
+function missedDue(firstDue, frequency, payments, now) {
+  const start = parseDate(firstDue), today = startOfDay(now), len = { Weekly: 7, 'Every 2 weeks': 14, Monthly: 31, 'Every 3 months': 92, 'Every 6 months': 184, Yearly: 366 }[frequency];
+  if (!start || !len || dayDiff(today, start) <= 0) return null;
+  const after = (d) => nextDue(start, frequency, addDays(d, 1));
+  let last = nextDue(start, frequency, addDays(today, -len)), next = after(last);
+  while (dayDiff(next, today) < 0) { last = next; next = after(last); }
+  const half = dayDiff(next, last) / 2;
+  if (dayDiff(last, today) >= 0 || dayDiff(today, last) > half) return null;
+  return payments.some((p) => { const d = parseDate(p); return d && Math.abs(dayDiff(d, last)) <= half; }) ? null : ymd(last);
 }
 // The last day any money was logged, and how many days ago
 function lastLogged(transactions, now) {
@@ -660,7 +674,7 @@ function settingsFromNote(fm) {
   const bad = [], no = (t) => { bad.push(t); };
   if (!fm || typeof fm !== 'object' || Array.isArray(fm)) return { settings: null, problems: ['The settings at the top of the note are missing or cannot be read.'], checked: false };
   if (!realNum(fm.tracker_settings)) no('"tracker_settings" is missing.');
-  else if (Number(fm.tracker_settings) > NOTE_VERSION) no('This note was saved by a newer version of Student Tracker. Update the plugin on this device.');
+  else if (Number(fm.tracker_settings) > NOTE_VERSION) return { settings: null, problems: ['This note was saved by a newer version of Student Tracker. Update the plugin on this device.'], checked: false, newer: true };
   if (!PRESET_KEYS.includes(fm.grading_system)) no('"grading_system" should be one of: ' + PRESET_KEYS.join(', ') + '.');
   if (!['letter', 'percentage'].includes(fm.grading_kind)) no('"grading_kind" should be letter or percentage.');
   const bool = (k) => { if (typeof fm[k] !== 'boolean') no(`"${k}" should be true or false.`); return fm[k]; };
@@ -715,7 +729,7 @@ function gradesFit(R, grading) {
 const isConflictCopy = (path) => /\([^(]*conflicted copy\b.*\)(?: \d+)?\.[a-z0-9]+$/i.test(String(path)) || /\.sync-conflict-\d{8}-\d{6}/.test(String(path));
 
 const HQCore = {
-  DAY_NAMES, clockText, formatMeeting, parseMeetings, classesOn, nextClass, absenceInfo, ALLOWANCE_EVERY, dailyMoney, lastLogged, repeatExpenses,
+  DAY_NAMES, clockText, formatMeeting, parseMeetings, classesOn, nextClass, absenceInfo, ALLOWANCE_EVERY, dailyMoney, missedDue, lastLogged, repeatExpenses,
   NOTE_VERSION, noteFromSettings, settingsFromNote, gradingKey, gradingCheck, gradesFit, isConflictCopy,
   computeAll, defaultConfig, GRADING_PRESETS, parseCutoffs, formatCutoffs, cutoffsFor, gradeFor, gradeValue, hasCutoffs, isFailing, honorsFor,
   parseDate, ymd, ym, daysBetween, dayDiff, addMonths, monthsBetween, nextDue, txnDerived, plainMoney,
@@ -818,10 +832,6 @@ module.exports = class StudentTrackerPlugin extends Plugin {
       toReading(this.app.workspace.getActiveFile());
       calendarMenus(this);
       this.records = this.collect();
-      await shareStart(this);
-      await this.recompute();
-      // First run with no records: offer setup once. "Later" is remembered; Home still offers it.
-      if (this.share.state === 'new' && !CFG.setupLater) new SetupModal(this).open();
       const relevant = (f) => f && f.path && (Object.values(DB).some((d) => f.path.startsWith(d + '/')) || f.path === DASHBOARD || f.path === pagePath(this, 'Inbox.md'));
       const shared = (f) => { if (f && f.path === SHARED_PATH) shareChanged(this); };
       for (const ev of ['create', 'modify', 'delete']) this.registerEvent(this.app.vault.on(ev, shared));
@@ -831,6 +841,12 @@ module.exports = class StudentTrackerPlugin extends Plugin {
       this.registerEvent(this.app.vault.on('rename', (f, old) => { if (relevant(f) || Object.values(DB).some((d) => old.startsWith(d + '/'))) this.queue(); }));
       // Date-dependent values (Days Left, Next Due, This Month...) roll over at midnight.
       this.registerInterval(window.setInterval(() => { if (todayStr() !== this.lastDay) { this.lastDay = todayStr(); this.recompute(); } else if (this.onMinute) this.onMinute(); }, 60 * 1000));
+      // Listen first, then read: a note that syncs in while this starts is not missed
+      this.shareQ = shareStart(this);
+      await this.shareQ;
+      await this.recompute();
+      // First run with no records: offer setup once. "Later" is remembered; Home still offers it.
+      if (this.share.state === 'new' && !CFG.setupLater) new SetupModal(this).open();
     });
   }
 
@@ -888,14 +904,14 @@ module.exports = class StudentTrackerPlugin extends Plugin {
       // Records arrived (typed or synced) before any settings did: work out where this device stands first
       if (this.share.state === 'new' && hasRecords(R)) await shareStart(this);
       this.personal = await this.readInbox();
-      const res = HQCore.computeAll(R, new Date(), { grading: CFG.grading, fmtMoney });
-      this.result = res;
+      // Settle a clash first, so the figures below are worked out with the settings that won
       if (this.share.state === 'clash') await shareRecheck(this);
+      const scale = CFG.grading, res = HQCore.computeAll(R, new Date(), { grading: scale, fmtMoney });
+      this.result = res;
       // Until the shared settings are certain, figures are only shown: nothing is written into notes
       if (!shareReady(this)) return;
       const files = new Map(Object.entries(R).flatMap(([db, list]) => list.map((r) => [r.path, { rec: r, db }])));
       this.writing = true;
-      let n = 0;
       for (const [p, vals] of res.fields) {
         const hit = files.get(p); if (!hit) continue;
         const { rec } = hit;
@@ -906,7 +922,8 @@ module.exports = class StudentTrackerPlugin extends Plugin {
         const changed = Object.entries(vals).filter(([k, v]) => !volatile.includes(k) && JSON.stringify(normal(cur[k])) !== JSON.stringify(normal(v)));
         const stale = volatile.filter((k) => k in cur); // left over from older versions: removed once
         if (!changed.length && !stale.length) continue;
-        n++;
+        // Another device's settings can arrive while this is still saving: stop, and work it out again
+        if (!shareReady(this) || CFG.grading !== scale) { this.again = true; break; }
         await this.app.fileManager.processFrontMatter(rec.file, (fm) => { for (const [k, v] of changed) fm[k] = v; for (const k of stale) delete fm[k]; });
       }
     } catch (e) {
@@ -1048,7 +1065,7 @@ function sectionOf(path) {
   return null;
 }
 // Older page notes carry subtitles that only say the title again. They are not drawn.
-const OLD_SUBTITLES = new Set(['Personal to-dos. Graded work goes in Add task', 'Things that need a decision', 'Class work, exams, bills and to-dos', 'Terms, courses, grading and assessments', 'Graded work and personal to-dos',
+const OLD_SUBTITLES = new Set(['Things that need a decision', 'Class work, exams, bills and to-dos', 'Terms, courses, grading and assessments', 'Graded work and personal to-dos',
   'Balances worked out from your transactions', 'Recurring bills and subscriptions', 'Monthly limits per category', 'What you can spend, and where it went', 'Month by month: what came in, what went out, and where it went',
   'Money set aside stays in its account but is not free to spend', 'Search, filter, or click one to edit']);
 function navItem(plugin, parent, label, path, active, cls) {
@@ -1179,6 +1196,7 @@ const RENDER = {
     let subtitle = opts.subtitle && !OLD_SUBTITLES.has(opts.subtitle.trim()) ? fill(opts.subtitle) : '';
     if (/\{status\}/.test(opts.title || '') && !subtitle && !blind) subtitle = homeHeadline(plugin, res).sub;
     if (path === 'Finance/Finance Overview.md' && title === 'Finance') title = 'Money';
+    if (path === 'Academics/Academics.md' && title === 'Academics') title = 'Compare courses';
     if (path === 'Academics/Courses.md' && title === 'Courses' && !blind) { const h = coursesHeadline(plugin, res); title = h.title; subtitle = subtitle || h.sub; }
     txt.createEl('h1', { cls: 'hq-title', text: title });
     if (subtitle && subtitle !== title) txt.createDiv({ cls: 'hq-subtitle', text: subtitle });
@@ -1186,8 +1204,11 @@ const RENDER = {
     let acts = (opts.actions || '').split(',').map((x) => x.trim()).filter((a) => ACTIONS[a]);
     const R = plugin.records;
     if (path === 'Home.md' && !R.terms.length && !R.courses.length && !R.accounts.length) acts = []; // setup is the one next step
+    // Before the first course or account, the page itself offers the one next step
+    if (['Academics/Courses.md', 'Academics/Academics.md', 'Academics/Tasks.md'].includes(path) && !R.courses.length) acts = [];
+    if (section === 'Money' && !R.accounts.length) acts = [];
     if (path === 'Home.md') acts = acts.slice().reverse().sort((a, b) => (a === 'task') - (b === 'task'));
-    if (path === 'Academics/Courses.md' && plugin.records.courses.length && !acts.includes('assessment')) acts.push('assessment');
+    if (path === 'Academics/Courses.md' && R.courses.length && !acts.includes('assessment')) acts.push('assessment');
     else if (acts.length === 2 && path !== 'Home.md') acts.reverse();
     if (acts.length) { const box = bar.createDiv({ cls: 'hq-actions' }); acts.slice(-2).forEach((a, i, l) => actionButton(box, ACTIONS[a][0], null, () => ACTIONS[a][2](plugin), i === l.length - 1)); }
     syncAddButton(plugin);
@@ -1223,7 +1244,7 @@ const PAGES = {
  "Finance/Transactions.md": "---\ncssclasses: [hq-page, hq-fin, wide]\n---\n```tracker\nheader\ntitle: Transactions\nsubtitle: Search, filter, or click one to edit\nactions: transaction\n```\n\n```tracker\ntxn-history\n```\n\n> [!summary]- Every transaction as a table\n> ![[Transactions.base#All transactions]]\n",
  "Guide.md": "---\ncssclasses: [hq-page]\n---\n```tracker\nheader\ntitle: Guide\n```\n\n## Getting started\n1. **Settings → Student Tracker** holds your grading system, term structure, currency, language and week start. The setup that opens in a new vault asks for the important ones.\n2. **Courses → New term**, then **Add course** for each class, with its grade components and weights from the syllabus.\n3. Add assessments under each component. Type scores in place as they come back.\n4. **Accounts → Add account** for each place your money is, and **Budget → Add category** for what you spend on.\n\nTo look around first, run **Student Tracker: Load sample data** from the command palette. **Remove sample data** moves only the sample notes to the trash.\n\n## How grades are worked out\n- **Earned so far:** points already secured. Unscored work adds nothing yet, and a blank score never counts as zero.\n- **Projected:** your average on scored work, weighted by component and scaled to 100%. It assumes the rest goes the same way.\n- **Official:** the grade your school records. It replaces the calculated one.\n- **Cutoffs:** each course can list the minimum percentage for each grade (Edit course). Courses without their own cutoffs use the defaults in Settings. No grade is calculated where the cutoffs can't decide it; nothing is assumed.\n- **Term average** (GPA, GWA, QPI or whatever you call it): grade points × units, divided by graded units. Withdrawals leave a course out entirely. Other non-grades, such as incomplete, count as units without a grade.\n- **Honors** are optional. Add bands in Settings; a term with no graded units has no average and no honors.\n- **Estimates** for work not yet returned live in `Academics/Grade estimates.json`. They're never copied into your notes, and they're ignored once a real score is recorded.\n\n## Money\n- **Balance:** starting balance + income + refunds − expenses + transfers in − transfers out.\n- **Free to spend:** balance minus money set aside in savings goals. Money owed to you is kept apart.\n- **Transfers** between your own accounts are never income or spending.\n- **Balance adjustments** (a category of kind Adjustment) correct an account to match its app. They're never income, spending or budget.\n- Type what your bank app shows into **App shows** on Accounts to see the gap. Don't store passwords, PINs or card numbers in this vault.\n- **Bills** roll their next due date forward from the first due date and how often they repeat. **Pay** logs a normal expense.\n\n## Dates and the calendar\n- Items with a date show on the Calendar: class work, exams, bills, and to-dos from the Inbox with a due date.\n- Days left and due status are worked out when a page is shown, so notes don't change just because a day passed.\n- Pasting assessment rows reads dates as set in Settings; `2030-03-04` always works.\n\n## Your data\nEvery record is a Markdown note with properties in `Academics/Data` and `Finance/Data`. The plugin writes calculated properties (grades, balances) and updates them when their inputs change; edit the inputs, not those. **Export all data as CSV** writes one file per table to `System/Exports`.\n",
  "Home.md": "---\ncssclasses: [hq-page, wide, hq-home-page]\n---\n```tracker\nheader\ntitle: {status}\nactions: expense, task\nbuttons: split\n```\n\n```tracker\nhome\n```\n",
- "Inbox.md": "---\ncssclasses: [hq-page, hq-editable]\n---\n```tracker\nheader\ntitle: Inbox\nsubtitle: Personal to-dos. Graded work goes in Add task\nactions: task\n```\nOne to-do per line, for example `- [ ] Buy printer ink due 2030-03-10`.\n\n\n",
+ "Inbox.md": "---\ncssclasses: [hq-page, hq-editable]\n---\n```tracker\nheader\ntitle: Inbox\nsubtitle: Personal to-dos. Graded work goes in Add task\nactions: task\n```\nAdd to-dos from Tasks, or type one per line here, such as `- [ ] Buy printer ink due 2030-03-10`.\n\n\n",
  "Review.md": "---\ncssclasses: [hq-page, wide]\n---\n```tracker\nheader\ntitle: Review\nsubtitle: Things that need a decision\n```\n\n```tracker\nreview\n```\n"
 };
 
@@ -1239,6 +1260,7 @@ const PAGES = {
 //   unknown   records exist, but this device was never told the settings
 //   missing   the note was here before and is gone (deleted, or not synced yet)
 //   broken    the note cannot be read, or a value in it makes no sense
+//   newer     a newer version of the plugin saved the note: this device must update, and never writes it
 //   edited    the grading part was changed by hand: confirm before using it
 //   clash     the note does not match the grades stored in the vault
 // =====================================================================
@@ -1249,7 +1271,7 @@ Student Tracker keeps the settings that all your devices share in this note. Cha
 If this note is deleted or edited by mistake, your grades stay as they are. Open any tracker page and choose what to do.
 `;
 const shareReady = (P) => P.share.state === 'ok';
-const shareHeld = (P) => ['unknown', 'missing', 'broken', 'edited', 'clash'].includes(P.share.state);
+const shareHeld = (P) => ['unknown', 'missing', 'broken', 'newer', 'edited', 'clash'].includes(P.share.state);
 // Nothing on this device says how grades work here, so no figure can be trusted
 const shareBlind = (P) => shareHeld(P) && !P.hqData.noteSeen;
 const hasRecords = (R) => Object.entries(R).some(([k, l]) => k !== 'dashboard' && l.length);
@@ -1273,10 +1295,14 @@ async function shareAdopt(P, s) {
   FMT_CACHE.clear(); P.share = { state: 'ok', problems: [], pending: null, text: P.share.text };
   await P.saveData(P.hqData);
 }
+// Settings that could not be read back are never saved. The message says what to change.
+class SettingsError extends Error { constructor(problems) { super(problems.join(' ')); this.problems = problems; } }
 // Write the current settings to the note. Text you added below the settings is kept.
 async function shareSave(P) {
+  if (P.share.state === 'newer') throw new SettingsError([SHARE_TEXT.newer[1]]);
   if (!CFG.locale) CFG.locale = systemRegion(); // a blank region means something different on each device
-  const block = yamlBlock(HQCore.noteFromSettings(CFG));
+  const block = yamlBlock(HQCore.noteFromSettings(CFG)), back = HQCore.settingsFromNote(parseYaml(FM_RE.exec(block)[1]));
+  if (!back.settings) throw new SettingsError(back.problems);
   const f = P.app.vault.getAbstractFileByPath(SHARED_PATH);
   const put = (old) => { const t = block + (FM_RE.test(old) ? old.replace(FM_RE, '') : old); P.share.text = t; return t; };
   if (f instanceof TFile) await P.app.vault.process(f, put);
@@ -1289,7 +1315,7 @@ async function shareSave(P) {
 async function shareJudge(P, got) {
   const s = P.share, hold = (state, problems) => { s.state = state; s.problems = problems || []; s.pending = got.settings; };
   s.text = got.text;
-  if (!got.settings) return hold('broken', got.problems);
+  if (!got.settings) return hold(got.newer ? 'newer' : 'broken', got.problems);
   if (!got.checked) return hold('edited');
   const fit = HQCore.gradesFit(P.collect(), got.settings.grading);
   const same = CFG.noteSeen && HQCore.gradingKey(got.settings) === HQCore.gradingKey(CFG);
@@ -1297,7 +1323,7 @@ async function shareJudge(P, got) {
   await shareAdopt(P, got.settings);
 }
 async function shareStart(P) {
-  try { await shareDecide(P); } catch (e) { console.error('Student Tracker: settings note', e); P.share.state = 'broken'; P.share.problems = ['The note could not be opened.']; }
+  try { await shareDecide(P); } catch (e) { console.error('Student Tracker: settings note', e); P.share.state = 'broken'; P.share.problems = e.problems || ['The note could not be opened.']; }
 }
 async function shareDecide(P) {
   const got = await shareRead(P);
@@ -1323,13 +1349,14 @@ function shareChanged(P) {
 }
 // A clash can settle itself: another device changed the scale, and its new grades have now synced too
 async function shareRecheck(P) {
-  if (P.share.pending && !HQCore.gradesFit(P.records, P.share.pending.grading).clash.length) { await shareAdopt(P, P.share.pending); P.again = true; }
+  if (P.share.pending && !HQCore.gradesFit(P.records, P.share.pending.grading).clash.length) { await shareAdopt(P, P.share.pending); }
 }
 
 const SHARE_TEXT = {
   unknown: ['This device does not know your grading settings yet', 'Your grades are safe and nothing has been changed. If you use Student Tracker on another device, update it there, open it once, and let your vault sync. Otherwise choose your settings here.'],
   missing: ['The settings note is missing', 'Your grades are safe. If your vault is still syncing, wait a moment. If the note was deleted, put it back.'],
   broken: ['The settings note cannot be read', 'Your grades are safe and stay as they are until this is fixed.'],
+  newer: ['Update Student Tracker on this device', 'Another device saved the settings with a newer version. Your grades are safe and stay as they are here until you update.'],
   edited: ['The grading settings were edited by hand', 'Your grades have not been recalculated. Was this change on purpose?'],
   clash: ['The settings note does not match your stored grades', 'Two devices may have used different settings. Nothing has been changed. Choose which settings are right.'],
 };
@@ -1337,13 +1364,14 @@ function shareBanner(el, P, after) {
   const s = P.share, t = SHARE_TEXT[s.state]; if (!t) return;
   const b = el.createDiv({ cls: 'hq-hold', attr: { role: 'alert' } });
   b.createEl('strong', { text: t[0] }); b.createEl('p', { text: t[1] });
+  if (s.state === 'newer') return; // nothing here may write the note
   if (s.problems.length) b.createEl('p', { cls: 'hq-hold-why', text: s.state === 'broken' ? s.problems.slice(0, 3).join(' ') : `Grades that do not match: ${s.problems.slice(0, 5).join(', ')}${s.problems.length > 5 ? ` and ${s.problems.length - 5} more` : ''}.` });
   const bar = b.createDiv({ cls: 'hq-hold-acts' });
-  const btn = (text, run, main) => { const x = bar.createEl('button', { cls: main ? 'mod-cta' : '', text }); x.addEventListener('click', async () => { x.disabled = true; try { await run(); } catch (e) { console.error(e); new Notice('Could not save the settings note'); } if (after) after(); }); };
+  const btn = (text, run, main) => { const x = bar.createEl('button', { cls: main ? 'mod-cta' : '', text }); x.addEventListener('click', async () => { x.disabled = true; try { await run(); } catch (e) { console.error(e); new Notice(e.problems ? `Not saved. ${e.message}` : 'Could not save the settings note'); } if (after) after(); }); };
   const known = CFG.noteSeen || CFG.onboarded;
   if (s.pending) btn(s.state === 'edited' ? 'Use the edited settings' : 'Use the settings in the note', async () => { await shareAdopt(P, s.pending); await P.saveSettings(); }, !known);
   if (known) btn(s.state === 'missing' ? 'Put it back' : s.state === 'unknown' ? 'Use this device’s settings' : 'Keep the last working settings', () => P.saveSettings(), true);
-  if (!known || s.state === 'unknown') btn('Choose settings', async () => new SetupModal(P).open(), !known && !s.pending);
+  if (!known || ['unknown', 'broken'].includes(s.state)) btn('Choose settings', async () => new SetupModal(P).open(), !known && !s.pending);
 }
 
 // ---------- pages ----------
@@ -1437,6 +1465,8 @@ const DEFAULT_SETTINGS = {
 // The live settings object (the plugin's saved data). Replaced on load.
 let CFG = deepCopy(DEFAULT_SETTINGS);
 
+const validCurrency = (c) => !c || /^[A-Z]{3}$/.test(c);
+const validRegion = (r) => { if (!r) return true; try { new Intl.NumberFormat(r); return true; } catch (e) { return false; } };
 function normalizeSettings(raw) {
   const s = Object.assign(deepCopy(DEFAULT_SETTINGS), raw || {});
   const base = HQCore.GRADING_PRESETS[s.gradingPreset] || HQCore.GRADING_PRESETS.gpa4;
@@ -1444,6 +1474,10 @@ function normalizeSettings(raw) {
   if (!Array.isArray(s.grading.scale)) s.grading.scale = deepCopy(base.scale);
   if (!Array.isArray(s.grading.honors)) s.grading.honors = [];
   if (!Array.isArray(s.grading.dropped)) s.grading.dropped = ['W'];
+  // Values an older version accepted but the settings note cannot hold. They already had no effect.
+  if (!validCurrency(s.currency)) s.currency = '';
+  if (!validRegion(s.locale)) s.locale = '';
+  const seen = new Set(); s.grading.scale = s.grading.scale.filter((r) => { const k = String((r && r.label) || '').toUpperCase(); if (!k) return true; if (seen.has(k)) return false; seen.add(k); return true; });
   if (!Array.isArray(s.termPeriods) || !s.termPeriods.length) s.termPeriods = TERM_PRESETS.semesters.periods.slice();
   if (!Array.isArray(s.submissionTypes)) s.submissionTypes = [];
   if (!s.dismissed || typeof s.dismissed !== 'object') s.dismissed = {};
@@ -1542,10 +1576,19 @@ class TrackerSettingTab extends PluginSettingTab {
   // Typing saves once, shortly after the last key; buttons and menus save at once
   async save(redraw) {
     window.clearTimeout(this.saveT); this.saveT = 0;
-    if (redraw) { await this.plugin.saveSettings(); this.display(); return; }
-    this.saveT = window.setTimeout(() => { this.saveT = 0; this.plugin.saveSettings(); }, 600);
+    if (redraw) { await this.put(); this.display(); return; }
+    this.saveT = window.setTimeout(() => { this.saveT = 0; this.put(); }, 600);
   }
-  hide() { if (this.saveT) { window.clearTimeout(this.saveT); this.saveT = 0; this.plugin.saveSettings(); } super.hide && super.hide(); }
+  // If a value cannot be saved, say why and go back to what the note holds, so grades never use it
+  async put() {
+    try { await this.plugin.saveSettings(); } catch (e) {
+      console.error(e); new Notice(e.problems ? `Not saved. ${e.message}` : 'Could not save the settings note', 8000);
+      if (!e.problems) return;
+      const got = await shareRead(this.plugin); if (got && got.settings) Object.assign(CFG, got.settings);
+      FMT_CACHE.clear(); await this.plugin.recompute(); if (this.containerEl.isConnected) this.display();
+    }
+  }
+  hide() { if (this.saveT) { window.clearTimeout(this.saveT); this.saveT = 0; this.put(); } super.hide && super.hide(); }
   display() {
     const c = this.containerEl; c.empty();
     const P = this.plugin;
@@ -1611,10 +1654,10 @@ class TrackerSettingTab extends PluginSettingTab {
 
     // ---- money and dates ----
     new Setting(c).setName('Money and dates').setHeading();
-    const curSet = new Setting(c).setName('Currency').addText((t) => t.setPlaceholder('e.g. USD, EUR, PHP').setValue(CFG.currency).onChange(async (v) => { CFG.currency = v.trim().toUpperCase(); FMT_CACHE.clear(); curSet.setDesc(curDesc()); await this.save(); }));
+    const curSet = new Setting(c).setName('Currency').addText((t) => t.setPlaceholder('e.g. USD, EUR, PHP').setValue(CFG.currency).onChange(async (v) => { const code = v.trim().toUpperCase(); if (!validCurrency(code)) { curSet.setDesc('Not saved yet. Type a three-letter code such as PHP, or leave it blank.'); return; } CFG.currency = code; FMT_CACHE.clear(); curSet.setDesc(curDesc()); await this.save(); }));
     const curDesc = () => `Three-letter code. Blank shows plain numbers. Example: ${fmtMoney(1234.5)}`;
     curSet.setDesc(curDesc());
-    const locSet = new Setting(c).setName('Language and region').addText((t) => t.setPlaceholder('system default').setValue(CFG.locale).onChange(async (v) => { CFG.locale = v.trim(); FMT_CACHE.clear(); locSet.setDesc(locDesc()); await this.save(); }));
+    const locSet = new Setting(c).setName('Language and region').addText((t) => t.setPlaceholder('system default').setValue(CFG.locale).onChange(async (v) => { if (!validRegion(v.trim())) { locSet.setDesc('Not saved yet. Type a code such as en-PH or en-US, or leave it blank.'); return; } CFG.locale = v.trim(); FMT_CACHE.clear(); locSet.setDesc(locDesc()); await this.save(); }));
     const locDesc = () => `For dates and numbers, such as en-US or en-GB. Example: ${fmtDate(new Date(), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}`;
     locSet.setDesc(locDesc());
     new Setting(c).setName('Week starts on').addDropdown((d) => { d.addOption('0', 'Sunday'); d.addOption('1', 'Monday'); d.setValue(String(CFG.weekStart)).onChange(async (v) => { CFG.weekStart = Number(v); await this.save(); }); });
@@ -1674,8 +1717,7 @@ class SetupModal extends Modal {
       text('Course title', 'title', { ph: 'e.g. Introduction to Programming' });
       text('Units or credits', 'units', { type: 'number', ph: '3' });
     }
-    this.msg = c.createDiv({ cls: 'hq-form-msg', attr: { role: 'alert' } });
-    const foot = c.createDiv({ cls: 'hq-form-foot' });
+    const foot = c.createDiv({ cls: 'hq-form-foot' }); formMsg(this, foot);
     if (this.step > 0) foot.createEl('button', { text: 'Back' }).addEventListener('click', () => { this.step--; this.draw(); });
     else foot.createEl('button', { text: 'Later' }).addEventListener('click', async () => { CFG.setupLater = true; await P.saveData(P.hqData); this.close(); });
     const next = foot.createEl('button', { cls: 'mod-cta', text: this.step === steps.length - 1 ? 'Finish' : 'Next' });
@@ -1711,6 +1753,7 @@ class SetupModal extends Modal {
       this.step++; this.draw(); return;
     }
     if (this.step === 2) {
+      if (!validCurrency(v.currency.trim().toUpperCase())) { this.msg.setText('Currency is a three-letter code such as PHP or USD. Leave it blank for plain numbers.'); return; }
       CFG.currency = v.currency.trim().toUpperCase(); FMT_CACHE.clear(); await P.saveSettings();
       if (v.account.trim() && !P.records.accounts.some((a) => String(a.fm.account || '').toLowerCase() === v.account.trim().toLowerCase())) await createAccount(P, { name: v.account.trim(), kind: 'Liquid', start: numOrNull(v.balance) || 0 });
       if (v.category.trim() && !P.records.categories.some((k) => String(k.fm.category || '').toLowerCase() === v.category.trim().toLowerCase())) await createCategory(P, { name: v.category.trim(), kind: 'Expense', limit: numOrNull(v.limit) });
@@ -2153,9 +2196,10 @@ class ConfirmModal extends Modal {
   }
   onClose() { this.contentEl.empty(); }
 }
+// What is wrong sits with the buttons, which stay in view while a long form scrolls
+const formMsg = (modal, foot) => { modal.msg = foot.createDiv({ cls: 'hq-form-msg', attr: { role: 'alert' } }); };
 function formFoot(modal, c, saveLabel, opt = {}) {
-  modal.msg = c.createDiv({ cls: 'hq-form-msg', attr: { role: 'alert' } });
-  const foot = c.createDiv({ cls: 'hq-form-foot' });
+  const foot = c.createDiv({ cls: 'hq-form-foot' }); formMsg(modal, foot);
   if (opt.del) { const d = foot.createEl('button', { text: opt.delLabel || 'Delete', cls: 'hq-danger-link' }); d.addEventListener('click', opt.del); }
   foot.createSpan({ cls: 'hq-faint hq-kbd', text: '⌘↵ to save' });
   if (opt.again) foot.createEl('button', { text: 'Save and add another' }).addEventListener('click', () => modal.save(true));
@@ -2245,7 +2289,7 @@ const store = {
 // then by the period's place in Settings, then by start date.
 function termInfo(plugin, rec) {
   const fm = rec.fm;
-  const y = Number(fm.year) || Number((/(\d{4})/.exec(String(fm.school_year || '')) || [])[1]) || (fm.start ? HQCore.parseDate(String(fm.start)).getFullYear() : 0);
+  const y = Number(fm.year) || Number((/(\d{4})/.exec(String(fm.school_year || '')) || [])[1]) || (HQCore.parseDate(String(fm.start || '')) || { getFullYear: () => 0 }).getFullYear();
   const idx = CFG.termPeriods.indexOf(fm.period);
   return { rec, path: rec.path, code: fm.term || baseName(rec.path), year: fm.school_year || (y ? schoolYearText(y) : 'Other'), start: y, idx: idx < 0 ? 99 : idx, startDate: String(fm.start || ''), period: fm.period || '', status: fm.status || null };
 }
@@ -2404,7 +2448,7 @@ class CourseModal extends Modal {
     text(c, 'Course code', 'course_code', { ph: 'e.g. CS 101', focus: !this.rec });
     text(c, 'Course title', 'course_title', { ph: 'e.g. Introduction to Programming' });
     text(c, 'Units or credits', 'units', { type: 'number', ph: '3' });
-    new Setting(c).setName('Term').addDropdown((d) => { for (const t of sortedTerms(P).reverse()) d.addOption(t.path, `${t.code} · ${t.period}`); d.setValue(v.term || '').onChange((s) => (v.term = s)); });
+    new Setting(c).setName('Term').addDropdown((d) => { for (const t of sortedTerms(P).reverse()) d.addOption(t.path, String(t.code).includes(t.period) ? t.code : `${t.code}, ${t.period}`); d.setValue(v.term || '').onChange((s) => (v.term = s)); });
     new Setting(c).setName('Status').addDropdown((d) => { COURSE_STATUS.forEach((s) => d.addOption(s, s)); d.setValue(v.status).onChange((s) => (v.status = s)); });
 
     this.drawTimes(c, firstDraw);
@@ -2414,7 +2458,7 @@ class CourseModal extends Modal {
     text(det, 'Instructor', 'instructor'); text(det, 'Contact', 'contact'); text(det, 'Consultation', 'consultation');
     text(det, 'Meeting space', 'meeting_space', { ph: 'Link' }); text(det, 'Syllabus', 'syllabus', { ph: 'Link' });
 
-    const g = c.createEl('details', { cls: 'hq-form-sec' }); g.open = true;
+    const g = c.createEl('details', { cls: 'hq-form-sec' }); g.open = !!this.rec;
     const gs = grading();
     g.createEl('summary', { text: isPctGrading() ? 'Official grade' : 'Grade cutoffs and official grade' });
     if (!isPctGrading()) {
@@ -2632,7 +2676,7 @@ function homeWeek(plugin, res, today) {
   const end = new Date(today.getTime() + 7 * DAY_MS);
   const items = [];
   for (const x of R.tasks) {
-    if (x.fm.done || !x.fm.date || !taskInActiveTerm(plugin, x)) continue; const v = HQCore.parseDate(x.fm.date); if (v > end) continue;
+    if (x.fm.done || !x.fm.date || !taskInActiveTerm(plugin, x)) continue; const v = taskDate(x); if (!v || v > end) continue;
     items.push({ d: v, task: x });
   }
   for (const b of R.bills) { const nd = (F.get(b.path) || {}).next_due; if (!nd || b.fm.active === false) continue; const v = HQCore.parseDate(nd); if (v < today || v > end) continue; items.push({ d: v, bill: b }); }
@@ -2800,7 +2844,7 @@ function dueNext(plugin, res, main, today) {
   const R = plugin.records, wk = main.createEl('section', { cls: 'hq-group' });
   head(wk, 'Due next', { link: ['Calendar', 'Academics/Calendar.md'], plugin });
   const items = homeWeek(plugin, res, today);
-  if (!items.some((i) => i.task)) for (const x of R.tasks.filter((t) => !t.fm.done && t.fm.date && taskInActiveTerm(plugin, t)).sort((a, b) => String(a.fm.date).localeCompare(String(b.fm.date))).slice(0, 3)) items.push({ d: taskDate(x), task: x });
+  if (!items.some((i) => i.task)) for (const x of R.tasks.filter((t) => !t.fm.done && taskDate(t) && taskInActiveTerm(plugin, t)).sort((a, b) => String(a.fm.date).localeCompare(String(b.fm.date))).slice(0, 3)) items.push({ d: taskDate(x), task: x });
   items.sort((a, b) => a.d - b.d);
   const undated = (plugin.personal || []).filter((p) => !p.done && !p.date);
   if (!items.length && !undated.length) { wk.createDiv({ cls: 'hq-quiet', text: R.tasks.length ? 'Nothing is due. Finished work stays on Tasks.' : 'Nothing is due yet. Add a task to see it here.' }); return; }
@@ -3000,7 +3044,8 @@ function changeTodoDate(plugin, p) {
 // Adds a line at the end of the Inbox. False when there is no Inbox to add to.
 async function addTodo(plugin, text, date) {
   const f = inboxFile(plugin), clean = text.replace(/\s+/g, ' ').replace(/^[-*] \[.\] /, '').trim();
-  if (!f) { offerPages(plugin, true); return false; }
+  // Never into a note of your own that is only called Inbox
+  if (!f || !(await isOurPage(plugin, 'Inbox.md'))) { offerPages(plugin, true); return false; }
   await plugin.app.vault.process(f, (s) => {
     const body = s.replace(/\s+$/, ''), last = body.split('\n').pop();
     return `${body}\n${TODO_LINE.test(last) ? '' : '\n'}- [ ] ${clean}${date && !TODO_DUE.test(clean) ? ` due ${date}` : ''}\n`;
@@ -3221,7 +3266,7 @@ function moneyState(plugin, res) {
   const R = plugin.records, d = res.dashboard, now = new Date(), today = HQCore.parseDate(todayStr());
   const fm = (R.dashboard[0] || { fm: {} }).fm;
   const day = HQCore.dailyMoney({ free: d.free_to_spend, now, nextAllowance: fm.next_allowance, every: fm.allowance_every,
-    bills: R.bills.map((b) => ({ name: billName(b), amount: b.fm.amount, first_due: b.fm.first_due, frequency: b.fm.frequency, active: b.fm.active, paid: !!billPayment(plugin, res, b) })) });
+    bills: R.bills.map((b) => ({ name: billName(b), amount: b.fm.amount, first_due: b.fm.first_due, frequency: b.fm.frequency, active: b.fm.active, paid: !!billPayment(plugin, res, b), missed: billMissed(plugin, b) })) });
   const log = HQCore.lastLogged(R.transactions, now), stale = !!log && log.days >= STALE_DAYS;
   const logged = !log ? 'Nothing logged yet, so this only knows your starting balances.' : stale ? `Nothing logged for ${plural(log.days, 'day')}, so the real amount is probably lower.` : `Last logged ${log.days === 0 ? 'today' : log.days === 1 ? 'yesterday' : `${log.days} days ago`}.`;
   const out = { day, logged, stale: stale || !log, dated: day.perDay !== null, bad: false };
@@ -3402,11 +3447,11 @@ RENDER['finance-home'] = function (el, plugin, res) {
   else { const tb = act.createDiv({ cls: 'hq-ledger2' }); for (const t of tx) ledgerRow(plugin, res, tb, t, today, { date: true }); }
   // Side: bills, accounts, goals
   const side = cols.createDiv({ cls: 'hq-col-side' });
-  const bills = R.bills.filter((b) => b.fm.active !== false && (F.get(b.path) || {}).next_due).map((b) => ({ b, d: HQCore.parseDate(F.get(b.path).next_due) })).filter((x) => x.d - today <= 14 * DAY_MS).sort((a, b) => a.d - b.d);
+  const bills = R.bills.filter((b) => b.fm.active !== false && (F.get(b.path) || {}).next_due).map((b) => ({ b, d: HQCore.parseDate(billMissed(plugin, b) || F.get(b.path).next_due) })).filter((x) => x.d - today <= 14 * DAY_MS).sort((a, b) => a.d - b.d);
   const bs = side.createEl('section', { cls: 'hq-group' });
   head(bs, 'Bills', { note: 'next 14 days', link: ['All bills', 'Finance/Bills & Recurring.md'], plugin });
   if (!bills.length) bs.createDiv({ cls: 'hq-quiet', text: 'No bills due in the next 14 days.' });
-  else { const l = bs.createDiv({ cls: 'hq-kv' }); for (const { b, d: dd } of bills) { const r = l.createDiv({ cls: 'hq-kv-row hq-clickable' + '' }); r.createSpan({ cls: 'hq-kv-k', text: b.fm.bill || b.fm.title }); const st = billState(plugin, res, b, today); r.createSpan({ cls: 'hq-kv-m', text: st.paid ? st.text : weekdayDate(dd, today) }); r.createSpan({ cls: 'hq-kv-v', text: money(b.fm.amount) }); openLink(plugin, r, b.path); } }
+  else { const l = bs.createDiv({ cls: 'hq-kv' }); for (const { b, d: dd } of bills) { const r = l.createDiv({ cls: 'hq-kv-row hq-clickable' + '' }); r.createSpan({ cls: 'hq-kv-k', text: b.fm.bill || b.fm.title }); const st = billState(plugin, res, b, today); r.createSpan({ cls: 'hq-kv-m', text: st.paid || st.missed ? st.text : weekdayDate(dd, today) }); r.createSpan({ cls: 'hq-kv-v', text: money(b.fm.amount) }); openLink(plugin, r, b.path); } }
   const as = side.createEl('section', { cls: 'hq-group' });
   head(as, 'Accounts', { link: ['Details', 'Finance/Accounts.md'], plugin });
   const al = as.createDiv({ cls: 'hq-kv' });
@@ -3540,10 +3585,11 @@ RENDER.budget = function (el, plugin, res) {
   const rows = R.categories.filter((c) => c.fm.kind === 'Expense').map((c) => ({ c, f: F.get(c.path) || {}, lim: Number(c.fm.monthly_limit) || 0 }));
   if (!rows.length) { emptyState(el, 'No spending categories yet. Add the kinds of things you spend on, each with an optional monthly limit.', ['Add category', () => new CategoryModal(plugin).open()]); return; }
   monthPicker(plugin, res, el);
-  // One money-per-day figure everywhere: the same one Home leads with, and only for this month
-  const st = d.is_current_month ? moneyState(plugin, res) : null, daily = st && st.dated ? ` ${st.big} ${st.unit}.` : '';
+  // The budget's own pace, for this month only. Home and Overview show what the money itself allows, which can be more.
+  const now = HQCore.parseDate(todayStr()), left = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate() - now.getDate() + 1;
+  const daily = d.is_current_month && lim > 0 && d.budget_remaining > 0 ? ` That is ${money(Math.floor(d.budget_remaining / left * 100 + 1e-6) / 100)} a day for ${plural(left, 'day')}.` : '';
   if (lim > 0) bigFigure(el, money(Math.abs(d.budget_remaining)), d.budget_remaining < 0 ? 'over budget' : `left of ${money(lim)}`, `${money(d.expenses)} spent${d.budget_remaining < 0 ? ` of ${money(lim)}` : ''}.${daily}`, d.budget_remaining < 0);
-  else bigFigure(el, money(d.expenses), 'spent', `Type a monthly limit next to a category to see what is left.${daily}`);
+  else bigFigure(el, money(d.expenses), 'spent', `Type a monthly limit next to a category to see what is left.`);
   rows.sort((a, b) => (b.lim > 0) - (a.lim > 0) || (b.lim ? (b.f.month_spent || 0) / b.lim : 0) - (a.lim ? (a.f.month_spent || 0) / a.lim : 0) || (b.f.month_spent || 0) - (a.f.month_spent || 0));
   const box = el.createDiv({ cls: 'hq-mlist is-budget' });
   for (const { c, f, lim: l } of rows) {
@@ -3730,8 +3776,8 @@ class TransactionModal extends Modal {
     pick('Category' + (kind ? '' : ' (optional)'), 'category', options(kind ? R.categories.filter((k) => k.fm.kind === kind || k.fm.kind === 'Adjustment') : R.categories, 'category'));
     const more = c.createEl('details', { cls: 'hq-form-sec' }); more.createEl('summary', { text: 'Notes' }); more.open = !!v.notes;
     new Setting(more).setName('Notes').addText((x) => x.setValue(v.notes).onChange((s) => (v.notes = s)));
-    this.msg = c.createDiv({ cls: 'hq-form-msg', attr: { role: 'alert' } }); labelFields(c);
-    const foot = c.createDiv({ cls: 'hq-form-foot' });
+    labelFields(c);
+    const foot = c.createDiv({ cls: 'hq-form-foot' }); formMsg(this, foot);
     foot.createSpan({ cls: 'hq-faint hq-kbd', text: '⌘↵ to save' });
     const save = foot.createEl('button', { text: 'Save transaction', cls: 'mod-cta' }); save.addEventListener('click', () => this.save(false));
     const again = foot.createEl('button', { text: 'Save and add another' }); again.addEventListener('click', () => this.save(true));
@@ -3772,7 +3818,7 @@ class TxnEditModal extends TransactionModal {
   draw() {
     super.draw();
     const foot = this.contentEl.querySelector('.hq-form-foot'); if (!foot) return;
-    foot.empty();
+    foot.empty(); formMsg(this, foot);
     const del = foot.createEl('button', { text: 'Delete', cls: 'hq-danger-link' });
     del.addEventListener('click', () => { this.close(); new ConfirmModal(this.plugin, { title: 'Delete this transaction?', danger: true, confirm: 'Delete', body: `${this.rec.fm.type} ${fmtMoney(Number(this.rec.fm.amount) || 0)} on ${this.rec.fm.date}: ${this.rec.fm.description || ''}. Balances recalculate without it.`, note: 'Recoverable from the trash', run: async () => { await trash(this.plugin, [this.rec.path]); new Notice('Transaction moved to the trash'); } }).open(); });
     foot.createSpan({ cls: 'hq-faint hq-kbd', text: '⌘↵ to save' });
@@ -3923,15 +3969,18 @@ const freqMonths = (f) => ({ Monthly: 1, 'Every 3 months': 3, 'Every 6 months': 
 const billName = (b) => b.fm.bill || b.fm.title || baseName(b.path);
 // Paid this cycle = an Expense with the bill's name dated after the previous due date, up to the next one.
 // Read from transactions (the source of truth); nothing is stored on the bill.
+const billPays = (plugin, b) => { const name = billName(b).trim().toLowerCase(); return plugin.records.transactions.filter((t) => t.fm.type === 'Expense' && t.fm.date && String(t.fm.description || '').trim().toLowerCase().startsWith(name)); };
+// The due date a repeating bill has just missed, or null
+const billMissed = (plugin, b) => (b.fm.active === true ? HQCore.missedDue(b.fm.first_due, b.fm.frequency, billPays(plugin, b).map((t) => t.fm.date), new Date()) : null);
 function billPayment(plugin, res, b) {
   const nd = (res.fields.get(b.path) || {}).next_due; if (!nd) return null;
   const next = HQCore.parseDate(nd), f = b.fm.frequency;
   const prev = freqDays(f) ? new Date(next.getTime() - freqDays(f) * DAY_MS) : freqMonths(f) ? HQCore.addMonths(next, -freqMonths(f)) : null;
-  const name = billName(b).trim().toLowerCase();
   // Counts for the coming due date only in the second half of the cycle; earlier is a late payment for the last one
   const from = prev ? new Date(prev.getTime() + (next - prev) / 2) : null;
-  const hits = plugin.records.transactions.filter((t) => t.fm.type === 'Expense' && String(t.fm.description || '').trim().toLowerCase().startsWith(name) && t.fm.date)
-    .filter((t) => { const d = HQCore.parseDate(t.fm.date); return d <= next && (!from || d > from); })
+  // A one-time bill has no next cycle, so paying it late still pays it
+  const hits = billPays(plugin, b)
+    .filter((t) => { const d = HQCore.parseDate(t.fm.date); return d && (d <= next || f === 'One-time') && (!from || d > from); })
     .sort((a, c) => String(c.fm.date).localeCompare(String(a.fm.date)));
   return hits[0] || null;
 }
@@ -3992,6 +4041,8 @@ function billMenu(plugin, res, b, m) {
 function billState(plugin, res, b, today) {
   const f = res.fields.get(b.path) || {};
   if (b.fm.active !== true) return { text: 'Paused', cls: 'is-paused' };
+  const missed = HQCore.parseDate(billMissed(plugin, b));
+  if (missed) return { text: `${Math.round((today - missed) / DAY_MS)}d overdue`, cls: 'is-late', due: missed, missed };
   const paid = billPayment(plugin, res, b);
   if (paid) return { text: `Paid ${shortDate(HQCore.parseDate(paid.fm.date), today, { plain: true })}`, cls: 'is-paid', paid };
   if (!f.next_due) return { text: 'No due date', cls: 'is-none' };
@@ -4233,17 +4284,23 @@ function absenceSection(plugin, ws, c) {
 
 // ---------- one course ----------
 // The whole grade as one bar: points locked in, points still open, points lost, and where each grade starts
-function gradeBar(ws, plugin, res, c, aim) {
+function gradeBar(ws, plugin, res, c, aim, now) {
   const p = res.parts && res.parts.get(c.path); if (!p) return;
   if (p.locked === null) { ws.createDiv({ cls: 'hq-quiet', text: p.note }); return; }
   const w = (x) => `${Math.max(0, x * 100).toFixed(2)}%`;
   const bar = ws.createDiv({ cls: 'hq-gb', attr: { role: 'img', 'aria-label': `${pct(p.locked)} locked in, ${pct(p.open)} still open, ${pct(p.lost)} lost` } });
   for (const [k, x] of [['is-locked', p.locked], ['is-open', p.open], ['is-lost', p.lost]]) if (x > 0.0005) bar.createSpan({ cls: 'hq-gb-part ' + k }).style.width = w(x);
   if (!isPctGrading()) {
-    // Grade names that fit: the one aimed for first, then from the top down
+    // Grade names that fit: the one aimed for and the one projected now always show, then from the top down
     const cuts = HQCore.cutoffsFor(c.fm, grading()), ticks = grading().scale.slice(0, -1).map((r, i) => ({ l: r.label, at: cuts[i] })).filter((x) => x.at !== null && x.at > 0 && x.at <= 100), shown = [];
-    for (const x of ticks.sort((a, b) => (b.l === aim) - (a.l === aim) || b.at - a.at)) if (shown.length < 6 && !shown.some((y) => Math.abs(y.at - x.at) < 7.5)) shown.push(x);
-    for (const x of shown) { const e = bar.createSpan({ cls: 'hq-gb-cut' + (x.l === aim ? ' is-aim' : ''), text: x.l, attr: { title: `${x.l} starts at ${x.at}%` } }); e.style.left = `${x.at}%`; }
+    const rank = (x) => (x.l === aim ? 2 : x.l === now ? 1 : 0), near = (x) => shown.find((y) => Math.abs(y.at - x.at) < 7.5);
+    for (const x of ticks.sort((a, b) => rank(b) - rank(a) || b.at - a.at)) {
+      const y = near(x);
+      // These two are often neighbours: each name then leans away from the other
+      if (y && rank(x)) { x.side = x.at < y.at ? ' is-under' : ' is-over'; y.side = x.at < y.at ? ' is-over' : ' is-under'; }
+      if (!y || rank(x)) { if (shown.length < 6) shown.push(x); }
+    }
+    for (const x of shown) { const e = bar.createSpan({ cls: 'hq-gb-cut' + (x.l === aim ? ' is-aim' : x.l === now ? ' is-now' : '') + (x.side || ''), text: x.l, attr: { title: `${x.l} starts at ${x.at}%` } }); e.style.left = `${x.at}%`; }
   }
   const key = ws.createDiv({ cls: 'hq-gb-key' });
   for (const [x, t] of [[p.locked, 'locked in'], [p.open, 'still open'], [p.lost, 'lost']]) { const s = key.createSpan(); s.createEl('b', { text: pct(x) }); s.appendText(' ' + t); }
@@ -4275,7 +4332,7 @@ function courseWorkspace(el, plugin, res, c) {
   else if (!letter) line(`${f.live_grade} projected`, 'Add this course’s grade cutoffs to see the grade');
   else line(isPctGrading() ? 'Projected' : `${f.live_grade} projected`, 'if the rest goes like your scores so far');
   estimateFigure(say, plugin, res, c);
-  if (comps.length) gradeBar(ws, plugin, res, c, T && T.pick && !official ? T.pick.l : null);
+  if (comps.length) gradeBar(ws, plugin, res, c, T && T.pick && !official ? T.pick.l : null, official ? null : f.calc_grade);
   targetSection(ws, plugin, res, c, comps, T);
 
   // ---- scores, with the weights folded behind "Edit weights" ----
@@ -4865,7 +4922,7 @@ function targetSection(ws, plugin, res, c, comps, T) {
   const b = (t) => say.createEl('b', { text: t }), goal = isPctGrading() ? 'pass' : `reach ${x.l}`;
   if (x.r <= 0) { b(isPctGrading() ? 'Already a pass.' : `${x.l} is already yours`); say.appendText(isPctGrading() ? '' : ', even if the rest scores zero.'); }
   else if (x.r > 1 + 1e-9) { b(isPctGrading() ? 'Passing is out of reach.' : `${x.l} is out of reach.`); say.appendText(` It starts at ${x.cut}%. ${best}`); }
-  else { say.appendText('Average '); b(fracPct(x.r)); say.appendText(` on what is left to ${goal}. ${best}`); }
+  else { say.appendText('Average '); b(fracPct(x.r)); say.appendText(` on what is left to ${goal}.${hasAvg && x.r > avg + 1e-9 ? ` Your average so far is ${fracPct(avg)}.` : ''} ${best}`); }
   if (useEst) say.appendText(` This counts your ${plural(ests.length, 'estimate')}.`);
 
   const more = sec.createEl('details', { cls: 'hq-target-more' }); more.createEl('summary', { text: 'What that means for each item' });

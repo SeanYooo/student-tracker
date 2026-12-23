@@ -206,7 +206,7 @@ function targetSection(ws, plugin, res, c, comps, T) {
   const b = (t) => say.createEl('b', { text: t }), goal = isPctGrading() ? 'pass' : `reach ${x.l}`;
   if (x.r <= 0) { b(isPctGrading() ? 'Already a pass.' : `${x.l} is already yours`); say.appendText(isPctGrading() ? '' : ', even if the rest scores zero.'); }
   else if (x.r > 1 + 1e-9) { b(isPctGrading() ? 'Passing is out of reach.' : `${x.l} is out of reach.`); say.appendText(` It starts at ${x.cut}%. ${best}`); }
-  else { say.appendText('Average '); b(fracPct(x.r)); say.appendText(` on what is left to ${goal}. ${best}`); }
+  else { say.appendText('Average '); b(fracPct(x.r)); say.appendText(` on what is left to ${goal}.${hasAvg && x.r > avg + 1e-9 ? ` Your average so far is ${fracPct(avg)}.` : ''} ${best}`); }
   if (useEst) say.appendText(` This counts your ${plural(ests.length, 'estimate')}.`);
 
   const more = sec.createEl('details', { cls: 'hq-target-more' }); more.createEl('summary', { text: 'What that means for each item' });

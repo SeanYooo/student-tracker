@@ -56,6 +56,13 @@ const coffee = [{ description: 'Coffee', amount: 4, date: day(-3) }, { descripti
   ({ P } = await setup({ dash: { next_allowance: 'soon' } })); eq('a date that is not a date: no guess', lead(P)[1], 'free to spend');
   ({ P } = await setup({ dash: null })); eq('no dashboard note', lead(P)[1], 'free to spend');
   ({ P } = await setup({ dash, currency: 'PHP', start: 1234567.89 })); eq('large pesos', lead(P)[0], '₱123,456.78');
+  // ---- a bill that was missed, and one paid late ----
+  const late = { bill: 'Rent', amount: 100, first_due: day(-1) };
+  ({ P } = await setup({ dash, bills: [late] })); eq('a repeating bill missed yesterday still counts', lead(P), ['90.00', `a day until ${short(at)}`, '1,000.00 free, minus 100.00 in bills, over 10 days.']);
+  { const el = new stub.El('div'); T.RENDER.bills(el, P, P.result, {}, {}); eq('and Bills says it is overdue', /1d overdue/.test(el.text()), true); }
+  ({ P } = await setup({ dash, bills: [late], tx: [{ description: 'Rent', amount: 100, date: day(0) }] })); eq('paid a day late: not taken twice', lead(P)[2], '900.00 free, over 10 days.');
+  ({ P } = await setup({ dash, bills: [{ bill: 'Lab fee', amount: 100, first_due: day(-5), frequency: 'One-time' }] })); eq('a one-time bill not paid counts', lead(P)[0], '90.00');
+  ({ P } = await setup({ dash, bills: [{ bill: 'Lab fee', amount: 100, first_due: day(-5), frequency: 'One-time' }], tx: [{ description: 'Lab fee', amount: 100, date: day(-2) }] })); eq('a one-time bill paid late is paid', lead(P)[2], '900.00 free, over 10 days.');
   // ---- when money was last logged ----
   const says = async (tx) => { const s = await setup({ dash, tx }); const x = T.moneyState(s.P, s.P.result); return [x.logged, x.stale]; };
   eq('logged today', await says([{ description: 'A', amount: 1, date: day(0) }]), ['Last logged today.', false]); eq('logged 3 days ago', await says([{ description: 'A', amount: 1, date: day(-3) }]), ['Last logged 3 days ago.', false]);

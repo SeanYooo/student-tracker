@@ -7,11 +7,12 @@ const stub = require('./obsidian-stub');
 const orig = Module._resolveFilename;
 Module._resolveFilename = function (r, ...a) { return r === 'obsidian' ? path.join(__dirname, 'obsidian-stub.js') : orig.call(this, r, ...a); };
 global.window = { localStorage: stub.storage, setTimeout: (f) => { f(); return 0; }, clearTimeout() {}, setInterval() { return 0; }, requestAnimationFrame() {} };
-global.document = { activeElement: null, body: new stub.El('body'), querySelectorAll: () => [] };
+global.document = { activeElement: null, body: new stub.El('body'), querySelector: () => null, addEventListener() {}, querySelectorAll: () => [] };
+global.MutationObserver = class { observe() {} disconnect() {} };
 global.createDiv = (o) => new stub.El('div', o); global.createFragment = (fn) => { const f = new stub.El('f'); fn(f); return f; };
 const C = require('../src/core.js');
 const file = path.join(__dirname, '..', 'main.js');
-const src = fs.readFileSync(file, 'utf8') + '\n;module.exports.__t = { RENDER, HQBlock, PAGES, DB, loadSample, SetupModal, normalizeSettings, shareStart, shareChanged, shareSave, shareBanner, shareBlind, SHARED_PATH, planPages, createPages, pagePath, setCFG: (s) => { CFG = s; }, getCFG: () => CFG };';
+const src = fs.readFileSync(file, 'utf8') + '\n;module.exports.__t = { RENDER, HQBlock, PAGES, DB, loadSample, SetupModal, normalizeSettings, shareStart, shareChanged, shareSave, shareBanner, shareBlind, SHARED_PATH, planPages, createPages, pagePath, addTodo, setCFG: (s) => { CFG = s; }, getCFG: () => CFG };';
 // Each device gets its own copy of the plugin, with its own settings in memory
 function load() { const m = new Module(file); m.filename = file; m.paths = Module._nodeModulePaths(path.dirname(file)); m._compile(src, file); return m.exports; }
 let pass = 0, fail = 0;
@@ -162,5 +163,49 @@ async function oldVault(preset, extra) {
     ok('asking again offers nothing', (await a.T.planPages(a)).length === 0);
     const links = [...new Set([...fs.readFileSync(file, 'utf8').matchAll(/'((?:Academics|Finance)\/[^'/]+\.md|(?:Home|Inbox|Review|Guide)\.md)'/g)].map((m) => m[1]))];
     ok('every page the plugin links to exists', links.length > 10 && links.every((l) => l in a.T.PAGES), links.filter((l) => !(l in a.T.PAGES))); }
+  // ---- grades that arrive with new settings are never put back to the old scale ----
+  { const { v, disk } = await oldVault('gwa'), b = await device(v, disk);
+    const n = await oldVault('gpa4'), fresh = new Map([...n.v.map].map(([p, x]) => [p, clone(x.fm)])), want = () => [...v.map].filter(([p]) => /Data\/Courses\//.test(p)).map(([p, x]) => [p, x.fm.final_grade, (fresh.get(p) || {}).final_grade]);
+    const other = await device(n.v, n.disk); void other;
+    note(v, b.T).raw = note(n.v, b.T).raw; await b.T.shareChanged(b);
+    ok('clash: waiting', b.share.state === 'clash', b.share);
+    for (const [p, x] of v.map) x.fm = clone(fresh.get(p) || x.fm);
+    const seen = [], pfm = b.app.fileManager.processFrontMatter; b.app.fileManager.processFrontMatter = async (f, fn) => { await pfm(f, fn); seen.push([f.path, v.map.get(f.path).fm.final_grade, (fresh.get(f.path) || {}).final_grade]); };
+    await b.recompute();
+    ok('clash settles: no old-scale grade is written, not even for a moment', b.share.state === 'ok' && seen.every(([, a, w]) => a === w) && want().every(([, a, w]) => a === w), seen); }
+  // ---- settings that change while grades are being saved stop the saving ----
+  { const { v, disk } = await oldVault('gwa'), b = await device(v, disk); let n = 0;
+    for (const [p, x] of v.map) if (/Data\/Courses\//.test(p)) x.fm.final_grade = 'stale';
+    const pfm = b.app.fileManager.processFrontMatter; b.app.fileManager.processFrontMatter = async (f, fn) => { n++; await pfm(f, fn); b.share.state = 'clash'; b.share.pending = null; };
+    await b.recompute(); ok('saving stops at once', n === 1, n); }
+  // ---- a note that syncs in while the plugin starts is noticed ----
+  { const { v, disk } = await oldVault('gwa'), first = await device(v, disk), raw = note(v, first.T).raw, x = note(v, first.T);
+    const vault = v, Plugin = load(), p = new Plugin(), on = {}; stub.attach(p, vault); p.T = Plugin.__t; p.disk = clone(first.disk); v.map.delete(first.T.SHARED_PATH);
+    let ready; p.app.workspace.onLayoutReady = (f) => { ready = f; }; p.app.vault.on = (k, f) => { (on[k] = on[k] || []).push(f); return {}; };
+    p.app.workspace.getActiveFile = p.app.workspace.getActiveFile || (() => null);
+    await p.onload(); const going = ready();
+    ok('the note is listened for before it is first read', (on.create || []).length > 0, Object.keys(on));
+    x.raw = raw; v.map.set(first.T.SHARED_PATH, x); for (const f of on.create || []) f({ path: first.T.SHARED_PATH });
+    await going; await p.shareQ; ok('a note that arrives during startup is used', p.share.state === 'ok', p.share); }
+  // ---- nothing is saved that could not be read back ----
+  { const { v, disk } = await oldVault('gwa'), a = await device(v, disk), raw = note(v, a.T).raw; let err = null;
+    for (const [n, ch] of [['currency', (s) => { s.currency = 'PESO'; }], ['region', (s) => { s.locale = '!!'; }], ['a grade listed twice', (s) => { s.grading.scale.push({ label: s.grading.scale[0].label, points: 9 }); }]]) {
+      const keep = clone(a.T.getCFG()); err = null; ch(a.T.getCFG()); try { await a.saveSettings(); } catch (e) { err = e; }
+      ok(`not saved: ${n}`, !!(err && err.problems.length) && note(v, a.T).raw === raw, err && err.message); Object.assign(a.T.getCFG(), keep); }
+    const s = a.T.normalizeSettings(SET('gwa', { currency: 'PESO', locale: '!!' })); ok('values from an older version that cannot be kept become blank', s.currency === '' && s.locale === '');
+    const up = await oldVault('gwa', { currency: 'PESO' }).catch(() => null); if (up) { const d = await device(up.v, up.disk); ok('upgrade with an odd currency works', d.share.state === 'ok' && grades(up.v) === up.before, d.share); } else ok('upgrade with an odd currency works', false);
+    const w = new stub.Vault(), n = await device(w, null), m = new n.T.SetupModal(n); m.msg = new stub.El('div'); m.draw = () => {}; m.v.preset = 'gwa'; await m.next(); m.step = 2; m.v.currency = '₱'; await m.next();
+    ok('setup: a currency that is not a code is explained', m.step === 2 && /three-letter/.test(m.msg.text()), m.msg.text()); }
+  // ---- a note from a newer version is never overwritten ----
+  { const { v, disk } = await oldVault('gwa'), a = await device(v, disk); setNote(v, a.T, (t) => t.replace('tracker_settings: 1', 'tracker_settings: 2')); const raw = note(v, a.T).raw, was = grades(v); v.writes = [];
+    const b = await restart(a, v), el = new stub.El('div'); b.T.shareBanner(el, b); let err = null; try { await b.saveSettings(); } catch (e) { err = e; }
+    const tags = (e) => (e.children || []).flatMap((c) => [c.tagName, ...tags(c)]);
+    ok('newer note: asks for an update and has no button', b.share.state === 'newer' && /Update Student Tracker/.test(el.text()) && !tags(el).includes('BUTTON'), [b.share.state, el.text()]);
+    ok('newer note: nothing is written', !!err && note(v, a.T).raw === raw && grades(v) === was && !v.writes.length, v.writes); }
+  // ---- a to-do never goes into your own Inbox note ----
+  { const v = new stub.Vault(); v.add('Inbox.md', {}, 'My own inbox'); const a = await device(v, null); let asked = 0; stub.Modal.prototype.open = function () { asked++; };
+    const done = await a.T.addTodo(a, 'Buy ink', ''); await new Promise((r) => setImmediate(r)); ok('your own Inbox is left alone', done === false && asked === 1 && v.map.get('Inbox.md').body === 'My own inbox' && v.map.get('Inbox.md').raw === undefined, [done, asked]); }
+  // ---- a date that cannot be read does not take Home down ----
+  { const { v, disk } = await oldVault('gwa'), a = await device(v, disk); for (const d of ['TBA', '12/24/2030']) { const t = v.files().find((f) => /Data\/Tasks\//.test(f.path)); Object.assign(v.map.get(t.path).fm, { date: d, done: false }); const other = v.files().filter((f) => /Data\/Courses\//.test(f.path)).map((f) => v.map.get(f.path).fm.final_grade).join(); await a.recompute(); ok(`the rest is still worked out with the date ${d}`, !!a.result.fields.get(t.path) && v.files().filter((f) => /Data\/Courses\//.test(f.path)).map((f) => v.map.get(f.path).fm.final_grade).join() === other); const el = new stub.El('div'); let e1 = null; try { a.T.RENDER.home(el, a, a.result, {}, {}); } catch (e) { e1 = e.message; } ok(`Home draws with the date ${d}`, e1 === null, e1); } }
   console.log(`${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

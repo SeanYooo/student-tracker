@@ -39,6 +39,8 @@ const DEFAULT_SETTINGS = {
 // The live settings object (the plugin's saved data). Replaced on load.
 let CFG = deepCopy(DEFAULT_SETTINGS);
 
+const validCurrency = (c) => !c || /^[A-Z]{3}$/.test(c);
+const validRegion = (r) => { if (!r) return true; try { new Intl.NumberFormat(r); return true; } catch (e) { return false; } };
 function normalizeSettings(raw) {
   const s = Object.assign(deepCopy(DEFAULT_SETTINGS), raw || {});
   const base = HQCore.GRADING_PRESETS[s.gradingPreset] || HQCore.GRADING_PRESETS.gpa4;
@@ -46,6 +48,10 @@ function normalizeSettings(raw) {
   if (!Array.isArray(s.grading.scale)) s.grading.scale = deepCopy(base.scale);
   if (!Array.isArray(s.grading.honors)) s.grading.honors = [];
   if (!Array.isArray(s.grading.dropped)) s.grading.dropped = ['W'];
+  // Values an older version accepted but the settings note cannot hold. They already had no effect.
+  if (!validCurrency(s.currency)) s.currency = '';
+  if (!validRegion(s.locale)) s.locale = '';
+  const seen = new Set(); s.grading.scale = s.grading.scale.filter((r) => { const k = String((r && r.label) || '').toUpperCase(); if (!k) return true; if (seen.has(k)) return false; seen.add(k); return true; });
   if (!Array.isArray(s.termPeriods) || !s.termPeriods.length) s.termPeriods = TERM_PRESETS.semesters.periods.slice();
   if (!Array.isArray(s.submissionTypes)) s.submissionTypes = [];
   if (!s.dismissed || typeof s.dismissed !== 'object') s.dismissed = {};
@@ -144,10 +150,19 @@ class TrackerSettingTab extends PluginSettingTab {
   // Typing saves once, shortly after the last key; buttons and menus save at once
   async save(redraw) {
     window.clearTimeout(this.saveT); this.saveT = 0;
-    if (redraw) { await this.plugin.saveSettings(); this.display(); return; }
-    this.saveT = window.setTimeout(() => { this.saveT = 0; this.plugin.saveSettings(); }, 600);
+    if (redraw) { await this.put(); this.display(); return; }
+    this.saveT = window.setTimeout(() => { this.saveT = 0; this.put(); }, 600);
   }
-  hide() { if (this.saveT) { window.clearTimeout(this.saveT); this.saveT = 0; this.plugin.saveSettings(); } super.hide && super.hide(); }
+  // If a value cannot be saved, say why and go back to what the note holds, so grades never use it
+  async put() {
+    try { await this.plugin.saveSettings(); } catch (e) {
+      console.error(e); new Notice(e.problems ? `Not saved. ${e.message}` : 'Could not save the settings note', 8000);
+      if (!e.problems) return;
+      const got = await shareRead(this.plugin); if (got && got.settings) Object.assign(CFG, got.settings);
+      FMT_CACHE.clear(); await this.plugin.recompute(); if (this.containerEl.isConnected) this.display();
+    }
+  }
+  hide() { if (this.saveT) { window.clearTimeout(this.saveT); this.saveT = 0; this.put(); } super.hide && super.hide(); }
   display() {
     const c = this.containerEl; c.empty();
     const P = this.plugin;
@@ -213,10 +228,10 @@ class TrackerSettingTab extends PluginSettingTab {
 
     // ---- money and dates ----
     new Setting(c).setName('Money and dates').setHeading();
-    const curSet = new Setting(c).setName('Currency').addText((t) => t.setPlaceholder('e.g. USD, EUR, PHP').setValue(CFG.currency).onChange(async (v) => { CFG.currency = v.trim().toUpperCase(); FMT_CACHE.clear(); curSet.setDesc(curDesc()); await this.save(); }));
+    const curSet = new Setting(c).setName('Currency').addText((t) => t.setPlaceholder('e.g. USD, EUR, PHP').setValue(CFG.currency).onChange(async (v) => { const code = v.trim().toUpperCase(); if (!validCurrency(code)) { curSet.setDesc('Not saved yet. Type a three-letter code such as PHP, or leave it blank.'); return; } CFG.currency = code; FMT_CACHE.clear(); curSet.setDesc(curDesc()); await this.save(); }));
     const curDesc = () => `Three-letter code. Blank shows plain numbers. Example: ${fmtMoney(1234.5)}`;
     curSet.setDesc(curDesc());
-    const locSet = new Setting(c).setName('Language and region').addText((t) => t.setPlaceholder('system default').setValue(CFG.locale).onChange(async (v) => { CFG.locale = v.trim(); FMT_CACHE.clear(); locSet.setDesc(locDesc()); await this.save(); }));
+    const locSet = new Setting(c).setName('Language and region').addText((t) => t.setPlaceholder('system default').setValue(CFG.locale).onChange(async (v) => { if (!validRegion(v.trim())) { locSet.setDesc('Not saved yet. Type a code such as en-PH or en-US, or leave it blank.'); return; } CFG.locale = v.trim(); FMT_CACHE.clear(); locSet.setDesc(locDesc()); await this.save(); }));
     const locDesc = () => `For dates and numbers, such as en-US or en-GB. Example: ${fmtDate(new Date(), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}`;
     locSet.setDesc(locDesc());
     new Setting(c).setName('Week starts on').addDropdown((d) => { d.addOption('0', 'Sunday'); d.addOption('1', 'Monday'); d.setValue(String(CFG.weekStart)).onChange(async (v) => { CFG.weekStart = Number(v); await this.save(); }); });
@@ -276,8 +291,7 @@ class SetupModal extends Modal {
       text('Course title', 'title', { ph: 'e.g. Introduction to Programming' });
       text('Units or credits', 'units', { type: 'number', ph: '3' });
     }
-    this.msg = c.createDiv({ cls: 'hq-form-msg', attr: { role: 'alert' } });
-    const foot = c.createDiv({ cls: 'hq-form-foot' });
+    const foot = c.createDiv({ cls: 'hq-form-foot' }); formMsg(this, foot);
     if (this.step > 0) foot.createEl('button', { text: 'Back' }).addEventListener('click', () => { this.step--; this.draw(); });
     else foot.createEl('button', { text: 'Later' }).addEventListener('click', async () => { CFG.setupLater = true; await P.saveData(P.hqData); this.close(); });
     const next = foot.createEl('button', { cls: 'mod-cta', text: this.step === steps.length - 1 ? 'Finish' : 'Next' });
@@ -313,6 +327,7 @@ class SetupModal extends Modal {
       this.step++; this.draw(); return;
     }
     if (this.step === 2) {
+      if (!validCurrency(v.currency.trim().toUpperCase())) { this.msg.setText('Currency is a three-letter code such as PHP or USD. Leave it blank for plain numbers.'); return; }
       CFG.currency = v.currency.trim().toUpperCase(); FMT_CACHE.clear(); await P.saveSettings();
       if (v.account.trim() && !P.records.accounts.some((a) => String(a.fm.account || '').toLowerCase() === v.account.trim().toLowerCase())) await createAccount(P, { name: v.account.trim(), kind: 'Liquid', start: numOrNull(v.balance) || 0 });
       if (v.category.trim() && !P.records.categories.some((k) => String(k.fm.category || '').toLowerCase() === v.category.trim().toLowerCase())) await createCategory(P, { name: v.category.trim(), kind: 'Expense', limit: numOrNull(v.limit) });

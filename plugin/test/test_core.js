@@ -224,6 +224,12 @@ const termOf = (res) => res.terms[0];
 }
 // ---------- money per day ----------
 {
+  const M = (first, f, now, pays) => C.missedDue(first, f, pays || [], new Date(...now));
+  eq('missed: the day after', M('2026-11-22', 'Monthly', [2026, 11, 23]), '2026-12-22'); eq('missed: not on the day', M('2026-11-22', 'Monthly', [2026, 11, 22]), null); eq('missed: not before it starts', M('2026-12-22', 'Monthly', [2026, 11, 20]), null);
+  eq('missed: lets go halfway', [M('2026-11-22', 'Monthly', [2027, 0, 6]), M('2026-11-22', 'Monthly', [2027, 0, 8])], ['2026-12-22', null]);
+  eq('missed: paid early, late, or for last month', [M('2026-11-22', 'Monthly', [2026, 11, 26], ['2026-12-20']), M('2026-11-22', 'Monthly', [2026, 11, 26], ['2026-12-25']), M('2026-11-22', 'Monthly', [2026, 11, 26], ['2026-11-23'])], [null, null, '2026-12-22']);
+  eq('missed: weekly, yearly, month end', [M('2026-12-01', 'Weekly', [2026, 11, 23]), M('2024-12-20', 'Yearly', [2026, 11, 23]), M('2026-10-31', 'Monthly', [2026, 11, 2])], ['2026-12-22', '2026-12-20', '2026-11-30']);
+  eq('missed: one-time and odd values', [M('2026-12-01', 'One-time', [2026, 11, 23]), M('soon', 'Monthly', [2026, 11, 23]), M('2026-12-01', 'Sometimes', [2026, 11, 23]), M('2026-12-22', 'Monthly', [2026, 11, 23], ['x', null])], [null, null, null, '2026-12-22']);
   const D = (o) => C.dailyMoney(Object.assign({ free: 1471.05, now: new Date(2026, 11, 22, 12), nextAllowance: '2027-01-17', bills: [] }, o));
   const b = (amount, first_due, frequency, o) => Object.assign({ amount, first_due, frequency, active: true }, o);
   const x = D({ bills: [b(15, '2026-12-27', 'Monthly'), b(6, '2027-01-03', 'Monthly')] });

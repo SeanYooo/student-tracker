@@ -42,7 +42,7 @@ const store = {
 // then by the period's place in Settings, then by start date.
 function termInfo(plugin, rec) {
   const fm = rec.fm;
-  const y = Number(fm.year) || Number((/(\d{4})/.exec(String(fm.school_year || '')) || [])[1]) || (fm.start ? HQCore.parseDate(String(fm.start)).getFullYear() : 0);
+  const y = Number(fm.year) || Number((/(\d{4})/.exec(String(fm.school_year || '')) || [])[1]) || (HQCore.parseDate(String(fm.start || '')) || { getFullYear: () => 0 }).getFullYear();
   const idx = CFG.termPeriods.indexOf(fm.period);
   return { rec, path: rec.path, code: fm.term || baseName(rec.path), year: fm.school_year || (y ? schoolYearText(y) : 'Other'), start: y, idx: idx < 0 ? 99 : idx, startDate: String(fm.start || ''), period: fm.period || '', status: fm.status || null };
 }
@@ -201,7 +201,7 @@ class CourseModal extends Modal {
     text(c, 'Course code', 'course_code', { ph: 'e.g. CS 101', focus: !this.rec });
     text(c, 'Course title', 'course_title', { ph: 'e.g. Introduction to Programming' });
     text(c, 'Units or credits', 'units', { type: 'number', ph: '3' });
-    new Setting(c).setName('Term').addDropdown((d) => { for (const t of sortedTerms(P).reverse()) d.addOption(t.path, `${t.code} · ${t.period}`); d.setValue(v.term || '').onChange((s) => (v.term = s)); });
+    new Setting(c).setName('Term').addDropdown((d) => { for (const t of sortedTerms(P).reverse()) d.addOption(t.path, String(t.code).includes(t.period) ? t.code : `${t.code}, ${t.period}`); d.setValue(v.term || '').onChange((s) => (v.term = s)); });
     new Setting(c).setName('Status').addDropdown((d) => { COURSE_STATUS.forEach((s) => d.addOption(s, s)); d.setValue(v.status).onChange((s) => (v.status = s)); });
 
     this.drawTimes(c, firstDraw);
@@ -211,7 +211,7 @@ class CourseModal extends Modal {
     text(det, 'Instructor', 'instructor'); text(det, 'Contact', 'contact'); text(det, 'Consultation', 'consultation');
     text(det, 'Meeting space', 'meeting_space', { ph: 'Link' }); text(det, 'Syllabus', 'syllabus', { ph: 'Link' });
 
-    const g = c.createEl('details', { cls: 'hq-form-sec' }); g.open = true;
+    const g = c.createEl('details', { cls: 'hq-form-sec' }); g.open = !!this.rec;
     const gs = grading();
     g.createEl('summary', { text: isPctGrading() ? 'Official grade' : 'Grade cutoffs and official grade' });
     if (!isPctGrading()) {

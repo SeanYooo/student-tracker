@@ -44,7 +44,7 @@ function moneyState(plugin, res) {
   const R = plugin.records, d = res.dashboard, now = new Date(), today = HQCore.parseDate(todayStr());
   const fm = (R.dashboard[0] || { fm: {} }).fm;
   const day = HQCore.dailyMoney({ free: d.free_to_spend, now, nextAllowance: fm.next_allowance, every: fm.allowance_every,
-    bills: R.bills.map((b) => ({ name: billName(b), amount: b.fm.amount, first_due: b.fm.first_due, frequency: b.fm.frequency, active: b.fm.active, paid: !!billPayment(plugin, res, b) })) });
+    bills: R.bills.map((b) => ({ name: billName(b), amount: b.fm.amount, first_due: b.fm.first_due, frequency: b.fm.frequency, active: b.fm.active, paid: !!billPayment(plugin, res, b), missed: billMissed(plugin, b) })) });
   const log = HQCore.lastLogged(R.transactions, now), stale = !!log && log.days >= STALE_DAYS;
   const logged = !log ? 'Nothing logged yet, so this only knows your starting balances.' : stale ? `Nothing logged for ${plural(log.days, 'day')}, so the real amount is probably lower.` : `Last logged ${log.days === 0 ? 'today' : log.days === 1 ? 'yesterday' : `${log.days} days ago`}.`;
   const out = { day, logged, stale: stale || !log, dated: day.perDay !== null, bad: false };
@@ -225,11 +225,11 @@ RENDER['finance-home'] = function (el, plugin, res) {
   else { const tb = act.createDiv({ cls: 'hq-ledger2' }); for (const t of tx) ledgerRow(plugin, res, tb, t, today, { date: true }); }
   // Side: bills, accounts, goals
   const side = cols.createDiv({ cls: 'hq-col-side' });
-  const bills = R.bills.filter((b) => b.fm.active !== false && (F.get(b.path) || {}).next_due).map((b) => ({ b, d: HQCore.parseDate(F.get(b.path).next_due) })).filter((x) => x.d - today <= 14 * DAY_MS).sort((a, b) => a.d - b.d);
+  const bills = R.bills.filter((b) => b.fm.active !== false && (F.get(b.path) || {}).next_due).map((b) => ({ b, d: HQCore.parseDate(billMissed(plugin, b) || F.get(b.path).next_due) })).filter((x) => x.d - today <= 14 * DAY_MS).sort((a, b) => a.d - b.d);
   const bs = side.createEl('section', { cls: 'hq-group' });
   head(bs, 'Bills', { note: 'next 14 days', link: ['All bills', 'Finance/Bills & Recurring.md'], plugin });
   if (!bills.length) bs.createDiv({ cls: 'hq-quiet', text: 'No bills due in the next 14 days.' });
-  else { const l = bs.createDiv({ cls: 'hq-kv' }); for (const { b, d: dd } of bills) { const r = l.createDiv({ cls: 'hq-kv-row hq-clickable' + '' }); r.createSpan({ cls: 'hq-kv-k', text: b.fm.bill || b.fm.title }); const st = billState(plugin, res, b, today); r.createSpan({ cls: 'hq-kv-m', text: st.paid ? st.text : weekdayDate(dd, today) }); r.createSpan({ cls: 'hq-kv-v', text: money(b.fm.amount) }); openLink(plugin, r, b.path); } }
+  else { const l = bs.createDiv({ cls: 'hq-kv' }); for (const { b, d: dd } of bills) { const r = l.createDiv({ cls: 'hq-kv-row hq-clickable' + '' }); r.createSpan({ cls: 'hq-kv-k', text: b.fm.bill || b.fm.title }); const st = billState(plugin, res, b, today); r.createSpan({ cls: 'hq-kv-m', text: st.paid || st.missed ? st.text : weekdayDate(dd, today) }); r.createSpan({ cls: 'hq-kv-v', text: money(b.fm.amount) }); openLink(plugin, r, b.path); } }
   const as = side.createEl('section', { cls: 'hq-group' });
   head(as, 'Accounts', { link: ['Details', 'Finance/Accounts.md'], plugin });
   const al = as.createDiv({ cls: 'hq-kv' });
@@ -363,10 +363,11 @@ RENDER.budget = function (el, plugin, res) {
   const rows = R.categories.filter((c) => c.fm.kind === 'Expense').map((c) => ({ c, f: F.get(c.path) || {}, lim: Number(c.fm.monthly_limit) || 0 }));
   if (!rows.length) { emptyState(el, 'No spending categories yet. Add the kinds of things you spend on, each with an optional monthly limit.', ['Add category', () => new CategoryModal(plugin).open()]); return; }
   monthPicker(plugin, res, el);
-  // One money-per-day figure everywhere: the same one Home leads with, and only for this month
-  const st = d.is_current_month ? moneyState(plugin, res) : null, daily = st && st.dated ? ` ${st.big} ${st.unit}.` : '';
+  // The budget's own pace, for this month only. Home and Overview show what the money itself allows, which can be more.
+  const now = HQCore.parseDate(todayStr()), left = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate() - now.getDate() + 1;
+  const daily = d.is_current_month && lim > 0 && d.budget_remaining > 0 ? ` That is ${money(Math.floor(d.budget_remaining / left * 100 + 1e-6) / 100)} a day for ${plural(left, 'day')}.` : '';
   if (lim > 0) bigFigure(el, money(Math.abs(d.budget_remaining)), d.budget_remaining < 0 ? 'over budget' : `left of ${money(lim)}`, `${money(d.expenses)} spent${d.budget_remaining < 0 ? ` of ${money(lim)}` : ''}.${daily}`, d.budget_remaining < 0);
-  else bigFigure(el, money(d.expenses), 'spent', `Type a monthly limit next to a category to see what is left.${daily}`);
+  else bigFigure(el, money(d.expenses), 'spent', `Type a monthly limit next to a category to see what is left.`);
   rows.sort((a, b) => (b.lim > 0) - (a.lim > 0) || (b.lim ? (b.f.month_spent || 0) / b.lim : 0) - (a.lim ? (a.f.month_spent || 0) / a.lim : 0) || (b.f.month_spent || 0) - (a.f.month_spent || 0));
   const box = el.createDiv({ cls: 'hq-mlist is-budget' });
   for (const { c, f, lim: l } of rows) {
@@ -553,8 +554,8 @@ class TransactionModal extends Modal {
     pick('Category' + (kind ? '' : ' (optional)'), 'category', options(kind ? R.categories.filter((k) => k.fm.kind === kind || k.fm.kind === 'Adjustment') : R.categories, 'category'));
     const more = c.createEl('details', { cls: 'hq-form-sec' }); more.createEl('summary', { text: 'Notes' }); more.open = !!v.notes;
     new Setting(more).setName('Notes').addText((x) => x.setValue(v.notes).onChange((s) => (v.notes = s)));
-    this.msg = c.createDiv({ cls: 'hq-form-msg', attr: { role: 'alert' } }); labelFields(c);
-    const foot = c.createDiv({ cls: 'hq-form-foot' });
+    labelFields(c);
+    const foot = c.createDiv({ cls: 'hq-form-foot' }); formMsg(this, foot);
     foot.createSpan({ cls: 'hq-faint hq-kbd', text: '⌘↵ to save' });
     const save = foot.createEl('button', { text: 'Save transaction', cls: 'mod-cta' }); save.addEventListener('click', () => this.save(false));
     const again = foot.createEl('button', { text: 'Save and add another' }); again.addEventListener('click', () => this.save(true));
@@ -595,7 +596,7 @@ class TxnEditModal extends TransactionModal {
   draw() {
     super.draw();
     const foot = this.contentEl.querySelector('.hq-form-foot'); if (!foot) return;
-    foot.empty();
+    foot.empty(); formMsg(this, foot);
     const del = foot.createEl('button', { text: 'Delete', cls: 'hq-danger-link' });
     del.addEventListener('click', () => { this.close(); new ConfirmModal(this.plugin, { title: 'Delete this transaction?', danger: true, confirm: 'Delete', body: `${this.rec.fm.type} ${fmtMoney(Number(this.rec.fm.amount) || 0)} on ${this.rec.fm.date}: ${this.rec.fm.description || ''}. Balances recalculate without it.`, note: 'Recoverable from the trash', run: async () => { await trash(this.plugin, [this.rec.path]); new Notice('Transaction moved to the trash'); } }).open(); });
     foot.createSpan({ cls: 'hq-faint hq-kbd', text: '⌘↵ to save' });
@@ -746,15 +747,18 @@ const freqMonths = (f) => ({ Monthly: 1, 'Every 3 months': 3, 'Every 6 months': 
 const billName = (b) => b.fm.bill || b.fm.title || baseName(b.path);
 // Paid this cycle = an Expense with the bill's name dated after the previous due date, up to the next one.
 // Read from transactions (the source of truth); nothing is stored on the bill.
+const billPays = (plugin, b) => { const name = billName(b).trim().toLowerCase(); return plugin.records.transactions.filter((t) => t.fm.type === 'Expense' && t.fm.date && String(t.fm.description || '').trim().toLowerCase().startsWith(name)); };
+// The due date a repeating bill has just missed, or null
+const billMissed = (plugin, b) => (b.fm.active === true ? HQCore.missedDue(b.fm.first_due, b.fm.frequency, billPays(plugin, b).map((t) => t.fm.date), new Date()) : null);
 function billPayment(plugin, res, b) {
   const nd = (res.fields.get(b.path) || {}).next_due; if (!nd) return null;
   const next = HQCore.parseDate(nd), f = b.fm.frequency;
   const prev = freqDays(f) ? new Date(next.getTime() - freqDays(f) * DAY_MS) : freqMonths(f) ? HQCore.addMonths(next, -freqMonths(f)) : null;
-  const name = billName(b).trim().toLowerCase();
   // Counts for the coming due date only in the second half of the cycle; earlier is a late payment for the last one
   const from = prev ? new Date(prev.getTime() + (next - prev) / 2) : null;
-  const hits = plugin.records.transactions.filter((t) => t.fm.type === 'Expense' && String(t.fm.description || '').trim().toLowerCase().startsWith(name) && t.fm.date)
-    .filter((t) => { const d = HQCore.parseDate(t.fm.date); return d <= next && (!from || d > from); })
+  // A one-time bill has no next cycle, so paying it late still pays it
+  const hits = billPays(plugin, b)
+    .filter((t) => { const d = HQCore.parseDate(t.fm.date); return d && (d <= next || f === 'One-time') && (!from || d > from); })
     .sort((a, c) => String(c.fm.date).localeCompare(String(a.fm.date)));
   return hits[0] || null;
 }
@@ -815,6 +819,8 @@ function billMenu(plugin, res, b, m) {
 function billState(plugin, res, b, today) {
   const f = res.fields.get(b.path) || {};
   if (b.fm.active !== true) return { text: 'Paused', cls: 'is-paused' };
+  const missed = HQCore.parseDate(billMissed(plugin, b));
+  if (missed) return { text: `${Math.round((today - missed) / DAY_MS)}d overdue`, cls: 'is-late', due: missed, missed };
   const paid = billPayment(plugin, res, b);
   if (paid) return { text: `Paid ${shortDate(HQCore.parseDate(paid.fm.date), today, { plain: true })}`, cls: 'is-paid', paid };
   if (!f.next_due) return { text: 'No due date', cls: 'is-none' };

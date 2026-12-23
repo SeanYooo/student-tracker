@@ -156,17 +156,23 @@ function absenceSection(plugin, ws, c) {
 
 // ---------- one course ----------
 // The whole grade as one bar: points locked in, points still open, points lost, and where each grade starts
-function gradeBar(ws, plugin, res, c, aim) {
+function gradeBar(ws, plugin, res, c, aim, now) {
   const p = res.parts && res.parts.get(c.path); if (!p) return;
   if (p.locked === null) { ws.createDiv({ cls: 'hq-quiet', text: p.note }); return; }
   const w = (x) => `${Math.max(0, x * 100).toFixed(2)}%`;
   const bar = ws.createDiv({ cls: 'hq-gb', attr: { role: 'img', 'aria-label': `${pct(p.locked)} locked in, ${pct(p.open)} still open, ${pct(p.lost)} lost` } });
   for (const [k, x] of [['is-locked', p.locked], ['is-open', p.open], ['is-lost', p.lost]]) if (x > 0.0005) bar.createSpan({ cls: 'hq-gb-part ' + k }).style.width = w(x);
   if (!isPctGrading()) {
-    // Grade names that fit: the one aimed for first, then from the top down
+    // Grade names that fit: the one aimed for and the one projected now always show, then from the top down
     const cuts = HQCore.cutoffsFor(c.fm, grading()), ticks = grading().scale.slice(0, -1).map((r, i) => ({ l: r.label, at: cuts[i] })).filter((x) => x.at !== null && x.at > 0 && x.at <= 100), shown = [];
-    for (const x of ticks.sort((a, b) => (b.l === aim) - (a.l === aim) || b.at - a.at)) if (shown.length < 6 && !shown.some((y) => Math.abs(y.at - x.at) < 7.5)) shown.push(x);
-    for (const x of shown) { const e = bar.createSpan({ cls: 'hq-gb-cut' + (x.l === aim ? ' is-aim' : ''), text: x.l, attr: { title: `${x.l} starts at ${x.at}%` } }); e.style.left = `${x.at}%`; }
+    const rank = (x) => (x.l === aim ? 2 : x.l === now ? 1 : 0), near = (x) => shown.find((y) => Math.abs(y.at - x.at) < 7.5);
+    for (const x of ticks.sort((a, b) => rank(b) - rank(a) || b.at - a.at)) {
+      const y = near(x);
+      // These two are often neighbours: each name then leans away from the other
+      if (y && rank(x)) { x.side = x.at < y.at ? ' is-under' : ' is-over'; y.side = x.at < y.at ? ' is-over' : ' is-under'; }
+      if (!y || rank(x)) { if (shown.length < 6) shown.push(x); }
+    }
+    for (const x of shown) { const e = bar.createSpan({ cls: 'hq-gb-cut' + (x.l === aim ? ' is-aim' : x.l === now ? ' is-now' : '') + (x.side || ''), text: x.l, attr: { title: `${x.l} starts at ${x.at}%` } }); e.style.left = `${x.at}%`; }
   }
   const key = ws.createDiv({ cls: 'hq-gb-key' });
   for (const [x, t] of [[p.locked, 'locked in'], [p.open, 'still open'], [p.lost, 'lost']]) { const s = key.createSpan(); s.createEl('b', { text: pct(x) }); s.appendText(' ' + t); }
@@ -198,7 +204,7 @@ function courseWorkspace(el, plugin, res, c) {
   else if (!letter) line(`${f.live_grade} projected`, 'Add this course’s grade cutoffs to see the grade');
   else line(isPctGrading() ? 'Projected' : `${f.live_grade} projected`, 'if the rest goes like your scores so far');
   estimateFigure(say, plugin, res, c);
-  if (comps.length) gradeBar(ws, plugin, res, c, T && T.pick && !official ? T.pick.l : null);
+  if (comps.length) gradeBar(ws, plugin, res, c, T && T.pick && !official ? T.pick.l : null, official ? null : f.calc_grade);
   targetSection(ws, plugin, res, c, comps, T);
 
   // ---- scores, with the weights folded behind "Edit weights" ----

@@ -30,6 +30,11 @@
   .hq-due-mark { width: 24px; }
   .hq-due-main { flex-direction: column-reverse; align-items: flex-start; }
   .hq-due .hq-more-btn { display: none; }
+  /* A bill's amount and button go under its name, clear of the Add button */
+  .hq-due.is-bill { flex-wrap: wrap; gap: 0 12px; padding-bottom: 8px; }
+  .hq-due.is-bill > .hq-due-main { padding-bottom: 0; }
+  .hq-due.is-bill > .hq-due-right { flex: 1 0 100%; padding-left: 36px; }
+  .hq-mo-side .hq-due.is-bill > .hq-due-right { padding-left: 0; }
   .hq-gr-letter { font-size: calc(var(--hq-fs-3xl) * .95); }
   .hq-gb-key { justify-content: space-between; gap: 0 8px; }
   .hq-target-line { flex-direction: column; align-items: flex-start; gap: 8px; }
@@ -64,6 +69,7 @@
   .hq-ritem { flex-direction: column; gap: 8px; }
 
 
+  .is-phone .modal.hq-modal .setting-item { gap: 4px; padding: 6px 0; border: 0; }
   .is-phone .hq-modal .setting-item-control > :is(input:not([type=checkbox]), select, textarea) { width: 100%; }
   .is-phone .hq-time-line { flex-wrap: wrap; }
   .is-phone .hq-time-line input[type=text] { order: 1; flex: 1 0 100%; }

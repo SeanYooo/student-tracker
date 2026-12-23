@@ -11,6 +11,7 @@
 //   unknown   records exist, but this device was never told the settings
 //   missing   the note was here before and is gone (deleted, or not synced yet)
 //   broken    the note cannot be read, or a value in it makes no sense
+//   newer     a newer version of the plugin saved the note: this device must update, and never writes it
 //   edited    the grading part was changed by hand: confirm before using it
 //   clash     the note does not match the grades stored in the vault
 // =====================================================================
@@ -21,7 +22,7 @@ Student Tracker keeps the settings that all your devices share in this note. Cha
 If this note is deleted or edited by mistake, your grades stay as they are. Open any tracker page and choose what to do.
 `;
 const shareReady = (P) => P.share.state === 'ok';
-const shareHeld = (P) => ['unknown', 'missing', 'broken', 'edited', 'clash'].includes(P.share.state);
+const shareHeld = (P) => ['unknown', 'missing', 'broken', 'newer', 'edited', 'clash'].includes(P.share.state);
 // Nothing on this device says how grades work here, so no figure can be trusted
 const shareBlind = (P) => shareHeld(P) && !P.hqData.noteSeen;
 const hasRecords = (R) => Object.entries(R).some(([k, l]) => k !== 'dashboard' && l.length);
@@ -45,10 +46,14 @@ async function shareAdopt(P, s) {
   FMT_CACHE.clear(); P.share = { state: 'ok', problems: [], pending: null, text: P.share.text };
   await P.saveData(P.hqData);
 }
+// Settings that could not be read back are never saved. The message says what to change.
+class SettingsError extends Error { constructor(problems) { super(problems.join(' ')); this.problems = problems; } }
 // Write the current settings to the note. Text you added below the settings is kept.
 async function shareSave(P) {
+  if (P.share.state === 'newer') throw new SettingsError([SHARE_TEXT.newer[1]]);
   if (!CFG.locale) CFG.locale = systemRegion(); // a blank region means something different on each device
-  const block = yamlBlock(HQCore.noteFromSettings(CFG));
+  const block = yamlBlock(HQCore.noteFromSettings(CFG)), back = HQCore.settingsFromNote(parseYaml(FM_RE.exec(block)[1]));
+  if (!back.settings) throw new SettingsError(back.problems);
   const f = P.app.vault.getAbstractFileByPath(SHARED_PATH);
   const put = (old) => { const t = block + (FM_RE.test(old) ? old.replace(FM_RE, '') : old); P.share.text = t; return t; };
   if (f instanceof TFile) await P.app.vault.process(f, put);
@@ -61,7 +66,7 @@ async function shareSave(P) {
 async function shareJudge(P, got) {
   const s = P.share, hold = (state, problems) => { s.state = state; s.problems = problems || []; s.pending = got.settings; };
   s.text = got.text;
-  if (!got.settings) return hold('broken', got.problems);
+  if (!got.settings) return hold(got.newer ? 'newer' : 'broken', got.problems);
   if (!got.checked) return hold('edited');
   const fit = HQCore.gradesFit(P.collect(), got.settings.grading);
   const same = CFG.noteSeen && HQCore.gradingKey(got.settings) === HQCore.gradingKey(CFG);
@@ -69,7 +74,7 @@ async function shareJudge(P, got) {
   await shareAdopt(P, got.settings);
 }
 async function shareStart(P) {
-  try { await shareDecide(P); } catch (e) { console.error('Student Tracker: settings note', e); P.share.state = 'broken'; P.share.problems = ['The note could not be opened.']; }
+  try { await shareDecide(P); } catch (e) { console.error('Student Tracker: settings note', e); P.share.state = 'broken'; P.share.problems = e.problems || ['The note could not be opened.']; }
 }
 async function shareDecide(P) {
   const got = await shareRead(P);
@@ -95,13 +100,14 @@ function shareChanged(P) {
 }
 // A clash can settle itself: another device changed the scale, and its new grades have now synced too
 async function shareRecheck(P) {
-  if (P.share.pending && !HQCore.gradesFit(P.records, P.share.pending.grading).clash.length) { await shareAdopt(P, P.share.pending); P.again = true; }
+  if (P.share.pending && !HQCore.gradesFit(P.records, P.share.pending.grading).clash.length) { await shareAdopt(P, P.share.pending); }
 }
 
 const SHARE_TEXT = {
   unknown: ['This device does not know your grading settings yet', 'Your grades are safe and nothing has been changed. If you use Student Tracker on another device, update it there, open it once, and let your vault sync. Otherwise choose your settings here.'],
   missing: ['The settings note is missing', 'Your grades are safe. If your vault is still syncing, wait a moment. If the note was deleted, put it back.'],
   broken: ['The settings note cannot be read', 'Your grades are safe and stay as they are until this is fixed.'],
+  newer: ['Update Student Tracker on this device', 'Another device saved the settings with a newer version. Your grades are safe and stay as they are here until you update.'],
   edited: ['The grading settings were edited by hand', 'Your grades have not been recalculated. Was this change on purpose?'],
   clash: ['The settings note does not match your stored grades', 'Two devices may have used different settings. Nothing has been changed. Choose which settings are right.'],
 };
@@ -109,13 +115,14 @@ function shareBanner(el, P, after) {
   const s = P.share, t = SHARE_TEXT[s.state]; if (!t) return;
   const b = el.createDiv({ cls: 'hq-hold', attr: { role: 'alert' } });
   b.createEl('strong', { text: t[0] }); b.createEl('p', { text: t[1] });
+  if (s.state === 'newer') return; // nothing here may write the note
   if (s.problems.length) b.createEl('p', { cls: 'hq-hold-why', text: s.state === 'broken' ? s.problems.slice(0, 3).join(' ') : `Grades that do not match: ${s.problems.slice(0, 5).join(', ')}${s.problems.length > 5 ? ` and ${s.problems.length - 5} more` : ''}.` });
   const bar = b.createDiv({ cls: 'hq-hold-acts' });
-  const btn = (text, run, main) => { const x = bar.createEl('button', { cls: main ? 'mod-cta' : '', text }); x.addEventListener('click', async () => { x.disabled = true; try { await run(); } catch (e) { console.error(e); new Notice('Could not save the settings note'); } if (after) after(); }); };
+  const btn = (text, run, main) => { const x = bar.createEl('button', { cls: main ? 'mod-cta' : '', text }); x.addEventListener('click', async () => { x.disabled = true; try { await run(); } catch (e) { console.error(e); new Notice(e.problems ? `Not saved. ${e.message}` : 'Could not save the settings note'); } if (after) after(); }); };
   const known = CFG.noteSeen || CFG.onboarded;
   if (s.pending) btn(s.state === 'edited' ? 'Use the edited settings' : 'Use the settings in the note', async () => { await shareAdopt(P, s.pending); await P.saveSettings(); }, !known);
   if (known) btn(s.state === 'missing' ? 'Put it back' : s.state === 'unknown' ? 'Use this device’s settings' : 'Keep the last working settings', () => P.saveSettings(), true);
-  if (!known || s.state === 'unknown') btn('Choose settings', async () => new SetupModal(P).open(), !known && !s.pending);
+  if (!known || ['unknown', 'broken'].includes(s.state)) btn('Choose settings', async () => new SetupModal(P).open(), !known && !s.pending);
 }
 
 // ---------- pages ----------

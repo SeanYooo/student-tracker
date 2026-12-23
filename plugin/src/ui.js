@@ -279,9 +279,10 @@ class ConfirmModal extends Modal {
   }
   onClose() { this.contentEl.empty(); }
 }
+// What is wrong sits with the buttons, which stay in view while a long form scrolls
+const formMsg = (modal, foot) => { modal.msg = foot.createDiv({ cls: 'hq-form-msg', attr: { role: 'alert' } }); };
 function formFoot(modal, c, saveLabel, opt = {}) {
-  modal.msg = c.createDiv({ cls: 'hq-form-msg', attr: { role: 'alert' } });
-  const foot = c.createDiv({ cls: 'hq-form-foot' });
+  const foot = c.createDiv({ cls: 'hq-form-foot' }); formMsg(modal, foot);
   if (opt.del) { const d = foot.createEl('button', { text: opt.delLabel || 'Delete', cls: 'hq-danger-link' }); d.addEventListener('click', opt.del); }
   foot.createSpan({ cls: 'hq-faint hq-kbd', text: '⌘↵ to save' });
   if (opt.again) foot.createEl('button', { text: 'Save and add another' }).addEventListener('click', () => modal.save(true));

@@ -8,7 +8,7 @@ function homeWeek(plugin, res, today) {
   const end = new Date(today.getTime() + 7 * DAY_MS);
   const items = [];
   for (const x of R.tasks) {
-    if (x.fm.done || !x.fm.date || !taskInActiveTerm(plugin, x)) continue; const v = HQCore.parseDate(x.fm.date); if (v > end) continue;
+    if (x.fm.done || !x.fm.date || !taskInActiveTerm(plugin, x)) continue; const v = taskDate(x); if (!v || v > end) continue;
     items.push({ d: v, task: x });
   }
   for (const b of R.bills) { const nd = (F.get(b.path) || {}).next_due; if (!nd || b.fm.active === false) continue; const v = HQCore.parseDate(nd); if (v < today || v > end) continue; items.push({ d: v, bill: b }); }
@@ -176,7 +176,7 @@ function dueNext(plugin, res, main, today) {
   const R = plugin.records, wk = main.createEl('section', { cls: 'hq-group' });
   head(wk, 'Due next', { link: ['Calendar', 'Academics/Calendar.md'], plugin });
   const items = homeWeek(plugin, res, today);
-  if (!items.some((i) => i.task)) for (const x of R.tasks.filter((t) => !t.fm.done && t.fm.date && taskInActiveTerm(plugin, t)).sort((a, b) => String(a.fm.date).localeCompare(String(b.fm.date))).slice(0, 3)) items.push({ d: taskDate(x), task: x });
+  if (!items.some((i) => i.task)) for (const x of R.tasks.filter((t) => !t.fm.done && taskDate(t) && taskInActiveTerm(plugin, t)).sort((a, b) => String(a.fm.date).localeCompare(String(b.fm.date))).slice(0, 3)) items.push({ d: taskDate(x), task: x });
   items.sort((a, b) => a.d - b.d);
   const undated = (plugin.personal || []).filter((p) => !p.done && !p.date);
   if (!items.length && !undated.length) { wk.createDiv({ cls: 'hq-quiet', text: R.tasks.length ? 'Nothing is due. Finished work stays on Tasks.' : 'Nothing is due yet. Add a task to see it here.' }); return; }

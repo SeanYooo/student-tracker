@@ -202,7 +202,7 @@ function computeAcademics(R, now, out, cfg) {
     const compWeight = comp ? comp.weight : 0, compTasks = comp ? comp.taskCount : 0;
     let days = '', daysUntil = null;
     if (x.done) days = 'Done';
-    else if (f.date) {
+    else if (parseDate(f.date)) { // a date that cannot be read counts as no date
       daysUntil = dayDiff(parseDate(f.date), now);
       days = daysUntil < 0 ? 'Overdue' : daysUntil === 0 ? 'Due today' : daysUntil === 1 ? 'Due tomorrow' : daysUntil + ' days';
     } else days = 'No date';
@@ -564,7 +564,8 @@ function absenceInfo(fm) {
 const ALLOWANCE_EVERY = ['Weekly', 'Every 2 weeks', 'Monthly'];
 // Money that can be spent each day until the next allowance: what is free now, minus bills due before
 // that day, over the days left (today counts, the allowance day does not). Rounded down.
-// bills: [{ amount, first_due, frequency, active, paid }], where paid means the coming due date is already paid.
+// bills: [{ amount, first_due, frequency, active, paid, missed }], where paid means the coming due date is already
+// paid, and missed is the date of a repeating bill that has passed without a payment (see missedDue).
 function dailyMoney(o) {
   const today = startOfDay(o.now), no = (why) => ({ perDay: null, why });
   let next = parseDate(o.nextAllowance); if (!next) return no('no-date');
@@ -575,6 +576,7 @@ function dailyMoney(o) {
   const days = dayDiff(next, today), due = [];
   for (const b of o.bills || []) {
     if (b.active !== true || !(num(b.amount) > 0)) continue;
+    if (b.missed) due.push({ name: b.name || '', date: b.missed, amount: num(b.amount) });
     let d = nextDue(parseDate(b.first_due), b.frequency, today), first = true;
     while (d && dayDiff(d, next) < 0) {
       if (!(first && b.paid)) due.push({ name: b.name || '', date: ymd(d), amount: num(b.amount) });
@@ -587,6 +589,18 @@ function dailyMoney(o) {
   }
   const billsDue = r2(sum(due, (x) => x.amount)), left = r2(num(o.free) - billsDue);
   return { perDay: left > 0 ? Math.floor((left / days) * 100 + 1e-6) / 100 : 0, short: left < 0 ? -left : 0, left, free: r2(num(o.free)), billsDue, bills: due, days, until: ymd(next), why: '' };
+}
+// The last due date of a repeating bill, if it has passed and no payment matches it; otherwise null.
+// A payment belongs to the due date it is closest to, so halfway to the next one this lets go.
+function missedDue(firstDue, frequency, payments, now) {
+  const start = parseDate(firstDue), today = startOfDay(now), len = { Weekly: 7, 'Every 2 weeks': 14, Monthly: 31, 'Every 3 months': 92, 'Every 6 months': 184, Yearly: 366 }[frequency];
+  if (!start || !len || dayDiff(today, start) <= 0) return null;
+  const after = (d) => nextDue(start, frequency, addDays(d, 1));
+  let last = nextDue(start, frequency, addDays(today, -len)), next = after(last);
+  while (dayDiff(next, today) < 0) { last = next; next = after(last); }
+  const half = dayDiff(next, last) / 2;
+  if (dayDiff(last, today) >= 0 || dayDiff(today, last) > half) return null;
+  return payments.some((p) => { const d = parseDate(p); return d && Math.abs(dayDiff(d, last)) <= half; }) ? null : ymd(last);
 }
 // The last day any money was logged, and how many days ago
 function lastLogged(transactions, now) {
@@ -658,7 +672,7 @@ function settingsFromNote(fm) {
   const bad = [], no = (t) => { bad.push(t); };
   if (!fm || typeof fm !== 'object' || Array.isArray(fm)) return { settings: null, problems: ['The settings at the top of the note are missing or cannot be read.'], checked: false };
   if (!realNum(fm.tracker_settings)) no('"tracker_settings" is missing.');
-  else if (Number(fm.tracker_settings) > NOTE_VERSION) no('This note was saved by a newer version of Student Tracker. Update the plugin on this device.');
+  else if (Number(fm.tracker_settings) > NOTE_VERSION) return { settings: null, problems: ['This note was saved by a newer version of Student Tracker. Update the plugin on this device.'], checked: false, newer: true };
   if (!PRESET_KEYS.includes(fm.grading_system)) no('"grading_system" should be one of: ' + PRESET_KEYS.join(', ') + '.');
   if (!['letter', 'percentage'].includes(fm.grading_kind)) no('"grading_kind" should be letter or percentage.');
   const bool = (k) => { if (typeof fm[k] !== 'boolean') no(`"${k}" should be true or false.`); return fm[k]; };
@@ -713,7 +727,7 @@ function gradesFit(R, grading) {
 const isConflictCopy = (path) => /\([^(]*conflicted copy\b.*\)(?: \d+)?\.[a-z0-9]+$/i.test(String(path)) || /\.sync-conflict-\d{8}-\d{6}/.test(String(path));
 
 const HQCore = {
-  DAY_NAMES, clockText, formatMeeting, parseMeetings, classesOn, nextClass, absenceInfo, ALLOWANCE_EVERY, dailyMoney, lastLogged, repeatExpenses,
+  DAY_NAMES, clockText, formatMeeting, parseMeetings, classesOn, nextClass, absenceInfo, ALLOWANCE_EVERY, dailyMoney, missedDue, lastLogged, repeatExpenses,
   NOTE_VERSION, noteFromSettings, settingsFromNote, gradingKey, gradingCheck, gradesFit, isConflictCopy,
   computeAll, defaultConfig, GRADING_PRESETS, parseCutoffs, formatCutoffs, cutoffsFor, gradeFor, gradeValue, hasCutoffs, isFailing, honorsFor,
   parseDate, ymd, ym, daysBetween, dayDiff, addMonths, monthsBetween, nextDue, txnDerived, plainMoney,

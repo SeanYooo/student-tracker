@@ -93,10 +93,6 @@ module.exports = class StudentTrackerPlugin extends Plugin {
       toReading(this.app.workspace.getActiveFile());
       calendarMenus(this);
       this.records = this.collect();
-      await shareStart(this);
-      await this.recompute();
-      // First run with no records: offer setup once. "Later" is remembered; Home still offers it.
-      if (this.share.state === 'new' && !CFG.setupLater) new SetupModal(this).open();
       const relevant = (f) => f && f.path && (Object.values(DB).some((d) => f.path.startsWith(d + '/')) || f.path === DASHBOARD || f.path === pagePath(this, 'Inbox.md'));
       const shared = (f) => { if (f && f.path === SHARED_PATH) shareChanged(this); };
       for (const ev of ['create', 'modify', 'delete']) this.registerEvent(this.app.vault.on(ev, shared));
@@ -106,6 +102,12 @@ module.exports = class StudentTrackerPlugin extends Plugin {
       this.registerEvent(this.app.vault.on('rename', (f, old) => { if (relevant(f) || Object.values(DB).some((d) => old.startsWith(d + '/'))) this.queue(); }));
       // Date-dependent values (Days Left, Next Due, This Month...) roll over at midnight.
       this.registerInterval(window.setInterval(() => { if (todayStr() !== this.lastDay) { this.lastDay = todayStr(); this.recompute(); } else if (this.onMinute) this.onMinute(); }, 60 * 1000));
+      // Listen first, then read: a note that syncs in while this starts is not missed
+      this.shareQ = shareStart(this);
+      await this.shareQ;
+      await this.recompute();
+      // First run with no records: offer setup once. "Later" is remembered; Home still offers it.
+      if (this.share.state === 'new' && !CFG.setupLater) new SetupModal(this).open();
     });
   }
 
@@ -163,14 +165,14 @@ module.exports = class StudentTrackerPlugin extends Plugin {
       // Records arrived (typed or synced) before any settings did: work out where this device stands first
       if (this.share.state === 'new' && hasRecords(R)) await shareStart(this);
       this.personal = await this.readInbox();
-      const res = HQCore.computeAll(R, new Date(), { grading: CFG.grading, fmtMoney });
-      this.result = res;
+      // Settle a clash first, so the figures below are worked out with the settings that won
       if (this.share.state === 'clash') await shareRecheck(this);
+      const scale = CFG.grading, res = HQCore.computeAll(R, new Date(), { grading: scale, fmtMoney });
+      this.result = res;
       // Until the shared settings are certain, figures are only shown: nothing is written into notes
       if (!shareReady(this)) return;
       const files = new Map(Object.entries(R).flatMap(([db, list]) => list.map((r) => [r.path, { rec: r, db }])));
       this.writing = true;
-      let n = 0;
       for (const [p, vals] of res.fields) {
         const hit = files.get(p); if (!hit) continue;
         const { rec } = hit;
@@ -181,7 +183,8 @@ module.exports = class StudentTrackerPlugin extends Plugin {
         const changed = Object.entries(vals).filter(([k, v]) => !volatile.includes(k) && JSON.stringify(normal(cur[k])) !== JSON.stringify(normal(v)));
         const stale = volatile.filter((k) => k in cur); // left over from older versions: removed once
         if (!changed.length && !stale.length) continue;
-        n++;
+        // Another device's settings can arrive while this is still saving: stop, and work it out again
+        if (!shareReady(this) || CFG.grading !== scale) { this.again = true; break; }
         await this.app.fileManager.processFrontMatter(rec.file, (fm) => { for (const [k, v] of changed) fm[k] = v; for (const k of stale) delete fm[k]; });
       }
     } catch (e) {
@@ -323,7 +326,7 @@ function sectionOf(path) {
   return null;
 }
 // Older page notes carry subtitles that only say the title again. They are not drawn.
-const OLD_SUBTITLES = new Set(['Personal to-dos. Graded work goes in Add task', 'Things that need a decision', 'Class work, exams, bills and to-dos', 'Terms, courses, grading and assessments', 'Graded work and personal to-dos',
+const OLD_SUBTITLES = new Set(['Things that need a decision', 'Class work, exams, bills and to-dos', 'Terms, courses, grading and assessments', 'Graded work and personal to-dos',
   'Balances worked out from your transactions', 'Recurring bills and subscriptions', 'Monthly limits per category', 'What you can spend, and where it went', 'Month by month: what came in, what went out, and where it went',
   'Money set aside stays in its account but is not free to spend', 'Search, filter, or click one to edit']);
 function navItem(plugin, parent, label, path, active, cls) {
@@ -454,6 +457,7 @@ const RENDER = {
     let subtitle = opts.subtitle && !OLD_SUBTITLES.has(opts.subtitle.trim()) ? fill(opts.subtitle) : '';
     if (/\{status\}/.test(opts.title || '') && !subtitle && !blind) subtitle = homeHeadline(plugin, res).sub;
     if (path === 'Finance/Finance Overview.md' && title === 'Finance') title = 'Money';
+    if (path === 'Academics/Academics.md' && title === 'Academics') title = 'Compare courses';
     if (path === 'Academics/Courses.md' && title === 'Courses' && !blind) { const h = coursesHeadline(plugin, res); title = h.title; subtitle = subtitle || h.sub; }
     txt.createEl('h1', { cls: 'hq-title', text: title });
     if (subtitle && subtitle !== title) txt.createDiv({ cls: 'hq-subtitle', text: subtitle });
@@ -461,8 +465,11 @@ const RENDER = {
     let acts = (opts.actions || '').split(',').map((x) => x.trim()).filter((a) => ACTIONS[a]);
     const R = plugin.records;
     if (path === 'Home.md' && !R.terms.length && !R.courses.length && !R.accounts.length) acts = []; // setup is the one next step
+    // Before the first course or account, the page itself offers the one next step
+    if (['Academics/Courses.md', 'Academics/Academics.md', 'Academics/Tasks.md'].includes(path) && !R.courses.length) acts = [];
+    if (section === 'Money' && !R.accounts.length) acts = [];
     if (path === 'Home.md') acts = acts.slice().reverse().sort((a, b) => (a === 'task') - (b === 'task'));
-    if (path === 'Academics/Courses.md' && plugin.records.courses.length && !acts.includes('assessment')) acts.push('assessment');
+    if (path === 'Academics/Courses.md' && R.courses.length && !acts.includes('assessment')) acts.push('assessment');
     else if (acts.length === 2 && path !== 'Home.md') acts.reverse();
     if (acts.length) { const box = bar.createDiv({ cls: 'hq-actions' }); acts.slice(-2).forEach((a, i, l) => actionButton(box, ACTIONS[a][0], null, () => ACTIONS[a][2](plugin), i === l.length - 1)); }
     syncAddButton(plugin);

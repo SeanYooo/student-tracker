@@ -108,7 +108,8 @@
 .hq-legend-item { display: inline-flex; align-items: center; gap: 6px; }
 
 @container hq (max-width: 860px) {
-  .hq-mrow { display: flex; flex-wrap: wrap; }
+  .hq-mrow { display: flex; flex-wrap: wrap; row-gap: 8px; }
+  .hq-mrow-note:empty { display: none; }
   .hq-mrow-main { flex: 1 1 calc(60% - 16px); }
   .hq-mrow-note { flex: 1 1 40%; order: 1; }
   .hq-mrow-acts { order: 1; margin-left: auto; }
@@ -125,7 +126,15 @@
   .hq-block .hq-filters .dropdown { width: 100%; }
   .hq-mlist { margin-top: 24px; }
   .hq-monthpick { gap: 0; }
+  .hq-h-month { flex-wrap: wrap; }
+  .hq-h-month .hq-monthpick { flex-wrap: nowrap; }
+  .hq-block .hq-monthpick input::-webkit-calendar-picker-indicator { display: none; } /* tapping the month opens the picker */
   .hq-mrow-amt { align-self: start; }
+  /* Money owed to you has no button, so its menu sits beside the amount */
+  .hq-mrow.is-owed { flex-wrap: nowrap; }
+  .hq-mrow.is-owed > .hq-mrow-main { flex: 1; }
+  .hq-mrow.is-owed > .hq-mrow-amt { align-self: center; }
+  .hq-mrow.is-owed > .hq-mrow-acts { margin-left: 0; }
   .hq-lr > .hq-lr-date { align-self: center; }
 
   /* Spending by category: each row becomes a name with its total, then the months */

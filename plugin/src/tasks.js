@@ -144,7 +144,8 @@ function changeTodoDate(plugin, p) {
 // Adds a line at the end of the Inbox. False when there is no Inbox to add to.
 async function addTodo(plugin, text, date) {
   const f = inboxFile(plugin), clean = text.replace(/\s+/g, ' ').replace(/^[-*] \[.\] /, '').trim();
-  if (!f) { offerPages(plugin, true); return false; }
+  // Never into a note of your own that is only called Inbox
+  if (!f || !(await isOurPage(plugin, 'Inbox.md'))) { offerPages(plugin, true); return false; }
   await plugin.app.vault.process(f, (s) => {
     const body = s.replace(/\s+$/, ''), last = body.split('\n').pop();
     return `${body}\n${TODO_LINE.test(last) ? '' : '\n'}- [ ] ${clean}${date && !TODO_DUE.test(clean) ? ` due ${date}` : ''}\n`;

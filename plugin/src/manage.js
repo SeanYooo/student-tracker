@@ -116,7 +116,7 @@ class TermModal extends Modal {
       new Setting(c).setName('Status').setDesc('Home and Courses follow the active term. Archived terms keep every record and grade.').addDropdown((d) => { TERM_STATUS.forEach((s) => d.addOption(s, s)); d.setValue(v.status).onChange((s) => (v.status = s)); });
     } else {
       if (this.hint) c.createDiv({ cls: 'hq-form-hint', text: this.hint });
-      new Setting(c).setName('School year').setDesc(CFG.yearSpans ? `The year it starts, e.g. ${new Date().getFullYear()} for ${schoolYearText(new Date().getFullYear())}` : 'The year').addText((x) => { x.inputEl.type = 'number'; x.setValue(String(v.start)).onChange((s) => { v.start = s; this.preview(); }); window.setTimeout(() => x.inputEl.focus(), 30); });
+      new Setting(c).setName('School year').setDesc(CFG.yearSpans ? `The year it starts, e.g. ${new Date().getFullYear()}` : 'The year').addText((x) => { x.inputEl.type = 'number'; x.setValue(String(v.start)).onChange((s) => { v.start = s; this.preview(); }); window.setTimeout(() => x.inputEl.focus(), 30); });
       new Setting(c).setName('Period').addDropdown((d) => { CFG.termPeriods.forEach((p, i) => d.addOption(String(i), p)); if (CFG.termPeriods.length > 1) d.addOption('year', 'Every period in that school year'); d.setValue(v.key).onChange((s) => { v.key = s; this.preview(); }); });
       new Setting(c).setName('Make it the active term').setDesc('Home, Overview and new tasks follow the active term. The current one becomes Completed.').addToggle((t) => t.setValue(v.active).onChange((b) => (v.active = b)));
       this.pv = c.createDiv({ cls: 'hq-form-hint hq-preview' }); this.preview();
@@ -277,7 +277,7 @@ class CourseModal extends Modal {
     const sec = c.createEl('details', { cls: 'hq-form-sec' }); sec.open = true;
     sec.createEl('summary', { text: 'Grade components' });
     const others = P.records.courses.filter((r) => compsOf(P, r.path).length);
-    if (others.length) new Setting(sec).setName('Start from').setDesc('Copy the component names and weights of another course').addDropdown((d) => {
+    if (others.length) new Setting(sec).setName('Start from').setDesc('Copy components from a course').addDropdown((d) => {
       d.addOption('', 'Blank');
       for (const r of others.sort((a, b) => String(a.fm.course_code).localeCompare(String(b.fm.course_code)))) d.addOption(r.path, `${r.fm.course_code} · ${(termInfo(P, P.records.terms.find((t) => t.path === courseTerm(r)) || { fm: {}, path: '' }).code) || ''}`);
       d.setValue(v.copyFrom).onChange((s) => { v.copyFrom = s; if (s) v.comps = compsOf(P, s).map((g) => ({ name: compShort(g), weight: pctText(g.fm.weight) })); this.draw(); });

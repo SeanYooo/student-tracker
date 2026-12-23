@@ -40,7 +40,8 @@ body.is-mobile .hq-ritem-links a { display: inline-flex; align-items: center; mi
 
 /* ---------- Academics: courses side by side ---------- */
 .hq-cmp-row { display: grid; grid-template-columns: 72px minmax(0, 1fr) minmax(0, 1.2fr); align-items: center; gap: 8px 24px; padding: 16px 0; border-top: 1px solid var(--hq-line); }
-.hq-cmp-row.is-off { opacity: .75; }
+.hq-cmp-row.is-off .hq-cmp-grade { color: var(--hq-mute); }
+.hq-cmp-row.is-off .hq-cmp-bar { opacity: .6; }
 .hq-cmp-grade { color: var(--hq-course); font-size: var(--hq-fs-2xl); font-weight: 700; line-height: 1.1; letter-spacing: -.02em; }
 .hq-block .hq-cmp-name { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-weight: 550; }
 .hq-block .hq-cmp-name:hover span:last-child { text-decoration: underline; text-underline-offset: 3px; }

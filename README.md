@@ -57,13 +57,14 @@ Want to look around first? Choose **Load sample data instead** in setup. **Remov
 4. Back in Obsidian, refresh the list and turn on **Student Tracker**. It asks before it adds its pages, and it never changes your own notes.
 
 ### Updating from 0.1
-Do this on **every device**, because an old copy can still change stored grades.
-1. Back up your vault by copying its folder.
-2. In Obsidian, open **Settings → Community plugins** and select the folder icon next to **Installed plugins**.
+**Update every device before you sync or use the tracker again.** One device still running 0.1 can blank or change the grades on all of them.
+1. Close Obsidian on all your devices, then back up your vault by copying its folder.
+2. On a computer, open Obsidian, then open **Settings → Community plugins** and select the folder icon next to **Installed plugins**.
 3. Open the `student-tracker` folder and replace `main.js`, `manifest.json` and `styles.css` with the new ones.
 4. Restart Obsidian.
-5. On your phone, let the vault finish syncing, then close and reopen Obsidian. In **Settings → Community plugins**, check that Student Tracker says 0.2.0. If it doesn't, your sync isn't bringing plugins across; see [On your phone](#on-your-phone).
-6. Your Guide page is still the old one. To get the new one, delete the `Guide` note, then choose **Create missing pages** in **Settings → Student Tracker**. If you wrote anything in it, copy that out first.
+5. Do the same on your other computers. On your phone, open Obsidian only to let the vault finish syncing, then close and reopen it straight away.
+6. In **Settings → Community plugins** on each device, check that Student Tracker says 0.2.0 before you add or change anything. If it doesn't, your sync isn't bringing plugins across; see [On your phone](#on-your-phone).
+7. Your Guide page is still the old one. To get the new one, delete the `Guide` note, then choose **Create missing pages** in **Settings → Student Tracker**. If you wrote anything in it, copy that out first.
 
 ### On your phone
 Set it up on a computer first, then bring the vault to your phone with the sync you use, such as Obsidian Sync or iCloud. The sync has to include the hidden `.obsidian` folder, plugins too. Then open the vault in the Obsidian app and turn on community plugins.

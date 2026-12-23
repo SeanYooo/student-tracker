@@ -328,6 +328,7 @@ function watchTables(plugin) {
     obs.observe(d.body, { childList: true, subtree: true }); docs.set(d, obs);
     const inside = (e) => { if (e.target.closest && e.target.closest(TABLES)) plugin.tickDecor(); };
     plugin.registerDomEvent(d, 'scroll', inside, { capture: true, passive: true });
+    if (plugin.app.isMobile) plugin.registerDomEvent(d, 'scroll', tuckAdd, { capture: true, passive: true });
     plugin.registerDomEvent(d, 'change', inside, { capture: true });
   };
   add(document);
@@ -388,6 +389,14 @@ function syncAddButton(plugin) {
       const r = b.getBoundingClientRect(); m.showAtPosition({ x: r.left, y: r.top });
     });
   }
+}
+// Scrolling down tucks the Add button away so it covers nothing. Scrolling up, or reaching either end, brings it back.
+function tuckAdd(e) {
+  const s = e.target; if (!s || !s.closest || !s.matches('.markdown-preview-view, .cm-scroller')) return;
+  const host = s.closest('.workspace-leaf-content'), f = host && host.querySelector('.hq-fab'); if (!f) return;
+  const y = s.scrollTop, was = Number(f.dataset.hqY) || 0, end = s.scrollHeight - s.clientHeight - y < 24;
+  if (y < 24 || end) f.removeClass('is-away'); else if (Math.abs(y - was) < 6) return; else f.toggleClass('is-away', y > was);
+  f.dataset.hqY = String(y);
 }
 function openCalendar(plugin) {
   const cmds = Object.values(plugin.app.commands.commands || {});

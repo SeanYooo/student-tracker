@@ -73,7 +73,7 @@ body.is-mobile .markdown-preview-view.hq-page { padding-inline: 24px !important;
 .markdown-preview-view.hq-page.hq-page.hq-page .markdown-preview-sizer.markdown-preview-sizer > div { width: auto !important; max-width: 100% !important; margin-inline: 0 !important; padding-inline: 0 !important; } /* Minimal moves blocks that hold a table; the repeats outrank its rule */
 .hq-page :is(.metadata-container, .inline-title, .embedded-backlinks, .mod-header .inline-title) { display: none !important; }
 .markdown-preview-view.hq-page .markdown-preview-sizer { padding-bottom: 64px !important; /* set inline by Obsidian */ }
-.is-phone .markdown-preview-view.hq-page .markdown-preview-sizer { padding-bottom: calc(var(--view-bottom-spacing, 86px) + 88px) !important; /* set inline by Obsidian; the last row clears the Add button */ }
+.is-phone .markdown-preview-view.hq-page .markdown-preview-sizer { padding-bottom: calc(var(--view-bottom-spacing, 86px) + 104px) !important; /* set inline by Obsidian; the last row clears the Add button */ }
 .hq-page :is(p, li) { font-size: var(--hq-fs-m); max-width: 70ch; }
 .hq-page h2 { margin: 32px 0 8px; font-size: var(--hq-fs-l); font-weight: 650; }
 .hq-page .callout { margin: 0; padding: 0; background: none; border: 0; border-top: 1px solid var(--hq-line); border-radius: 0; }
@@ -146,6 +146,8 @@ body.is-mobile .markdown-preview-view.hq-page { padding-inline: 24px !important;
 
 /* The one Add button on a phone, above Obsidian's toolbar */
 .hq-fab { position: absolute; z-index: 5; right: 16px; bottom: calc(var(--view-bottom-spacing, 86px) + 12px); }
+.hq-fab { transition: transform .18s ease-out, opacity .18s ease-out; }
+.hq-fab.is-away:not(:focus-within) { transform: translateY(24px); opacity: 0; pointer-events: none; } /* while reading down the page */
 .hq-fab button { height: 50px; padding: 0 24px; border: 0; border-radius: 12px; background: var(--text-normal); color: var(--background-primary); font-size: var(--hq-fs-l); font-weight: 650; box-shadow: 0 4px 14px rgba(0, 0, 0, .22); }
 .is-phone .hq-block .hq-head .hq-actions { display: none; }
 
@@ -284,7 +286,7 @@ body.is-mobile .markdown-preview-view.hq-page { padding-inline: 24px !important;
 .hq-ci-code { justify-self: start; }
 .hq-ci b { grid-row: span 2; font-size: calc(var(--hq-fs-l) * 1.25); font-weight: 700; letter-spacing: -.01em; }
 .hq-ci-title { color: var(--hq-mute); font-size: var(--hq-fs-s); }
-.hq-ci.is-off { opacity: .7; }
+.hq-block .hq-ci.is-off b { color: var(--hq-mute); } /* withdrawn: quieter, but never faded text */
 .hq-links { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 8px; }
 .hq-term-pick { margin-bottom: 8px; }
 .hq-block .hq-week-add { margin-top: 24px; }
@@ -483,7 +485,8 @@ body.is-mobile .hq-ritem-links a { display: inline-flex; align-items: center; mi
 
 /* ---------- Academics: courses side by side ---------- */
 .hq-cmp-row { display: grid; grid-template-columns: 72px minmax(0, 1fr) minmax(0, 1.2fr); align-items: center; gap: 8px 24px; padding: 16px 0; border-top: 1px solid var(--hq-line); }
-.hq-cmp-row.is-off { opacity: .75; }
+.hq-cmp-row.is-off .hq-cmp-grade { color: var(--hq-mute); }
+.hq-cmp-row.is-off .hq-cmp-bar { opacity: .6; }
 .hq-cmp-grade { color: var(--hq-course); font-size: var(--hq-fs-2xl); font-weight: 700; line-height: 1.1; letter-spacing: -.02em; }
 .hq-block .hq-cmp-name { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-weight: 550; }
 .hq-block .hq-cmp-name:hover span:last-child { text-decoration: underline; text-underline-offset: 3px; }

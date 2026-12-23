@@ -398,6 +398,7 @@ body.is-mobile { --hq-hit: 44px; --hq-row: 56px; }
 .hq-modal .setting-item-control :is(input:not([type=checkbox]), select, textarea) { width: 240px; max-width: 100%; border: 1px solid var(--hq-line); font-size: var(--hq-fs-m); }
 .hq-modal .setting-item-control input:not([type=checkbox]):is(:has(+ input), input + input) { width: 112px; }
 .hq-modal .hq-seg { margin-bottom: 8px; }
+.hq-modal .hq-new-cat { display: flex; margin: 0 0 8px auto; }
 .hq-form-sec { border-top: 1px solid var(--hq-line); }
 .hq-form-sec summary { display: flex; align-items: center; min-height: 44px; font-weight: 600; cursor: pointer; list-style: none; }
 .hq-form-msg { flex: 0 0 100%; color: var(--hq-bad); font-size: var(--hq-fs-s); }

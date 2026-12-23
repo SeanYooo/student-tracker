@@ -19,9 +19,12 @@
 - Home opens with what is due next and a term ruler, where taller bars are worth more of your grade.
 - Each course shows its whole grade as one bar: points locked in, points still open and points lost.
 - Tasks is one list by date. On Calendar, pick a day to see its work, bills and classes.
-- Setup asks for your grading system instead of assuming GPA.
+- Setup asks for your grading system instead of assuming GPA, and for the dates your classes start and end.
 
 ### Fixed
+- A projected percentage exactly on a cutoff now earns that grade. Before, rounding could give the grade below, so a grade may go up after you update.
+- A score that isn't a plain number, such as `88/100`, is left out and listed in Review. Before, it counted as zero.
+- Renaming a course keeps its components and assessments, whatever you answer when Obsidian asks about links.
 - A course no longer says "60% scored" when only part of that component has scores.
 - A task with a date that can't be read no longer stops the calculations.
 - A repeating bill you missed is marked overdue and taken out of your money per day until halfway to its next due date. After that the tracker assumes you settled it.

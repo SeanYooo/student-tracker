@@ -233,6 +233,11 @@ async function oldVault(preset, extra) {
     const Plugin = load(), p = new Plugin(); stub.attach(p, v); p.T = Plugin.__t; p.disk = null; let calls = 0; const real = p.app.metadataCache.getFileCache;
     p.app.metadataCache.getFileCache = (f) => (/Data\//.test(f.path) && calls++ < 60 ? null : real(f)); await p.onload(); await start(p);
     ok('cold start with the wrong note: waits, sees the clash, changes nothing', p.share.state === 'clash' && !v.writes.length && grades(v) === before, [p.share.state, v.writes.length]); }
+  { const { v, disk, before } = await oldVault('gwa'), a = await device(v, disk); await a.recompute(); const all = () => JSON.stringify([...v.map].filter(([, x]) => x.fm).map(([p, x]) => [p, x.fm])), was = all(); v.writes = [];
+    const Plugin = load(), p = new Plugin(); stub.attach(p, v); p.T = Plugin.__t; p.disk = clone(a.disk); const real = p.app.metadataCache.getFileCache; let asks = 0;
+    // Notes are read in one after another, in file order
+    const order = v.files().map((f) => f.path); p.app.metadataCache.getFileCache = (f) => (/Data\//.test(f.path) && order.indexOf(f.path) > asks++ / 40 ? null : real(f)); await p.onload(); await start(p);
+    ok('cold start with the right note: nothing is written from half a vault', p.share.state === 'ok' && !v.writes.length && all() === was && grades(v) === before, [p.share.state, v.writes]); }
   // ---- grades that depend on the minimums in Settings ----
   { const mins = (s) => { s.grading.scale.forEach((r, i, l) => { if (i < l.length - 1) r.min = 96 - i * 4; }); return s; }, { v, disk } = await oldVault('gwa'), a = await device(v, mins(clone(disk)));
     for (const [p, x] of v.map) if (/Data\/Courses\//.test(p)) x.fm.cutoffs = null;

@@ -18,13 +18,20 @@ function toast(msg, undo) {
   for (const x of [n.noticeEl, n.containerEl]) if (x && x.addClass) x.addClass('hq-toast');
   return n;
 }
-// Set input properties and say so; Undo restores the previous values
+// Set input properties and say so; Undo restores the previous values. Gives false when it could not save.
 async function setFmUndoable(plugin, path, patch, msg) {
   const before = {}; const rec = Object.values(plugin.records).flat().find((r) => r.path === path);
   const raw = rec ? (plugin.app.metadataCache.getFileCache(rec.file) || {}).frontmatter || {} : {};
   for (const k of Object.keys(patch)) before[k] = raw[k] === undefined ? null : raw[k];
-  try { await setFm(plugin, path, patch); } catch (e) { new Notice('Could not save: ' + e.message); return; }
+  try { await setFm(plugin, path, patch); } catch (e) { new Notice('Could not save: ' + e.message); return false; }
   if (msg) toast(msg, () => setFm(plugin, path, before));
+  return true;
+}
+// Record a score. Work that has a score is finished, so it stops showing as due; one Undo puts both back.
+function saveScore(plugin, t, patch) {
+  const raw = patch.raw_score, total = patch.total_score === undefined ? t.fm.total_score : patch.total_score, name = titleOf(t) || 'task';
+  if (raw !== null && !hasScore(t) && !t.fm.done) patch = Object.assign({ done: true }, patch);
+  return setFmUndoable(plugin, t.path, patch, raw === null ? `Score removed: ${name}` : `Scored ${name}: ${raw}${Number(total) > 0 ? `/${total}${raw > Number(total) ? '. That is more than the total' : ''}` : ''}`);
 }
 function menuItem(m, title, icon, fn, o = {}) {
   m.addItem((i) => { i.setTitle(title).setIcon(icon).onClick(fn); if (o.checked !== undefined && i.setChecked) i.setChecked(o.checked); if (o.warning && i.setWarning) i.setWarning(true); if (o.disabled && i.setDisabled) i.setDisabled(true); });
@@ -34,6 +41,12 @@ function editLink(plugin, el, path, edit) {
   el.addClass('hq-clickable');
   el.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); if (e.metaKey || e.ctrlKey) openPath(plugin, path, true); else edit(); });
   el.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); openPath(plugin, path, true); } });
+}
+// The same for a whole row, which also has to work from the keyboard
+function rowLink(plugin, el, path, run, title) {
+  editLink(plugin, el, path, run);
+  for (const [k, v] of [['role', 'button'], ['tabindex', '0'], ['title', `${title} (⌘-click opens the note)`]]) el.setAttr(k, v);
+  el.addEventListener('keydown', (e) => { if (e.target !== el || (e.key !== 'Enter' && e.key !== ' ')) return; e.preventDefault(); if (e.metaKey || e.ctrlKey) openPath(plugin, path, true); else run(); });
 }
 // A "⋯" button that opens a menu; the row also opens it on right-click
 function moreButton(parent, label, build) {

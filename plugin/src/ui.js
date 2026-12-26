@@ -163,6 +163,8 @@ function titleOf(t) {
   if (c && tt.toUpperCase().startsWith(c.toUpperCase() + ' ')) tt = tt.slice(c.length + 1);
   return tt;
 }
+// A course's standing in a list: its grade, or the percentage behind it when the cutoffs cannot name one yet
+const gradeNow = (f) => fmtGrade(f.final_grade) || (f.live_grade ? `${Math.round(parseFloat(f.live_grade) * 10) / 10}%` : '–');
 // Section heading in sentence case, with an optional quiet count and trailing link
 function head(parent, title, opt = {}) {
   const h = parent.createDiv({ cls: 'hq-h' + (opt.tone ? ' is-' + opt.tone : '') });
@@ -215,13 +217,14 @@ function workRow(plugin, parent, t, today, opt = {}) {
   if (wait) {
     const tot = Number(t.fm.total_score) > 0 ? Number(t.fm.total_score) : null;
     const box = trail.createDiv({ cls: 'hq-score-in' });
-    const inp = cell(box, { key: 'score:' + t.path, value: '', label: `Score for ${t.fm.title || 'task'}${tot ? ` out of ${tot}` : ''}`, placeholder: tot ? 'score' : 'score/total', col: 'score', cls: 'hq-score-cell',
+    const inp = cell(box, { key: 'score:' + t.path, value: '', label: `Score for ${t.fm.title || 'task'}${tot ? ` out of ${tot}` : ''}`, placeholder: tot ? 'score' : 'score/total', col: 'score', cls: 'hq-score-cell', stay: () => inp.getAttribute('aria-invalid') === 'true',
       commit: (v) => {
         const m = /^\s*(\d+(?:\.\d+)?)\s*(?:\/\s*(\d+(?:\.\d+)?))?\s*$/.exec(v);
         if (!v.trim()) return;
-        if (!m || (!m[2] && !tot)) { inp.setAttr('aria-invalid', 'true'); inp.setAttr('title', tot ? 'Type a number, like 18' : 'Type score/total, like 18/20'); inp.removeClass('is-saving'); return; }
+        if (!m || (!m[2] && !tot)) { inp.setAttr('aria-invalid', 'true'); inp.setAttr('title', tot ? 'Type a number, like 18' : 'Type score/total, like 18/20'); new Notice(inp.getAttribute('title')); return false; }
+        inp.removeAttribute('aria-invalid'); inp.removeAttribute('title');
         const patch = { raw_score: Number(m[1]) }; if (m[2]) patch.total_score = Number(m[2]);
-        return setFmUndoable(plugin, t.path, patch, `Scored ${t.fm.title || 'task'}: ${m[1]}/${m[2] || tot}`);
+        return saveScore(plugin, t, patch);
       } });
     inp.addEventListener('click', (e) => e.stopPropagation());
     if (tot) box.createSpan({ cls: 'hq-score-tot', text: `/ ${tot}` });
@@ -246,14 +249,21 @@ function cell(parent, o) {
   if (o.type === 'number') i.step = 'any';
   i.value = o.value === null || o.value === undefined ? '' : String(o.value);
   i.dataset.hqOrig = i.value;
-  const commit = () => { if (!o.commit || i.value === i.dataset.hqOrig) return; i.dataset.hqOrig = i.value; i.dataset.hqDirty = ''; i.addClass('is-saving'); Promise.resolve(o.commit(i.value)).catch((e) => { console.error(e); new Notice('Could not save: ' + e.message); }); };
+  let refused = null; // said once: leaving the field does not say it again, Enter does
+  const commit = (again) => {
+    const v = i.value; if (!o.commit || v === i.dataset.hqOrig || (v === refused && !again)) return;
+    const was = i.dataset.hqOrig; refused = null; i.dataset.hqOrig = i.value; i.dataset.hqDirty = ''; i.addClass('is-saving');
+    // Not saved: the text stays, still marked as unsaved, so pressing Enter again tries again
+    const failed = () => { refused = v; i.dataset.hqOrig = was; i.dataset.hqDirty = '1'; i.removeClass('is-saving'); };
+    Promise.resolve(o.commit(i.value)).then((ok) => { if (ok === false) failed(); }, (e) => { console.error(e); new Notice('Could not save: ' + e.message); failed(); });
+  };
   i.addEventListener('input', () => { i.dataset.hqDirty = '1'; });
-  i.addEventListener('change', commit);
-  i.addEventListener('blur', commit);
+  i.addEventListener('change', () => commit());
+  i.addEventListener('blur', () => commit());
   i.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { i.value = i.dataset.hqOrig; i.dataset.hqDirty = ''; i.blur(); }
     if (e.key !== 'Enter') return;
-    e.preventDefault(); commit();
+    e.preventDefault(); commit(true); if (o.stay && o.stay()) return; // refused: the cursor stays with it
     if (o.col) { // Enter moves down the column, like a spreadsheet
       const all = Array.from((i.closest('.hq-block') || document).querySelectorAll(`input[data-hq-col="${o.col}"]`));
       const nx = all[all.indexOf(i) + (e.shiftKey ? -1 : 1)];

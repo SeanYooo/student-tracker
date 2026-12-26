@@ -6,10 +6,12 @@ function coursesHeadline(plugin, res) {
   const terms = sortedTerms(plugin), view = terms.find((t) => t.path === viewedTermPath(plugin));
   if (!view) return { title: 'Courses', sub: '' };
   const vt = res.terms.find((t) => t.path === view.path), cs = coursesIn(plugin, view.path).filter((c) => c.fm.status !== 'Withdrawn');
-  const name = view.period || view.code, avg = vt && vt.average !== null ? `, ${avgName()} ${fmtAvg(vt.average)}` : '';
+  // The average belongs in the title once it speaks for at least half the units. Before that it is a detail.
+  const name = view.period || view.code, some = vt && vt.average !== null, enough = some && vt.graded_units * 2 >= vt.total_units, avg = enough ? `, ${avgName()} ${fmtAvg(vt.average)}` : '';
   if (!cs.length || !vt) return { title: name + avg, sub: '' };
   const off = cs.filter((c) => !blank(c.fm.official_grade)).length, all = vt.graded_units >= vt.total_units;
-  const units = !vt.graded_units ? 'No course has a grade yet.' : all ? `All ${plural(vt.total_units, 'unit')} have ${off === cs.length ? 'an official' : off ? 'a' : 'a calculated'} grade.` : `${vt.graded_units} of ${plural(vt.total_units, 'unit')} have a grade so far.`;
+  const share = termScored(plugin, cs), part = share < 0.999 ? `Projected from the ${Math.max(1, Math.round(share * 100))}% of the term’s work scored so far.` : '';
+  const units = !vt.graded_units ? 'No course has a grade yet.' : (all ? part || `All ${plural(vt.total_units, 'unit')} have ${off === cs.length ? 'an official' : off ? 'a' : 'a calculated'} grade.` : `${enough ? '' : `${avgName()} ${fmtAvg(vt.average)}, from `}${vt.graded_units} of ${plural(vt.total_units, 'unit')}${enough ? ' have a grade' : ''} so far.`);
   const official = !vt.graded_units || off === cs.length ? '' : off ? ` ${off} of ${cs.length} are official.` : ' None are official yet.';
   const honors = honorsOn() && vt.honors ? ` ${vt.honors}.` : '';
   const bare = cs.filter((c) => !(Number(c.fm.units) > 0)), none = bare.length ? ` ${bare.length === 1 ? `${bare[0].fm.course_code} has` : `${bare.length} courses have`} no units, so ${bare.length === 1 ? 'it is' : 'they are'} left out.` : '';
@@ -31,12 +33,17 @@ RENDER['acad-manager'] = function (el, plugin, res) {
   }
   let sel = store.get('view-course');
   if (!courses.some((c) => c.path === sel)) sel = courses[0].path;
+  if (active && view.path !== active.path) {
+    const p = side.createDiv({ cls: 'hq-past' }); p.createSpan({ text: view.code });
+    p.createEl('button', { cls: 'hq-link-btn', text: 'Back to this term' }).addEventListener('click', () => { store.set('view-term', null); store.set('view-course', null); rerender(plugin); });
+  }
   const list = side.createDiv({ cls: 'hq-cswitch', attr: { role: 'tablist', 'aria-label': 'Courses' } });
   for (const c of courses) {
     const f = res.fields.get(c.path) || {}, on = c.path === sel, wait = tasksOf(plugin, c.path).filter((t) => needsScore(plugin, t)).length;
     const b = list.createEl('button', { cls: 'hq-ci' + (on ? ' is-on' : '') + (c.fm.status === 'Withdrawn' ? ' is-off' : ''), attr: { role: 'tab', 'aria-selected': String(on), 'data-hq-key': 'course:' + c.path } });
     courseDot(b.createSpan({ cls: 'hq-ci-code' }), c.fm.course_code || baseName(c.path), c.path);
-    b.createEl('b', { cls: isFail(f.final_grade) ? 'hq-bad' : '', text: fmtGrade(f.final_grade) || '–' });
+    b.createEl('b', { cls: [isFail(f.final_grade) ? 'hq-bad' : '', fmtGrade(f.final_grade) ? '' : 'is-pct'].filter(Boolean).join(' '), text: gradeNow(f) });
+    if (wait) b.createSpan({ cls: 'hq-ci-wait', text: `${wait} to enter`, attr: { 'aria-hidden': 'true' } });
     b.createSpan({ cls: 'hq-ci-title', text: [c.fm.course_title, c.fm.status === 'Withdrawn' ? 'withdrawn' : wait ? `${plural(wait, 'score')} to enter` : null].filter(Boolean).join(', ') });
     b.addEventListener('click', () => { store.set('view-course', c.path); rerender(plugin); });
     if (on && b.scrollIntoView) window.requestAnimationFrame(() => { if (list.scrollWidth > list.clientWidth) list.scrollLeft = Math.max(0, b.offsetLeft - list.offsetLeft - 24); });
@@ -44,6 +51,7 @@ RENDER['acad-manager'] = function (el, plugin, res) {
   const main = cc.createDiv({ cls: 'hq-cc-main' });
   courseWorkspace(main, plugin, res, courses.find((c) => c.path === sel));
   const under = side.createDiv({ cls: 'hq-cc-under' });
+  if (courses.length > 1 && active && view.path === active.path) openLink(plugin, under.createEl('a', { cls: 'hq-plain-link hq-cmp-link', text: 'Compare courses', href: '#' }), 'Academics/Academics.md');
   weekTable(plugin, under, courses, view, active);
   termTools(plugin, res, under, terms, view, active);
 };
@@ -71,7 +79,6 @@ function termTools(plugin, res, parent, terms, view, active) {
   if (status === 'Archived') link('Unarchive', async () => { await setFm(plugin, view.path, { status: 'Completed' }); });
   link('Edit term', () => new TermModal(plugin, view.rec).open());
   link('New term', () => new TermModal(plugin).open());
-  openLink(plugin, acts.createEl('a', { cls: 'hq-plain-link', text: 'Compare courses', href: '#' }), 'Academics/Academics.md');
 }
 
 // ---------- class times ----------
@@ -79,7 +86,7 @@ function termTools(plugin, res, parent, terms, view, active) {
 function shortCodes(courses) {
   const last = (c) => { const m = /\s(\S*\d\S*)$/.exec(String(c.fm.course_code || '').trim()); return m ? m[1] : null; };
   const n = new Map(); for (const c of courses) n.set(last(c), (n.get(last(c)) || 0) + 1);
-  return new Map(courses.map((c) => [c.path, String(c.fm.course_code || '').length > 6 && last(c) && n.get(last(c)) === 1 ? last(c) : c.fm.course_code || baseName(c.path)]));
+  return new Map(courses.map((c) => [c.path, String(c.fm.course_code || '').length > 5 && last(c) && n.get(last(c)) === 1 ? last(c) : c.fm.course_code || baseName(c.path)]));
 }
 const dayName = (d, weekday) => fmtDate(new Date(2023, 0, 1 + d), { weekday }); // January 1, 2023 was a Sunday
 const joinAnd = (l) => (l.length < 2 ? l.join('') : `${l.slice(0, -1).join(', ')} and ${l[l.length - 1]}`);
@@ -100,7 +107,7 @@ function weekTable(plugin, parent, courses, view, active) {
   const sec = parent.createEl('section', { cls: 'hq-group hq-week' }), names = shortCodes(courses), now = new Date();
   const next = view.path === (active && active.path) ? HQCore.nextClass(running, now, plugin.records.terms) : null;
   const h = head(sec, 'Week');
-  if (next) h.createSpan({ cls: 'hq-h-note hq-h-end', text: `next: ${names.get(next.path)}, ${HQCore.ymd(next.date) === todayStr() ? '' : fmtDate(next.date, { weekday: 'short' }) + ' '}${clockShort(next.start)}` });
+  if (next) h.createSpan({ cls: 'hq-h-note hq-h-end', text: `next: ${(courses.find((x) => x.path === next.path) || { fm: {} }).fm.course_code || names.get(next.path)}, ${HQCore.ymd(next.date) === todayStr() ? '' : fmtDate(next.date, { weekday: 'short' }) + ' '}${clockShort(next.start)}` });
   const days = [1, 2, 3, 4, 5]; if (all.some((m) => m.day === 6 || m.day === 0)) days.push(6); if (all.some((m) => m.day === 0)) { if ((CFG.weekStart || 0) === 0) days.unshift(0); else days.push(0); }
   const from = Math.floor(Math.min(...all.map((m) => m.start)) / 60), to = Math.ceil(Math.max(...all.map((m) => m.end)) / 60), hours = to - from;
   const tt = sec.createDiv({ cls: 'hq-tt' }); tt.style.setProperty('--hq-hours', String(hours));
@@ -197,13 +204,21 @@ function courseWorkspace(el, plugin, res, c) {
   const wsum = comps.reduce((a, g) => a + (Number(g.fm.weight) || 0), 0), locked = Number(f.grade_pct) || 0;
   const T = targetMath(plugin, res, c, comps);
   const gr = ws.createDiv({ cls: 'hq-gr' }), letter = fmtGrade(f.final_grade);
-  gr.createSpan({ cls: 'hq-gr-letter' + (isFail(f.final_grade) ? ' is-fail' : '') + (letter ? '' : ' is-none') + (String(letter || '').length > 4 ? ' is-long' : ''), text: letter || '–' });
+  // With no grade to name, the percentage is the figure. A dash only when nothing is scored.
+  const lead = letter || (has ? f.live_grade : '–'), over = !!(res.parts && res.parts.get(c.path) && res.parts.get(c.path).open !== null && res.parts.get(c.path).open < 1e-6);
+  gr.createSpan({ cls: 'hq-gr-letter' + (isFail(f.final_grade) ? ' is-fail' : '') + (letter || has ? '' : ' is-none') + (lead.length > 4 ? ' is-long' : ''), text: lead });
   const say = gr.createDiv({ cls: 'hq-gr-say' });
   const line = (b, t) => { say.createEl('b', { text: b }); say.createDiv({ text: t }); };
   if (official) line('Official grade', has ? `Your scores came to ${f.live_grade}` : 'Recorded by your school');
   else if (!has) line('Nothing scored yet', 'The grade appears after your first score');
-  else if (!letter) line(`${f.live_grade} projected`, 'Add this course’s grade cutoffs to see the grade');
-  else line(isPctGrading() ? 'Projected' : `${f.live_grade} projected`, 'if the rest goes like your scores so far');
+  else if (!letter) {
+    // Name what is missing: one gap in the cutoffs is a smaller job than all of them
+    const cuts = HQCore.cutoffsFor(c.fm, grading()), gaps = grading().scale.slice(0, -1).map((r, i) => (cuts[i] === null || cuts[i] === undefined ? r.label : null)).filter(Boolean), few = gaps.length && gaps.length <= 3 && gaps.length < cuts.length;
+    say.createEl('b', { text: over ? 'Everything is scored' : 'Projected' });
+    say.createEl('button', { cls: 'hq-link-btn', text: few ? `Add the ${joinAnd(gaps)} cutoff${gaps.length > 1 ? 's' : ''} to see the ${gradeWord()}` : `Add this course’s cutoffs to see the ${gradeWord()}` }).addEventListener('click', () => new CourseModal(plugin, { rec: c, focus: 'cutoffs' }).open());
+  }
+  else if (over) line(isPctGrading() ? 'Calculated' : `${f.live_grade}, calculated`, 'Everything is scored');
+  else line(isPctGrading() ? 'Projected' : `${f.live_grade} projected`, 'from your average in each component so far');
   estimateFigure(say, plugin, res, c);
   if (comps.length) gradeBar(ws, plugin, res, c, T && T.pick && !official ? T.pick.l : null, official ? null : f.calc_grade);
   targetSection(ws, plugin, res, c, comps, T);
@@ -211,7 +226,7 @@ function courseWorkspace(el, plugin, res, c) {
   // ---- scores, with the weights folded behind "Edit weights" ----
   const asec = ws.createEl('section', { cls: 'hq-ws-sec' }), tasks = tasksOf(plugin, c.path);
   const waiting = official ? 0 : tasks.filter(awaitingScore).length, wkey = 'weights:' + c.path, showW = openRows.has(wkey) || !comps.length;
-  const ah = head(asec, 'Scores', { note: waiting ? `${plural(waiting, 'score')} to enter` : null });
+  const ah = head(asec, 'Scores');
   if (comps.length) {
     const wb = ah.createEl('button', { cls: 'hq-h-link', text: showW ? 'Done with weights' : 'Edit weights', attr: { 'aria-expanded': String(showW), 'data-hq-key': wkey } });
     wb.addEventListener('click', () => { if (showW) openRows.delete(wkey); else openRows.add(wkey); rerender(plugin); });
@@ -221,19 +236,26 @@ function courseWorkspace(el, plugin, res, c) {
   const groups = comps.map((g) => ({ g, items: tasks.filter((t) => first(t.fm.component) === g.path) }));
   const loose = tasks.filter((t) => !first(t.fm.component) || !comps.some((g) => g.path === first(t.fm.component)));
   if (loose.length) groups.push({ g: null, items: loose });
+  // Waiting scores first, wherever they belong: typing them in is the most common reason to be here
+  const todo = official ? [] : tasks.filter(awaitingScore).sort((a, b) => String(a.fm.date || '9999').localeCompare(String(b.fm.date || '9999')));
+  if (todo.length) {
+    const box = asec.createDiv({ cls: 'hq-agroup is-todo' }), gh = box.createDiv({ cls: 'hq-agroup-head' });
+    gh.createSpan({ cls: 'hq-agroup-name', text: 'To enter' }); gh.createSpan({ cls: 'hq-agroup-meta', text: plural(todo.length, 'score') });
+    const list = box.createDiv({ cls: 'hq-alist' }); for (const t of todo) asmtRow(plugin, list, t, F.get(t.path) || {}, today, { comp: comps.find((g) => g.path === first(t.fm.component)) });
+  }
+  if (comps.length) quickAdd(plugin, asec.createDiv({ cls: 'hq-alist hq-qa-wrap' }), c, comps);
   if (!groups.length) { absenceSection(plugin, ws, c); return; }
   for (const { g, items } of groups) {
     const cf = g ? F.get(g.path) || {} : {};
     const box = asec.createDiv({ cls: 'hq-agroup' + (g ? '' : ' is-loose') });
     const gh = box.createDiv({ cls: 'hq-agroup-head' });
     gh.createSpan({ cls: 'hq-agroup-name', text: g ? compShort(g) : 'Not in a component' });
-    gh.createSpan({ cls: 'hq-agroup-meta', text: g ? [blank(g.fm.weight) ? 'No weight' : `${pctText(g.fm.weight)}%`, items.length > 1 && cf.avg_score ? `average ${cf.avg_score}` : null, items.length ? null : 'no items yet'].filter(Boolean).join(', ') : 'These do not count toward the grade. Edit one to put it in a component.' });
+    gh.createSpan({ cls: 'hq-agroup-meta', text: g ? [blank(g.fm.weight) ? 'No weight' : `${pctText(g.fm.weight)}%`, items.length > 1 && cf.avg_score ? `average ${cf.avg_score}` : null, items.length ? null : 'no items yet', items.some((t) => todo.includes(t)) ? `${items.filter((t) => todo.includes(t)).length} to enter` : null].filter(Boolean).join(', ') : 'These do not count toward the grade. Edit one to put it in a component.' });
     if (g) { const ga = gh.createDiv({ cls: 'hq-agroup-acts' }); iconBtn(ga, 'clipboard-paste', `Paste rows into ${compShort(g)}`, () => new PasteModal(plugin, c, g).open()); }
     const list = box.createDiv({ cls: 'hq-alist' });
-    const sorted = items.slice().sort((a, b) => String(a.fm.date || '9999').localeCompare(String(b.fm.date || '9999')) || String(a.fm.title).localeCompare(String(b.fm.title)));
+    const sorted = items.filter((t) => !todo.includes(t)).sort((a, b) => String(a.fm.date || '9999').localeCompare(String(b.fm.date || '9999')) || String(a.fm.title).localeCompare(String(b.fm.title)));
     for (const t of sorted) asmtRow(plugin, list, t, F.get(t.path) || {}, today);
   }
-  if (comps.length) quickAdd(plugin, asec.createDiv({ cls: 'hq-alist hq-qa-wrap' }), c, comps);
   absenceSection(plugin, ws, c);
 }
 // Components and their weights, editable in place
@@ -286,7 +308,7 @@ function weightsTable(plugin, res, parent, c, comps, wsum, locked) {
 }
 const pct = (x) => `${Math.round((Number(x) || 0) * 10000) / 100}%`;
 
-function asmtRow(plugin, list, t, tf, today) {
+function asmtRow(plugin, list, t, tf, today, opt = {}) {
   const graded = HQCore.isScored(t.fm);
   const wait = awaitingScore(t);
   // A gradebook is not a to-do list: scored work stays at full contrast; the check carries "done"
@@ -294,14 +316,14 @@ function asmtRow(plugin, list, t, tf, today) {
   const box = row.createEl('button', { cls: 'hq-check', attr: { role: 'checkbox', 'aria-checked': String(!!t.fm.done), 'aria-label': (t.fm.done ? 'Mark not done: ' : 'Mark done: ') + (t.fm.title || '') } });
   box.addEventListener('click', async () => { if (row.hasClass('is-saving')) return; row.addClass('is-saving'); await toggleDone(plugin, t); });
   const name = row.createEl('button', { cls: 'hq-arow-name', attr: { title: 'Show details' } });
-  chevron(name); name.createSpan({ cls: 'hq-title-text', text: t.fm.title || baseName(t.path) });
+  chevron(name); name.createSpan({ cls: 'hq-title-text', text: t.fm.title || baseName(t.path) }); if (opt.comp) name.createSpan({ cls: 'hq-arow-comp', text: compShort(opt.comp) });
   const d = t.fm.date ? HQCore.parseDate(t.fm.date) : null;
   const late = !t.fm.done && !graded && d && d < today, soon = !t.fm.done && !graded && d && !late && d - today <= 2 * DAY_MS;
   const whenB = row.createEl('button', { cls: 'hq-arow-when' + (late ? ' is-late' : soon ? ' is-soon' : '') + (d ? '' : ' is-none'), text: !d ? 'No date' : late ? `${Math.round((today - d) / DAY_MS)}d late` : soon ? shortDate(d, today) : fmtDate(d, { month: 'short', day: 'numeric' }), attr: { title: d ? 'Change date' : 'Add a date', 'aria-label': `${d ? 'Change' : 'Add'} date for ${t.fm.title || ''}` } });
   whenB.addEventListener('click', (e) => { e.stopPropagation(); changeTaskDate(plugin, t); });
   if (isHigh(t)) row.addClass('is-high');
   const sc = row.createDiv({ cls: 'hq-arow-score' });
-  const rawIn = cell(sc, { key: 'raw:' + t.path, value: t.fm.raw_score, type: 'number', label: `Score for ${t.fm.title}`, placeholder: wait ? 'score' : '–', col: 'raw', cls: 'num', commit: (s) => { const n = numOrNull(s); if (s.trim() !== '' && n === null) return rerender(plugin); return setFm(plugin, t.path, { raw_score: n }); } });
+  const rawIn = cell(sc, { key: 'raw:' + t.path, value: t.fm.raw_score, type: 'number', label: `Score for ${t.fm.title}`, placeholder: wait ? 'score' : '–', col: opt.comp ? 'wait' : 'raw', cls: 'num', commit: (s) => { const n = numOrNull(s); if (s.trim() !== '' && n === null) return rerender(plugin); return saveScore(plugin, t, { raw_score: n }); } });
   sc.createSpan({ cls: 'hq-unit', text: '/' });
   const totIn = cell(sc, { key: 'tot:' + t.path, value: t.fm.total_score, type: 'number', label: `Out of, for ${t.fm.title}`, placeholder: '–', col: 'tot', cls: 'num', commit: (s) => { const n = numOrNull(s); if (s.trim() !== '' && !(n > 0)) { new Notice('"Out of" must be greater than zero'); return rerender(plugin); } return setFm(plugin, t.path, { total_score: n }); } });
   slashMoves(rawIn, totIn);
@@ -340,8 +362,11 @@ function quickAdd(plugin, list, c, comps) {
   const row = list.createDiv({ cls: 'hq-arow hq-qa' });
   const k = c.path;
   const sel = row.createEl('select', { cls: 'dropdown hq-qa-comp', attr: { 'aria-label': 'Component for the new assessment', 'data-hq-key': 'qa-comp:' + k } });
+  // The heaviest component is never a safe guess: the first one is chosen, then remembered
+  const last = store.get('qa-comp:' + k), known = comps.length === 1 ? comps[0].path : last && comps.some((g) => g.path === last) ? last : '';
+  if (!known) sel.createEl('option', { value: '', text: 'Component…' });
   for (const g of comps) sel.createEl('option', { value: g.path, text: compShort(g) });
-  const last = store.get('qa-comp:' + k); if (last && comps.some((g) => g.path === last)) sel.value = last;
+  sel.value = known;
   sel.addEventListener('change', () => store.set('qa-comp:' + k, sel.value));
   const n = cell(row, { key: 'qa-name:' + k, value: '', label: `New assessment in ${c.fm.course_code}`, placeholder: 'New assessment', cls: 'hq-qa-name', commit: null });
   const d = cell(row, { key: 'qa-date:' + k, value: '', type: 'date', label: 'Date', cls: 'hq-qa-date', commit: null });
@@ -351,8 +376,8 @@ function quickAdd(plugin, list, c, comps) {
   const tot = cell(sc, { key: 'qa-tot:' + k, value: '', type: 'number', label: 'Out of', placeholder: 'of', cls: 'num', commit: null });
   slashMoves(r, tot);
   const go = async () => {
-    const g = comps.find((x) => x.path === sel.value) || comps[0];
     const title = n.value.trim(); if (!title) { n.focus(); return; }
+    const g = comps.find((x) => x.path === sel.value); if (!g) { new Notice(`Choose which component ${title} belongs to`); sel.focus(); return; }
     // "Out of" defaults to the last item's in this component
     const prev = plugin.records.tasks.filter((t) => first(t.fm.component) === g.path && Number(t.fm.total_score) > 0).sort((a, b) => String(b.fm.date || '').localeCompare(String(a.fm.date || '')))[0];
     const raw = numOrNull(r.value), total = numOrNull(tot.value) !== null ? numOrNull(tot.value) : raw !== null && prev ? Number(prev.fm.total_score) : null;
@@ -360,7 +385,8 @@ function quickAdd(plugin, list, c, comps) {
     const date = d.value || null;
     for (const i of [n, d, r, tot]) { i.value = ''; i.dataset.hqOrig = ''; i.dataset.hqDirty = ''; }
     n.focus();
-    await plugin.createRecord(DB.tasks, `${date ? date + ' ' : ''}${title}`, [['title', title], ['date', date], ['course', lk(c.path, c.fm.course_code)], ['component', lk(g.path, g.fm.component)], ['submission', null], ['done', raw !== null], ['raw_score', raw], ['total_score', total], ['allDay', true]]);
+    const f = await plugin.createRecord(DB.tasks, `${date ? date + ' ' : ''}${title}`, [['title', title], ['date', date], ['course', lk(c.path, c.fm.course_code)], ['component', lk(g.path, g.fm.component)], ['submission', null], ['done', raw !== null], ['raw_score', raw], ['total_score', total], ['allDay', true]]);
+    toast(`Added ${title} to ${compShort(g)}`, async () => { if (plugin.app.vault.getAbstractFileByPath(f.path) !== f) throw new Error('that note is no longer there'); await trash(plugin, [f.path]); });
   };
   for (const i of [n, d, r, tot]) i.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopImmediatePropagation(); go(); } }, { capture: true });
   const b = row.createDiv({ cls: 'hq-arow-acts' }); iconBtn(b, 'corner-down-left', 'Add assessment', go);

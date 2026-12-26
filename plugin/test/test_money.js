@@ -59,7 +59,7 @@ const coffee = [{ description: 'Coffee', amount: 4, date: day(-3) }, { descripti
   // ---- a bill that was missed, and one paid late ----
   const late = { bill: 'Rent', amount: 100, first_due: day(-1) };
   ({ P } = await setup({ dash, bills: [late] })); eq('a repeating bill missed yesterday still counts', lead(P), ['90.00', `a day until ${short(at)}`, '1,000.00 free, minus 100.00 in bills, over 10 days.']);
-  { const el = new stub.El('div'); T.RENDER.bills(el, P, P.result, {}, {}); eq('and Bills says it is overdue', /1d overdue/.test(el.text()), true); }
+  { const el = new stub.El('div'); T.RENDER.bills(el, P, P.result, {}, {}); eq('and Bills says it is overdue', /1 day overdue/.test(el.text()), true); }
   ({ P } = await setup({ dash, bills: [late], tx: [{ description: 'Rent', amount: 100, date: day(0) }] })); eq('paid a day late: not taken twice', lead(P)[2], '900.00 free, over 10 days.');
   ({ P } = await setup({ dash, bills: [{ bill: 'Lab fee', amount: 100, first_due: day(-5), frequency: 'One-time' }] })); eq('a one-time bill not paid counts', lead(P)[0], '90.00');
   ({ P } = await setup({ dash, bills: [{ bill: 'Lab fee', amount: 100, first_due: day(-5), frequency: 'One-time' }], tx: [{ description: 'Lab fee', amount: 100, date: day(-2) }] })); eq('a one-time bill paid late is paid', lead(P)[2], '900.00 free, over 10 days.');

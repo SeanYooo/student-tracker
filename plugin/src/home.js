@@ -11,7 +11,11 @@ function homeWeek(plugin, res, today) {
     if (x.fm.done || !x.fm.date || !taskInActiveTerm(plugin, x)) continue; const v = taskDate(x); if (!v || v > end) continue;
     items.push({ d: v, task: x });
   }
-  for (const b of R.bills) { const nd = (F.get(b.path) || {}).next_due; if (!nd || b.fm.active === false) continue; const v = HQCore.parseDate(nd); if (v < today || v > end) continue; items.push({ d: v, bill: b }); }
+  for (const b of R.bills) {
+    const nd = (F.get(b.path) || {}).next_due; if (!nd || b.fm.active === false) continue;
+    // A bill that was missed is listed on the day it was due, like late class work
+    const st = billState(plugin, res, b, today), v = st.due || HQCore.parseDate(nd); if ((v < today && st.paid) || v > end) continue; items.push({ d: v, bill: b });
+  }
   for (const p of personalItems(plugin)) { const v = HQCore.parseDate(p.date); if (v <= end) items.push({ d: v, todo: p }); }
   for (const e of externalEvents(plugin, today, end)) items.push({ d: e.date, ev: e });
   return items.sort((a, b) => a.d - b.d);
@@ -43,11 +47,17 @@ function termClock(plugin, today) {
   if (start && today >= start) out.week = Math.floor((today - start) / (7 * DAY_MS)) + 1;
   return out;
 }
-// Is the term average official, calculated from scores, or a mix of both?
+// How much of these courses' grades is settled, by units, from 0 to 1. An official grade settles all of it.
+function termScored(plugin, cs) {
+  const parts = (plugin.result && plugin.result.parts) || new Map(); let units = 0, set = 0;
+  for (const c of cs) { const u = Number(c.fm.units) || 0, p = parts.get(c.path); units += u; set += u * (!blank(c.fm.official_grade) ? 1 : p && p.open !== null ? Math.max(0, 1 - p.open) : 0); }
+  return units ? set / units : 0;
+}
+// Is the term average official, calculated from finished scores, projected from the ones so far, or a mix?
 function avgSource(plugin, t) {
   const cs = coursesIn(plugin, t.path).filter((c) => c.fm.status !== 'Withdrawn');
   const off = cs.filter((c) => !blank(c.fm.official_grade)).length;
-  return off === 0 ? 'Calculated' : off === cs.length ? 'Official' : 'Partly official';
+  return off === cs.length ? 'Official' : off ? 'Partly official' : termScored(plugin, cs) > 0.999 ? 'Calculated' : 'Projected';
 }
 // How much of the course grade one task carries, as a number of percent, or null when it is not known
 function gradeShare(res, t) { const w = parseFloat((res.fields.get(t.path) || {}).weighting); return isFinite(w) && w > 0 ? w : null; }
@@ -69,13 +79,14 @@ function termRuler(plugin, res, parent, today) {
   const max = Math.max(40, ...items.map((o) => o.w || 0)), weeks = Math.ceil(span / 7);
   const el = parent.createDiv({ cls: 'hq-ruler' });
   const plot = el.createDiv({ cls: 'hq-ruler-plot', attr: { role: 'img', 'aria-label': `Your term: ${plural(items.length, 'graded item')} over ${plural(weeks, 'week')}, ${ahead.length} still ahead${ahead.length ? `. Next: ${ahead.slice(0, 3).map((o) => `${titleOf(o.t)}, ${fmtDate(o.d, { month: 'short', day: 'numeric' })}`).join('; ')}` : ''}` } });
-  const onDay = new Map();
+  // Work due the same day stands side by side, centred on that day and never past the end of the term
+  const onDay = new Map(), dayCount = new Map(); for (const o of items) dayCount.set(+o.d, (dayCount.get(+o.d) || 0) + 1);
   for (const o of items) {
     o.x = at(o.d); o.h = o.w === null ? 5 : Math.max(6, o.w / max * 68);
     const n = onDay.get(+o.d) || 0; onDay.set(+o.d, n + 1);
     const b = plot.createSpan({ cls: 'hq-ruler-bar' + (o.d < today || o.t.fm.done ? ' is-past' : ''), attr: { title: `${taskLabel(o.t)}, ${fmtDate(o.d, { month: 'short', day: 'numeric' })}${o.w === null ? '' : `, ${shareText(o.w)} of the grade`}` } });
     tint(b, courseCode(o.t), first(o.t.fm.course));
-    b.style.left = `calc(${o.x.toFixed(2)}% + ${n * 11}px)`; b.style.height = `${o.h.toFixed(1)}%`;
+    const k = dayCount.get(+o.d); b.style.left = `min(${o.x.toFixed(2)}% + ${n - (k - 1) / 2} * var(--hq-ruler-step), 100% - ${k - 1 - n} * var(--hq-ruler-step) - 5px)`; b.style.height = `${o.h.toFixed(1)}%`;
   }
   const now = today >= c.start && today <= c.end ? at(today) : null;
   // Names for the biggest work ahead, where there is room for them
@@ -136,13 +147,14 @@ function termStanding(plugin, res, side) {
   const sec = side.createEl('section', { cls: 'hq-group' });
   const honors = honorsOn() && t.average !== null ? t.honors || null : null;
   const h = head(sec, t.average === null ? `Term ${avgName()}` : `Term ${avgName()} ${fmtAvg(t.average)}`);
-  h.createSpan({ cls: 'hq-h-note hq-h-end', text: t.average === null ? 'no grades yet' : [honors, avgSource(plugin, t).toLowerCase()].filter(Boolean).join(', ') });
+  h.createSpan({ cls: 'hq-h-note hq-h-end', text: t.average === null ? 'no grades yet' : [honors, avgSource(plugin, t).toLowerCase(), t.graded_units < t.total_units ? `${t.graded_units} of ${plural(t.total_units, 'unit')}` : null].filter(Boolean).join(', ') });
   for (const c of cs) {
     const f = res.fields.get(c.path) || {}, r = sec.createEl('a', { cls: 'hq-std', href: '#' });
     courseDot(r, c.fm.course_code || baseName(c.path), c.path);
-    r.createEl('b', { cls: isFail(f.final_grade) ? 'hq-bad' : '', text: fmtGrade(f.final_grade) || '–' });
+    r.createEl('b', { cls: isFail(f.final_grade) ? 'hq-bad' : '', text: gradeNow(f) });
     r.addEventListener('click', (e) => { e.preventDefault(); openCourse(plugin, c.path); });
   }
+  if (cs.length > 1) noteLink(plugin, sec.createDiv({ cls: 'hq-cap' }), 'Compare courses', 'Academics/Academics.md');
 }
 
 RENDER.home = function (el, plugin, res) {
@@ -223,10 +235,12 @@ function dueRow(plugin, res, list, t, n) {
   moreButton(right, `More for ${name}`, (m) => taskMenu(plugin, t, m));
   rowMenu(row, (m) => taskMenu(plugin, t, m));
 }
-function billRow(plugin, res, list, b, today) {
+// `day` is the date the row stands under, when that is not the date the bill was missed on
+function billRow(plugin, res, list, b, today, day) {
   const { row, main, right } = dueLine(list, 'is-bill'), st = billState(plugin, res, b, today);
   const a = main.createEl('a', { cls: 'hq-wr-title', text: billName(b), href: '#', attr: { title: 'Edit bill (⌘-click opens the note)' } }); editLink(plugin, a, b.path, () => new BillModal(plugin, b).open());
-  right.createSpan({ text: `${money(b.fm.amount)} ${st.paid ? 'bill, paid' : 'bill'}` });
-  if (!st.paid) { const pb = right.createEl('button', { cls: 'hq-textbtn', text: 'Mark paid', attr: { title: `Log a ${money(b.fm.amount)} expense for ${billName(b)}` } }); pb.addEventListener('click', (e) => { e.stopPropagation(); payBill(plugin, b); }); }
+  if (st.cls === 'is-late' && !(day && +day > +today)) { row.addClass('is-late'); main.createSpan({ cls: 'hq-due-late', text: st.text }); right.createSpan({ text: money(b.fm.amount) }); }
+  else right.createSpan({ text: `${money(b.fm.amount)} ${st.paid ? 'bill, paid' : 'bill'}` });
+  if (!st.paid) payButton(plugin, right, b);
   rowMenu(row, (mm) => billMenu(plugin, res, b, mm));
 }

@@ -179,6 +179,7 @@ async function isOurPage(P, page) {
   return css.includes('hq-page') || /```tracker/.test(f instanceof TFile ? await P.app.vault.cachedRead(f) : '');
 }
 async function openPath(P, path, newTab) {
+  if (path === 'Finance/Transactions.md') { const st = P.txnState; if (st && st.fresh) st.fresh = false; else if (st && st.drill) { P.txnState = null; window.setTimeout(() => rerender(P), 0); } }
   // Obsidian would create a blank note for a missing page; offer the real one instead
   if (path in PAGES && !(await isOurPage(P, path))) { await offerPages(P, true, path); return; }
   await P.app.workspace.openLinkText(pagePath(P, path), '', !!newTab);

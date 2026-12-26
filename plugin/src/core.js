@@ -286,6 +286,12 @@ const FIX = {
   SAME: 'Transfer: From and To are the same account',
 };
 
+// Where spending stands against a monthly limit
+function budgetStatus(spent, limit) {
+  if (!(num(limit) > 0)) return spent > 0 ? BUDGET.NO_LIMIT : BUDGET.NONE;
+  return spent > num(limit) ? BUDGET.OVER : spent >= num(limit) * 0.8 ? BUDGET.NEAR : BUDGET.OK;
+}
+
 let ADJUST_CATS = new Set();
 function txnDerived(t) {
   const f = t.fm, type = f.type, amt = num(f.amount);
@@ -360,12 +366,10 @@ function computeFinance(R, now, out, cfg) {
     const monthSpent = sum(mt, (x) => x.expense) - sum(mt, (x) => x.refund);
     const spentThisMonth = sum(tx.filter((x) => x.month === curMonth), (x) => x.expense - x.refund);
     const limit = num(c.fm.monthly_limit), isExp = c.fm.kind === 'Expense';
-    let status = BUDGET.NONE;
-    if (isExp) {
-      if (isBlank(c.fm.monthly_limit) || limit === 0) status = monthSpent > 0 ? BUDGET.NO_LIMIT : BUDGET.NONE;
-      else status = monthSpent > limit ? BUDGET.OVER : monthSpent >= limit * 0.8 ? BUDGET.NEAR : BUDGET.OK;
-    }
-    K[c.path] = { kind: c.fm.kind, limit, status };
+    // Sums are rounded first, so 0.1 + 0.2 is never "over" a limit of 0.3
+    const status = isExp ? budgetStatus(r2(monthSpent), limit) : BUDGET.NONE;
+    // `now` is this month's, whichever month is on show: a warning is about today, not about the page
+    K[c.path] = { kind: c.fm.kind, limit, status, now: isExp ? budgetStatus(r2(spentThisMonth), limit) : BUDGET.NONE };
     out.set(c.path, {
       month_spent: r2(monthSpent), spent: isExp ? money(Math.max(0, monthSpent)) : '',
       left: isExp && limit > 0 ? money(limit - monthSpent) : '',
@@ -430,7 +434,7 @@ function computeFinance(R, now, out, cfg) {
   const inc = r2(sum(mt, (x) => x.income)), exp = r2(sum(mt, (x) => x.expense) - sum(mt, (x) => x.refund));
   const liquid = r2(sum(liq, (a) => a.current)), recv = r2(sum(accts.filter((a) => a.kind === 'Receivable'), (a) => a.current));
   const aside = r2(sum(liq, (a) => a.inGoals)), lim = r2(sum(cats.filter((c) => c.kind === 'Expense'), (c) => c.limit));
-  const over = cats.filter((c) => c.status === BUDGET.OVER).length, near = cats.filter((c) => c.status === BUDGET.NEAR).length;
+  const over = cats.filter((c) => c.now === BUDGET.OVER).length, near = cats.filter((c) => c.now === BUDGET.NEAR).length;
   const tr = r2(sum(accts, (a) => a.tin) - sum(accts, (a) => a.tout));
   const sv = r2(sum(linked.filter((x) => x.goal), (x) => x.savingsNet) - sum(accts, (a) => a.inGoals));
   const pos = r2(sum(accts, (a) => a.current) - (sum(accts, (a) => a.start) + sum(linked, (x) => x.income) + sum(linked, (x) => x.refund) - sum(linked, (x) => x.expense) + sum(linked, (x) => x.adjust)));
@@ -737,6 +741,6 @@ const HQCore = {
   isScored, NOTE_VERSION, noteFromSettings, settingsFromNote, gradingKey, gradingCheck, gradesFit, isConflictCopy,
   computeAll, defaultConfig, GRADING_PRESETS, parseCutoffs, formatCutoffs, cutoffsFor, gradeFor, gradeValue, hasCutoffs, isFailing, honorsFor,
   parseDate, ymd, ym, daysBetween, dayDiff, addMonths, monthsBetween, nextDue, txnDerived, plainMoney,
-  BUDGET, GOAL, BILL, FIX, VOLATILE,
+  BUDGET, GOAL, BILL, FIX, VOLATILE, budgetStatus,
 };
 if (typeof module !== 'undefined') module.exports = HQCore;

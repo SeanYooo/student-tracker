@@ -296,9 +296,15 @@ function keepFocus(el) {
     const now = Array.from(el.querySelectorAll(FOCUSABLE)), peers = now.filter((x) => x.classList[0] === cls);
     const n = (key ? now.find((x) => x.dataset.hqKey === key) : now.filter((x) => controlName(x) === name)[nth]) || peers[Math.min(nthCls, peers.length - 1)];
     if (!n) return;
-    if (typed && key && typed.dirty) { n.value = typed.value; n.dataset.hqDirty = '1'; }
+    // Only into the very same field: a neighbour may hold a real score, and the next click would save this over it
+    const same = !!key && n.dataset.hqKey === key && n.tagName === ae.tagName;
+    if (typed && same && typed.dirty) { n.value = typed.value; n.dataset.hqDirty = '1'; }
     n.focus({ preventScroll: true });
-    if (typed && key) try { if (typed.s !== null && typed.s !== undefined) n.setSelectionRange(typed.s, typed.e); } catch (e) { /* number inputs */ }
+    if (typed && same) try {
+      if (typed.s !== null && typed.s !== undefined) n.setSelectionRange(typed.s, typed.e);
+      // A number field cannot say what was selected. Untouched, it is selected again, or the next digits would be added to the old number.
+      else if (!typed.dirty && n.type === 'number') n.select();
+    } catch (e) { /* no selection to put back */ }
   };
 }
 // The field being used stays at the same height on screen when rows are added above it
@@ -486,6 +492,9 @@ const RENDER = {
     if (section === 'Money') {
       const t = el.createEl('nav', { cls: 'hq-tabs', attr: { 'aria-label': 'Money' } });
       for (const [label, p] of MONEY_TABS) openLink(plugin, t.createEl('a', { cls: 'hq-tab' + (p === path ? ' is-active' : ''), text: label, href: '#', attr: { 'aria-current': p === path ? 'page' : null } }), p);
+      // On a phone the row scrolls sideways; the page you are on is always in view
+      const on = t.querySelector && t.querySelector('.is-active'); const show = () => { if (t.scrollWidth > t.clientWidth) t.scrollLeft += on.getBoundingClientRect().left - t.getBoundingClientRect().left - (t.clientWidth - on.offsetWidth) / 2; };
+      if (on) { window.requestAnimationFrame(show); window.setTimeout(show, 150); }
     }
 
     const bar = el.createDiv({ cls: 'hq-head' });
@@ -513,6 +522,8 @@ const RENDER = {
     if (section === 'Money' && !R.accounts.length) acts = [];
     if (path === 'Home.md') acts = acts.slice().reverse().sort((a, b) => (a === 'task') - (b === 'task'));
     if (path === 'Academics/Courses.md' && R.courses.length && !acts.includes('assessment')) acts.push('assessment');
+    // On every Money page the usual next step is the same one, in the same place
+    else if (acts.includes('transaction')) acts = acts.filter((a) => a !== 'transaction').concat('transaction');
     else if (acts.length === 2 && path !== 'Home.md') acts.reverse();
     if (acts.length) { const box = bar.createDiv({ cls: 'hq-actions' }); acts.slice(-2).forEach((a, i, l) => actionButton(box, ACTIONS[a][0], null, () => ACTIONS[a][2](plugin), i === l.length - 1)); }
     syncAddButton(plugin);

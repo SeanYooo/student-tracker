@@ -105,7 +105,7 @@ function dayPanel(plugin, res, box, d, items, today, go) {
   const list = box.createDiv({ cls: 'hq-mo-due' });
   for (const it of items) {
     if (it.task) { if (it.done) doneLine(plugin, list, it.task); else dueRow(plugin, res, list, it.task, it.late ? n : 0); }
-    else if (it.bill) billRow(plugin, res, list, it.bill, today);
+    else if (it.bill) billRow(plugin, res, list, it.bill, today, d);
     else if (it.todo) todoLine(plugin, list, it.todo, it.late ? n : 0);
     else { const r = dueLine(list, 'is-event'); r.main.createSpan({ cls: 'hq-wr-title', text: it.title }); r.right.setText([it.ev.time, it.ev.cal].filter(Boolean).join(', ')); }
   }

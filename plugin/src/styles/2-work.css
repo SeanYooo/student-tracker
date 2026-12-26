@@ -15,6 +15,10 @@
 /* The box for a score keeps its size next to a long name, on phones too */
 .hq-wr .hq-wr-trail, .hq-score-in { flex: none; white-space: nowrap; }
 .hq-block .hq-score-in .hq-score-cell { flex: none; width: 72px; }
+/* The menu sits in the margin, so the score boxes share the page's right edge */
+.hq-wr { position: relative; }
+.hq-block .hq-wr .hq-more-btn { position: absolute; top: calc(50% - var(--hq-hit) / 2); left: 100%; width: 28px; }
+.hq-score-tot { min-width: 40px; text-align: left; }
 .hq-waitcourse { margin-bottom: 16px; }
 .hq-waitcourse-h { margin-bottom: 8px; }
 

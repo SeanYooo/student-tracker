@@ -298,7 +298,7 @@ body.is-mobile .markdown-preview-view.hq-page { padding-inline: 24px !important;
 .hq-block .hq-ci.is-off b { color: var(--hq-mute); } /* withdrawn: quieter, but never faded text */
 .hq-links { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 8px; }
 .hq-term-pick { margin-bottom: 8px; }
-.hq-block .hq-week-add { margin-top: 24px; }
+.hq-block .hq-week-add { display: flex; width: fit-content; margin: 12px 0 0 12px; } /* its own line, under Compare courses */
 .hq-tt { display: flex; gap: 2px; font-size: var(--hq-fs-xs); }
 .hq-tt-hours { position: relative; flex: none; width: 28px; height: calc(var(--hq-hours) * 28px); margin-top: 24px; color: var(--hq-mute); }
 .hq-tt-hours span { position: absolute; transform: translateY(-50%); line-height: 1; }
@@ -804,7 +804,7 @@ body.is-mobile .hq-ritem-links a { display: inline-flex; align-items: center; mi
   .hq-ci-title { display: none; }
   .hq-ci-wait { display: block; color: var(--hq-ink); font-size: var(--hq-fs-xs); font-weight: 600; }
   .hq-past { padding: 0; }
-  .hq-block .hq-cmp-link { margin-left: 0; }
+  .hq-block :is(.hq-cmp-link, .hq-week-add) { margin-left: 0; }
   .hq-cols { display: block; }
   .hq-col-side { margin-top: 40px; }
 }

@@ -10,7 +10,7 @@
   .hq-ci-title { display: none; }
   .hq-ci-wait { display: block; color: var(--hq-ink); font-size: var(--hq-fs-xs); font-weight: 600; }
   .hq-past { padding: 0; }
-  .hq-block .hq-cmp-link { margin-left: 0; }
+  .hq-block :is(.hq-cmp-link, .hq-week-add) { margin-left: 0; }
   .hq-cols { display: block; }
   .hq-col-side { margin-top: 40px; }
 }

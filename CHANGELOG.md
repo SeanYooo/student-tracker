@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- **Money opens with what needs you.** Bills sit beside the amount you can spend, late ones first, with **Mark paid** next to those due. Below, budgets take one line each and show the ones closest to their limit.
+- **Adding a transaction is quicker.** Amount and description come first. A description you have used before fills in its category and account, and Enter moves to whatever is still missing. A message names the field that needs you, and a saved transaction can be undone.
+- **Categories and accounts open their transactions.** Transactions can also be filtered by category, and search takes several words, amounts and dates.
+- **Budget limits are edited in place.** Press a limit, type, and Enter moves to the next one. Categories without a limit have their own list.
+- **Scores to enter come first.** Each course opens its scores with the ones you are waiting on, Tasks lists them above later work, and Home links straight to them.
+- **A new assessment asks for its component**, so nothing is filed under the wrong one or left out of the grade by accident.
+- **Grades say what they rest on.** The term average is marked projected until everything is scored, and a course without all its cutoffs shows its percentage and names the missing one.
+- On a phone, the Money menu is one row that scrolls, and each course shows how many scores it is waiting for.
+- Entering a first score also ticks the work as done.
+
+### Fixed
+- **An estimate could end up in a real score.** Typing an estimate and pressing Enter could leave its number in the score above, where the next click saved it. If you used estimates before this version, check your scores.
+- **A number typed after Enter could be added to the old one.** Entering scores one after another could turn 8 into 812. The old number is now replaced. If you type scores in a row, check for ones above their total.
+- A refund now lowers spending in the monthly totals on Transactions, as it already did on Overview.
+- Over budget and near limit go by this month, also while you look at an earlier one.
+- A payment settles a bill only when its description is the bill's name, alone or followed by something else, and its category doesn't contradict it. "Phonebook" no longer pays "Phone", and "Apple Music" no longer pays "Apple" when both are bills.
+- Reports count months with nothing in them, and leave this month and later ones out of the averages.
+- You can't take more out of a savings goal than it holds.
+- Changing a transaction's type no longer saves a goal, account or category picked for the old type.
+- If a value can't be saved, it stays in its field so you can try again. Something that isn't a valid limit goes back to the stored one, and a score that can't be read says why.
+
+### Good to know
+- A transaction counts as soon as it is written down, whatever its date. Money now says so when some are dated later.
+
 ## 0.2.0
 
 **Coming from 0.1? Update every device before you use the tracker again.** Follow the update steps in the README. Version 0.1 keeps its grading settings on each device, so an old copy on a second device can still blank or change stored grades. Version 0.2 checks that the settings match your grades first, and stops if they don't.

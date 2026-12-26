@@ -127,14 +127,14 @@ function estimateCell(plugin, row, pc, t, est, wait) {
   if (!est && crs && !blank(crs.fm.official_grade)) { if (wait) pc.createSpan({ cls: 'hq-est-idle', text: 'Awaiting' }); return; }
   const open = (e) => { e.stopPropagation(); WI.editing = t.path; rerender(plugin); };
   if (est) {
-    const b = pc.createEl('button', { cls: 'hq-est', attr: { title: `Your estimate: ${estText(est)}. Not a recorded score. Click to change; clear it to remove.`, 'aria-label': `Estimate ${fracPct(est.frac)}, not recorded. Change estimate` } });
+    const b = pc.createEl('button', { cls: 'hq-est', attr: { 'data-hq-key': 'est:' + t.path, title: `Your estimate: ${estText(est)}. Not a recorded score. Click to change; clear it to remove.`, 'aria-label': `Estimate ${fracPct(est.frac)}, not recorded. Change estimate` } });
     b.createSpan({ cls: 'hq-est-v', text: `≈${fracPct(est.frac)}` });
     b.createSpan({ cls: 'hq-est-tag', text: 'est' });
     b.addEventListener('click', open);
     return;
   }
   if (wait) pc.createSpan({ cls: 'hq-est-idle', text: 'Awaiting' });
-  const b = pc.createEl('button', { cls: 'hq-est-add', text: 'Estimate', attr: { title: 'Try a score you expect, without recording it' } });
+  const b = pc.createEl('button', { cls: 'hq-est-add', text: 'Estimate', attr: { 'data-hq-key': 'est:' + t.path, title: 'Try a score you expect, without recording it' } });
   b.addEventListener('click', open);
 }
 
@@ -192,8 +192,9 @@ function targetSection(ws, plugin, res, c, comps, T) {
   const sec = ws.createDiv({ cls: 'hq-target' });
   if (!rows.length) { sec.createDiv({ cls: 'hq-target-say', text: isPctGrading() ? 'Set a pass mark in Settings to see what passing needs.' : 'Add this course’s grade cutoffs in Edit course to see what each grade needs.' }); return; }
   if (T.done) {
-    const p = wsum > 0 ? locked / wsum * 100 : 0;
-    sec.createDiv({ cls: 'hq-target-say', text: `Everything is ${useEst ? 'scored or estimated' : 'scored'}: ${isPctGrading() ? p2(p / 100) : `${p2(p / 100)}, ${letterFromCutoffs(c, p)} by this course’s cutoffs`}.` });
+    // Both sides are rounded, so only a real difference counts. Scores above their total can lift the course grade past the points in the bar; the grade is the one to quote
+    const over = avg > (wsum > 0 ? locked / wsum : 0) + 1e-4, p = over ? avg * 100 : wsum > 0 ? locked / wsum * 100 : 0;
+    sec.createDiv({ cls: 'hq-target-say', text: `Everything is ${useEst ? 'scored or estimated' : 'scored'}: ${isPctGrading() ? p2(p / 100) : `${p2(p / 100)}, ${letterFromCutoffs(c, p)} by this course’s cutoffs`}.${over ? ' A score above its total adds to the grade, but not to the bar.' : ''}` });
     estToggle(sec, plugin, c, ests, useEst); return;
   }
   const line = sec.createDiv({ cls: 'hq-target-line' });

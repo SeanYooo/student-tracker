@@ -224,6 +224,7 @@ class CourseModal extends Modal {
         const w = cut.createEl('label', { cls: 'hq-cut' }); w.createSpan({ text: r.label });
         const inp = w.createEl('input', { type: 'number', attr: { step: 'any', 'aria-label': `${r.label} cutoff`, placeholder: defs[i] === null ? '' : String(defs[i]) } });
         inp.value = v.cut[r.label] === undefined ? '' : String(v.cut[r.label]);
+        if (this.focus === 'cutoffs' && firstDraw && !inp.value && defs[i] === null && !cut.dataset.hqAsk) { cut.dataset.hqAsk = '1'; window.setTimeout(() => { inp.scrollIntoView({ block: 'center' }); inp.focus(); }, 30); }
         inp.addEventListener('input', () => { if (inp.value.trim() === '') delete v.cut[r.label]; else v.cut[r.label] = Number(inp.value); });
       });
     }
@@ -235,7 +236,7 @@ class CourseModal extends Modal {
   }
   // Class times and the absence limit
   drawTimes(c, firstDraw) {
-    const v = this.v, sec = c.createEl('details', { cls: 'hq-form-sec' }); sec.open = this.timesOpen === undefined ? !!(v.times.length || this.focus) : this.timesOpen;
+    const v = this.v, sec = c.createEl('details', { cls: 'hq-form-sec' }); sec.open = this.timesOpen === undefined ? !!(this.focus ? this.focus !== 'cutoffs' : v.times.length) : this.timesOpen;
     sec.addEventListener('toggle', () => { this.timesOpen = sec.open; });
     sec.createEl('summary', { text: 'Class times and absences' });
     if (this.focus === 'times' && !v.times.length) v.times.push({ days: [], start: '', end: '', room: '' });

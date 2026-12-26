@@ -59,9 +59,14 @@ function urgentLines(plugin, parent, res, scope, keep, opt = {}) {
 // A quiet pointer for pages that used to list problems inline
 function reviewPointer(plugin, parent, res, scope) {
   const shown = reviewState(plugin, res).shown.filter((x) => !scope || x.scope === scope);
-  const n = shown.filter((x) => !x.urgent).length, more = shown.some((x) => x.urgent) ? 'more ' : '';
-  if (!n) return false;
+  // Scores to enter are the usual case and have one place to go, so they are named and linked straight there
+  const wait = shown.find((x) => x.kind === 'awaiting');
+  const n = shown.filter((x) => !x.urgent && x !== wait).length, more = wait || shown.some((x) => x.urgent) ? 'more ' : '';
+  if (!n && !wait) return false;
   const p = parent.createDiv({ cls: 'hq-reviewptr' });
+  if (wait) { const s = p.createEl('a', { href: '#', cls: 'hq-clickable', text: wait.title }); s.addEventListener('click', (e) => { e.preventDefault(); goScores(plugin); }); }
+  if (!n) return true;
+  if (wait) p.appendText(', and ');
   const a = p.createEl('a', { href: '#', text: `${n} ${more}${n === 1 ? 'thing' : 'things'} to review` });
   openLink(plugin, a, 'Review.md');
   return true;
@@ -92,10 +97,13 @@ function decisions(plugin, res, scope) {
     for (const ck of d.checks.filter((x) => !x.ok && x.id !== 'over_budget')) out.push({ sev: 'warning', scope: 'fin', title: ck.text, path: 'Finance/Finance Overview.md' });
     const fixes = R.transactions.filter((t) => (F.get(t.path) || {}).fix_needed !== 'OK');
     if (fixes.length) out.push({ sev: 'warning', affects: 'budget', short: `${fixes.length} ${fixes.length === 1 ? 'transaction is' : 'transactions are'} incomplete`, scope: 'fin', title: `${fixes.length} ${fixes.length === 1 ? 'transaction needs' : 'transactions need'} a fix`, links: fixes.map((t) => [`${t.fm.description || 'Untitled'}: ${txnProblem(t, F.get(t.path).fix_needed).toLowerCase()}`, t.path]), path: 'Finance/Transactions.md' });
-    const over = R.categories.filter((c) => (F.get(c.path) || {}).status === HQCore.BUDGET.OVER);
+    // This month's spending, even while another month is on show
+    const nowIs = (s) => R.categories.filter((c) => c.fm.kind === 'Expense' && HQCore.budgetStatus((F.get(c.path) || {}).spent_this_month || 0, c.fm.monthly_limit) === s);
+    const over = nowIs(HQCore.BUDGET.OVER);
     if (over.length) out.push({ sev: 'error', urgent: true, scope: 'fin', title: `Over budget: ${over.map((c) => c.fm.category).join(', ')}`, path: 'Finance/Budget.md' });
-    const near = R.categories.filter((c) => (F.get(c.path) || {}).status === HQCore.BUDGET.NEAR);
-    if (near.length) out.push({ sev: 'warning', scope: 'fin', title: `Near the limit: ${near.map((c) => `${c.fm.category} ${F.get(c.path).pct_used}`).join(', ')}`, path: 'Finance/Budget.md' });
+    // Used up exactly (rent, paid) needs nothing from you, and Budget says so
+    const near = nowIs(HQCore.BUDGET.NEAR).filter((c) => !usedUp((F.get(c.path) || {}).spent_this_month || 0, Number(c.fm.monthly_limit)));
+    if (near.length) out.push({ sev: 'warning', scope: 'fin', title: `Near the limit: ${near.map((c) => `${c.fm.category} ${Math.round(F.get(c.path).spent_this_month / Number(c.fm.monthly_limit) * 100)}%`).join(', ')}`, path: 'Finance/Budget.md' });
     if (d.free_to_spend < 0) out.push({ sev: 'error', urgent: true, scope: 'fin', title: `Free to spend is negative (${money(d.free_to_spend)})`, path: 'Finance/Accounts.md' });
   }
   const rank = { error: 0, warning: 1, info: 2 };
@@ -121,6 +129,14 @@ RENDER.review = function (el, plugin, res) {
     for (const it of st.hidden) reviewRow(plugin, det, it, true);
   }
 };
+// Straight to the form that fixes it, not to the note's raw properties. ⌘-click still opens the note.
+function fixLink(plugin, parent, text, path) {
+  const R = plugin.records, t = R.tasks.find((x) => x.path === path), x = !t && R.transactions.find((r) => r.path === path), a = !t && !x && R.accounts.find((r) => r.path === path);
+  if (!t && !x && !a) return noteLink(plugin, parent, text, path);
+  const l = parent.createEl('a', { text, href: '#', cls: 'hq-item-text' });
+  editLink(plugin, l, path, () => (t ? new AssessmentModal(plugin, { rec: t }).open() : x ? new TxnEditModal(plugin, x).open() : showTxnsFor(plugin, path)));
+  return l;
+}
 function reviewRow(plugin, list, it, hidden) {
   const row = list.createDiv({ cls: 'hq-ritem' + (it.urgent ? ' is-urgent' : '') });
   const main = row.createDiv({ cls: 'hq-ritem-main' }), t = main.createDiv({ cls: 'hq-ritem-title' });
@@ -129,12 +145,12 @@ function reviewRow(plugin, list, it, hidden) {
   if (it.note) main.createDiv({ cls: 'hq-ritem-note', text: it.note });
   if (it.links) {
     const l = main.createDiv({ cls: 'hq-ritem-links' });
-    it.links.slice(0, 8).forEach(([x, p]) => noteLink(plugin, l, x, p));
+    it.links.slice(0, 8).forEach(([x, p]) => fixLink(plugin, l, x, p));
     if (it.links.length > 8) l.createSpan({ text: `and ${it.links.length - 8} more` });
   }
   const acts = row.createDiv({ cls: 'hq-ritem-acts' });
   if (!hidden) {
-    if (it.kind === 'awaiting') actionButton(acts, 'Enter scores', null, () => plugin.open('Academics/Tasks.md'));
+    if (it.kind === 'awaiting') actionButton(acts, 'Enter scores', null, () => goScores(plugin));
     for (const [label, run] of (it.fixes || []).slice(0, 1)) actionButton(acts, label, null, run);
   }
   const b = acts.createEl('button', { cls: 'hq-link-btn', text: hidden ? 'Show again' : 'Hide', attr: { 'aria-label': `${hidden ? 'Show again' : 'Hide'}: ${it.title}`, title: hidden ? 'Put it back in the list' : it.kind ? 'Comes back if the list grows to about twice its size' : 'Comes back if anything about it changes' } });
@@ -164,14 +180,17 @@ RENDER['acad-overview'] = function (el, plugin, res) {
 RENDER['course-ledger'] = function (el, plugin, res) {
   const R = plugin.records, F = res.fields, off = (c) => c.fm.status === 'Withdrawn';
   const list = R.courses.filter((c) => inActiveTerm(plugin, c)).map((c) => ({ c, f: F.get(c.path) || {} }))
-    .sort((a, b) => off(a.c) - off(b.c) || weakFirst(a.f.grade_points, b.f.grade_points) || (Number(a.f.live_pct) || 0) - (Number(b.f.live_pct) || 0));
+    ;
+  // Weakest first by grade. If one scored course has no grade letter, they are only comparable by percentage.
+  const lacks = list.some(({ c, f }) => !off(c) && f.live_grade && blank(f.final_grade)), scored = (x) => (x.f.live_grade || !blank(x.f.final_grade) ? 0 : 1);
+  list.sort((a, b) => off(a.c) - off(b.c) || scored(a) - scored(b) || (lacks ? 0 : weakFirst(a.f.grade_points, b.f.grade_points)) || (Number(a.f.live_pct) || 0) - (Number(b.f.live_pct) || 0));
   if (!list.length) { emptyState(el, R.courses.length ? 'No courses in the active term yet.' : 'No courses yet.', ['Open Courses', () => plugin.open('Academics/Courses.md')]); return; }
   const sec = el.createEl('section', { cls: 'hq-group hq-cmp' });
   head(sec, 'Courses', { note: list.length > 1 ? 'weakest first' : null });
   for (const { c, f } of list) {
     const code = c.fm.course_code || baseName(c.path), official = !blank(c.fm.official_grade), graded = !!f.live_grade, letter = fmtGrade(f.final_grade), p = res.parts && res.parts.get(c.path);
     const r = tint(sec.createDiv({ cls: 'hq-cmp-row' + (off(c) ? ' is-off' : '') }), code, c.path);
-    r.createEl('b', { cls: 'hq-cmp-grade' + (isFail(f.final_grade) ? ' hq-bad' : ''), text: letter || '–' });
+    r.createEl('b', { cls: 'hq-cmp-grade' + (isFail(f.final_grade) ? ' hq-bad' : ''), text: gradeNow(f) });
     const who = r.createDiv({ cls: 'hq-cmp-who' }), a = who.createEl('a', { href: '#', cls: 'hq-cmp-name', attr: { 'aria-label': `Open ${code}` } }); courseDot(a, code, c.path);
     if (c.fm.course_title) a.createSpan({ text: c.fm.course_title });
     a.addEventListener('click', (e) => { e.preventDefault(); openCourse(plugin, c.path); });

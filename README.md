@@ -98,6 +98,7 @@ node plugin/test/test_core.js  # calculation tests, one section per grading syst
 node plugin/test/smoke.js      # draws every page, empty and with sample data
 node plugin/test/test_shared.js  # settings on two devices: grades are never blanked
 node plugin/test/test_money.js   # money per day, bills and repeat expenses
+node plugin/test/test_pages.js   # typed text, scores, filters, forms and page order
 ```
 
 ## 📄 License

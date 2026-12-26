@@ -21,20 +21,11 @@ RENDER.taskboard = function (el, plugin, res) {
   const group = (title, items, opt = {}) => {
     if (!items.length) return;
     const s = main.createEl('section', { cls: 'hq-group' });
-    head(s, title, { count: items.length, tone: opt.tone });
+    head(s, title, { count: opt.count || items.length, tone: opt.tone });
     dayList(plugin, res, s, items, today);
   };
   group('Overdue', late, { tone: 'late' });
   group('Next 7 days', week);
-  group('Later', later);
-  group('No date', undated);
-  if (!R.tasks.length) {
-    const s = main.createEl('section', { cls: 'hq-group' });
-    if (!R.courses.length) emptyState(s, 'No class work yet. Add your courses first, then their tasks.', ['Add course', () => addCourse(plugin)]);
-    else emptyState(s, 'No class work yet. Add a deadline, quiz or exam.', ['Add task', () => new TaskModal(plugin).open()]);
-  } else if (!open.length) main.createEl('section', { cls: 'hq-group' }).createDiv({ cls: 'hq-quiet', text: 'Nothing left to do. New tasks appear here.' });
-
-  // Finished work without a score, newest first, one run per course
   const byCourse = (parent, items) => {
     const m = new Map();
     for (const o of [...items].sort(byNew)) { const k = courseCode(o.x) || 'No course'; if (!m.has(k)) m.set(k, []); m.get(k).push(o); }
@@ -44,8 +35,25 @@ RENDER.taskboard = function (el, plugin, res) {
       const list = g.createDiv({ cls: 'hq-wlist' }); for (const { x } of its) workRow(plugin, list, x, today, { hideCourse: true });
     }
   };
-  // The scores that still change a grade are the job: an open section, not a fold
-  if (wait.length) { const s = main.createEl('section', { cls: 'hq-group hq-scores' }); head(s, 'Scores to enter', { count: wait.length }); byCourse(s, wait); }
+  // Finished work without a score, newest first, one run per course. It is a job for now, so it comes before what is weeks away.
+  if (wait.length) {
+    const s = main.createEl('section', { cls: 'hq-group hq-scores' }); head(s, 'Scores to enter', { count: wait.length }); byCourse(s, wait);
+    if (plugin.scoresWanted > Date.now()) { 
+      // Obsidian focuses the page itself once it has opened, so the score is asked for again after that
+      const show = () => { if (!s.isConnected || !plugin.scoresWanted || s.contains(document.activeElement)) return; s.scrollIntoView({ block: 'start' }); const i = s.querySelector('.hq-score-cell'); if (i && !plugin.app.isMobile) i.focus({ preventScroll: true }); };
+      window.setTimeout(show, 60); window.setTimeout(() => { show(); if (s.isConnected) plugin.scoresWanted = 0; }, 400);
+    }
+  }
+  // A long tail is kept short: the next few, then the rest on request
+  const NEAR = 8; group('Later', later.length > NEAR + 2 ? later.slice(0, NEAR) : later, { count: later.length });
+  if (later.length > NEAR + 2) { const det = main.lastElementChild.createEl('details', { cls: 'hq-disclose hq-rest' }); det.createEl('summary', { text: `${later.length - NEAR} more, from ${fmtDate(later[NEAR].d, { month: 'long', day: 'numeric' })}` }); dayList(plugin, res, det, later.slice(NEAR), today); }
+  group('No date', undated);
+  if (!R.tasks.length) {
+    const s = main.createEl('section', { cls: 'hq-group' });
+    if (!R.courses.length) emptyState(s, 'No class work yet. Add your courses first, then their tasks.', ['Add course', () => addCourse(plugin)]);
+    else emptyState(s, 'No class work yet. Add a deadline, quiz or exam.', ['Add task', () => new TaskModal(plugin).open()]);
+  } else if (!open.length) main.createEl('section', { cls: 'hq-group' }).createDiv({ cls: 'hq-quiet', text: 'Nothing left to do. New tasks appear here.' });
+
   const folds = main.createDiv({ cls: 'hq-folds' });
   const fold = (title, n) => { const det = folds.createEl('details', { cls: 'hq-disclose' }); det.createEl('summary', { text: `${title} (${n})` }); return det; };
   if (optional.length) byCourse(fold('Official grade in, scores optional', optional.length), optional);
@@ -67,6 +75,8 @@ RENDER.taskboard = function (el, plugin, res) {
   todoSection(plugin, res, td, (plugin.personal || []).filter((p) => !p.done && !(p.date && HQCore.parseDate(p.date))), today);
 };
 
+// Tasks, at the scores waiting to be typed in
+function goScores(plugin) { plugin.scoresWanted = Date.now() + 2000; plugin.open('Academics/Tasks.md'); window.setTimeout(() => { if (plugin.scoresWanted) rerender(plugin); }, 300); }
 // The line under the title: what to do first, and the big one worth starting early
 function whatNext(plugin, res, open, today) {
   const dated = open.filter((o) => o.d).map((o) => Object.assign({ n: daysTo(o.d, today), w: gradeShare(res, o.x) }, o)).sort((a, b) => a.d - b.d || (b.w || 0) - (a.w || 0));
@@ -198,15 +208,15 @@ class TaskModal extends Modal {
     new Setting(c).setName('Task').addText((x) => { x.setValue(v.title).onChange((s) => (v.title = s)); at(x.inputEl, 'title'); });
     new Setting(c).setName('Course').setDesc(todo ? 'Saved in your Inbox note' : '').addDropdown((dd) => {
       dd.addOption('', 'Choose…'); for (const [r, l] of options(R.courses.filter((x) => inActiveTerm(this.plugin, x)), 'course_code')) dd.addOption(r.path, l); dd.addOption('todo', 'None, a personal to-do');
-      dd.setValue(v.course || '').onChange((s) => { v.course = s || null; v.component = null; this.draw('course'); }); if (dd.selectEl) at(dd.selectEl, 'course');
+      dd.setValue(v.course || '').onChange((s) => { v.course = s || null; v.component = null; v.ungraded = false; this.draw('course'); }); if (dd.selectEl) at(dd.selectEl, 'course');
     });
     new Setting(c).setName('Due date').addText((x) => { x.inputEl.type = 'date'; x.setValue(v.date).onChange((s) => (v.date = s)); });
     if (v.course && !todo) {
       const comps = R.components.filter((g) => (g.fm.course || []).includes(v.course));
-      new Setting(c).setName('Grade component').setDesc('Only work in a component counts toward the grade').addDropdown((dd) => { dd.addOption('', 'None (not graded)'); for (const [r, l] of options(comps, 'component')) dd.addOption(r.path, `${l}${r.fm.weight ? ' (' + Math.round(r.fm.weight * 1000) / 10 + '%)' : ''}`); dd.setValue(v.component || '').onChange((s) => (v.component = s || null)); });
+      new Setting(c).setName('Grade component').setDesc('Only work in a component counts toward the grade').addDropdown((dd) => { if (comps.length) dd.addOption('?', 'Choose'); dd.addOption('', 'None (not graded)'); for (const [r, l] of options(comps, 'component')) dd.addOption(r.path, `${l}${r.fm.weight ? ' (' + Math.round(r.fm.weight * 1000) / 10 + '%)' : ''}`); dd.setValue(v.component || (comps.length && !v.ungraded ? '?' : '')).onChange((s) => { v.component = s && s !== '?' ? s : null; v.ungraded = s === ''; }); });
       if (CFG.submissionTypes.length) new Setting(c).setName('Submission').addDropdown((dd) => { dd.addOption('', '–'); for (const s of CFG.submissionTypes) dd.addOption(s, s); dd.setValue(v.submission).onChange((s) => (v.submission = s)); });
       new Setting(c).setName('Score').setDesc('Leave blank until it is graded').addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = 'any'; x.inputEl.setAttr('aria-label', 'Score'); x.setPlaceholder('score').setValue(v.raw).onChange((s) => (v.raw = s)); }).addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = 'any'; x.inputEl.setAttr('aria-label', 'Out of'); x.setPlaceholder('out of').setValue(v.total).onChange((s) => (v.total = s)); });
-      new Setting(c).setName('Done').addToggle((t) => t.setValue(v.done).onChange((b) => (v.done = b)));
+      new Setting(c).setName('Done').addToggle((t) => t.setValue(v.done).onChange((b) => { v.done = b; v.setDone = true; }));
     }
     formFoot(this, c, 'Save task', { again: true });
   }
@@ -218,25 +228,30 @@ class TaskModal extends Modal {
     if (v.course === 'todo') { if (!(await addTodo(this.plugin, v.title, v.date))) return; new Notice('To-do added'); }
     else {
       const course = R.courses.find((r) => r.path === v.course), comp = R.components.find((r) => r.path === v.component);
+      // Left out of the grade only when that was chosen, never because the field was missed
+      if (!comp && !v.ungraded && compsOf(this.plugin, v.course).length) { this.msg.setText('Pick a grade component, or None if it is not graded.'); return; }
+      if (v.raw !== '' && !v.setDone) v.done = true;
       await this.plugin.createRecord(DB.tasks, `${v.date ? v.date + ' ' : ''}${v.title.trim()}`, [
         ['title', v.title.trim()], ['date', v.date || null],
         ['course', this.plugin.linkTo(course, course.fm.course_code)], ['component', comp ? this.plugin.linkTo(comp, comp.fm.component) : null],
         ['submission', v.submission || null], ['done', v.done], ['raw_score', v.raw === '' ? null : Number(v.raw)], ['total_score', v.total === '' ? null : Number(v.total)], ['allDay', true],
       ]);
-      new Notice('Task added');
+      new Notice(`Added ${v.title.trim()}, ${v.date ? `due ${fmtDate(HQCore.parseDate(v.date), { weekday: 'short', month: 'short', day: 'numeric' })}` : 'with no date'}`);
     }
-    if (again) { this.v = Object.assign({}, v, { title: '', date: '', raw: '', total: '', done: false }); this.draw(); } else this.close();
+    if (again) { this.v = Object.assign({}, v, { title: '', date: '', raw: '', total: '', done: false, setDone: false }); this.draw(); } else this.close();
   }
 }
 
 // =====================================================================
 // Assessment modal (an assessment is a task note): add / edit
 // =====================================================================
+// Courses you can add an assessment to: this term's, and those of the term on show in Courses
+const onOffer = (plugin, c) => inActiveTerm(plugin, c) || courseTerm(c) === viewedTermPath(plugin);
 class AssessmentModal extends Modal {
   constructor(plugin, o = {}) {
     super(plugin.app); this.plugin = plugin; this.rec = o.rec || null;
     const f = this.rec ? this.rec.fm : {};
-    this.v = { title: f.title || '', course: this.rec ? first(f.course) : o.course || null, component: this.rec ? first(f.component) : o.component || null, date: f.date || '', submission: f.submission || '', raw: blank(f.raw_score) ? '' : String(f.raw_score), total: blank(f.total_score) ? '' : String(f.total_score), done: f.done === true, remarks: f.remarks || '' };
+    this.v = { title: f.title || '', course: this.rec ? first(f.course) : o.course && plugin.records.courses.some((r) => r.path === o.course && onOffer(plugin, r)) ? o.course : null, component: this.rec ? first(f.component) : o.component || null, date: f.date || '', submission: f.submission || '', raw: blank(f.raw_score) ? '' : String(f.raw_score), total: blank(f.total_score) ? '' : String(f.total_score), done: f.done === true, remarks: f.remarks || '' };
   }
   onOpen() { modalBase(this, this.rec ? 'Edit assessment' : 'Add assessment'); this.draw(); }
   draw() {
@@ -244,8 +259,8 @@ class AssessmentModal extends Modal {
     const firstDraw = !this.drawn; this.drawn = true;
     new Setting(c).setName('Name').addText((x) => { x.setPlaceholder('Quiz 3').setValue(v.title).onChange((s) => (v.title = s)); if (firstDraw || this.refocus) { this.refocus = false; window.setTimeout(() => x.inputEl.focus(), 30); } });
     new Setting(c).setName('Course').addDropdown((d) => {
-      d.addOption('', '–');
-      const list = P.records.courses.filter((r) => inActiveTerm(P, r) || r.path === v.course);
+      d.addOption('', 'Choose');
+      const list = P.records.courses.filter((r) => onOffer(P, r) || r.path === v.course);
       for (const [r, l] of options(list, 'course_code')) d.addOption(r.path, l);
       d.setValue(v.course || '').onChange((s) => { v.course = s || null; v.component = null; v.ungraded = false; this.draw(); });
     });
@@ -254,7 +269,7 @@ class AssessmentModal extends Modal {
     new Setting(c).setName('Score').setDesc('Leave blank until it is graded. A blank score never counts as zero.').addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = 'any'; x.setPlaceholder('–').setValue(v.raw).onChange((s) => (v.raw = s)); });
     new Setting(c).setName('Out of').addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = 'any'; x.setPlaceholder('e.g. 20').setValue(v.total).onChange((s) => (v.total = s)); });
     if (CFG.submissionTypes.length || v.submission) new Setting(c).setName('Submission').addDropdown((d) => { d.addOption('', '–'); for (const s of new Set(CFG.submissionTypes.concat([v.submission]).filter(Boolean))) d.addOption(s, s); d.setValue(v.submission).onChange((s) => (v.submission = s)); });
-    new Setting(c).setName('Done').addToggle((t) => t.setValue(v.done).onChange((b) => (v.done = b)));
+    new Setting(c).setName('Done').addToggle((t) => t.setValue(v.done).onChange((b) => { v.done = b; v.setDone = true; }));
     new Setting(c).setName('Remarks').addTextArea((x) => { x.setValue(v.remarks).onChange((s) => (v.remarks = s)); x.inputEl.rows = 2; });
     formFoot(this, c, this.rec ? 'Save' : 'Add assessment', this.rec ? { del: () => { this.close(); deleteAssessments(P, [this.rec]); } } : { again: true });
   }
@@ -270,12 +285,14 @@ class AssessmentModal extends Modal {
     if (v.raw !== '' && raw === null) { this.msg.setText('The score must be a number.'); return; }
     if (v.total !== '' && !(tot > 0)) { this.msg.setText('"Out of" must be a number greater than zero.'); return; }
     if (raw !== null && tot === null) { this.msg.setText('Enter what the score is out of, too.'); return; }
+    // A first score means the work is finished, unless Done was set by hand here
+    if (raw !== null && !v.setDone && !(this.rec && hasScore(this.rec))) v.done = true;
     const course = R.courses.find((r) => r.path === v.course), comp = R.components.find((r) => r.path === v.component);
     const patch = { title: v.title.trim(), date: v.date || null, course: lk(course.path, course.fm.course_code), component: comp ? lk(comp.path, comp.fm.component) : null, submission: v.submission || null, done: v.done, raw_score: raw, total_score: tot, remarks: v.remarks.trim() || null };
     if (this.rec) { await setFm(P, this.rec.path, patch); new Notice('Saved'); this.close(); return; }
     await P.createRecord(DB.tasks, `${v.date ? v.date + ' ' : ''}${patch.title}`, [['title', patch.title], ['date', patch.date], ['course', patch.course], ['component', patch.component], ['submission', patch.submission], ['done', patch.done], ['raw_score', raw], ['total_score', tot], ['allDay', true], ['remarks', patch.remarks]]);
     new Notice(`Added ${patch.title}`);
-    if (again) { Object.assign(v, { title: '', date: '', raw: '', done: false, remarks: '' }); this.refocus = true; this.draw(); } else this.close();
+    if (again) { Object.assign(v, { title: '', date: '', raw: '', done: false, setDone: false, remarks: '' }); this.refocus = true; this.draw(); } else this.close();
   }
 }
 function deleteAssessments(P, recs) {

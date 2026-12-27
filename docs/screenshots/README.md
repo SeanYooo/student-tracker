@@ -1,7 +1,10 @@
-Screenshots for the main README go here. Take them with the sample data loaded, never with real data:
+Images for the main README. All of them show the real app with a made-up semester, never real data. The date is set to October 13, 2026 so the term is halfway through, and Obsidian's own tab and title bars are hidden.
 
-1. `home.png`: Home, with what is due next, the term ruler, today's classes and money.
-2. `courses.png`: Courses, with the course list, the class week, the grade bar and what you need on the rest.
-3. `calendar.png`: Calendar, a month with deadlines, an exam and a bill.
-4. `finance.png`: Money, with free to spend, budgets, bills and accounts.
-5. `phone.png` (optional): Home and Add expense on a phone.
+- `courses.png`, `courses-dark.png`: the grade bar, and what you need on the rest.
+- `home.png`, `home-dark.png`: the term timeline, what is due, today's classes and money.
+- `progress.png`, `progress-dark.png`: overall average, credits finished and honors.
+- `finance.png`: Money, with the amount per day, budgets, bills and accounts.
+- `calendar.png`: a month with class work, exams and bills.
+- `phone.png`: Home, Courses and Progress in Obsidian's phone view on a computer.
+
+`../demo.gif` is recorded the same way, with a drawn cursor, captions and shortened waits. `../social-preview.png` is the image for links to the repository (GitHub, **Settings → General → Social preview**).

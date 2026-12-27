@@ -1,6 +1,6 @@
 > [!WARNING]
 > **Update every device before you use the tracker again.**
-> Coming from 0.2, a device you have not updated stops and asks for the update; nothing changes. Coming from 0.1, it can blank your grades, so back up and follow the [update steps](https://github.com/SeanYooo/student-tracker#updating).
+> Coming from 0.2, a device you have not updated stops and asks for the update; nothing changes. Coming from 0.1, it can blank your grades, so back up and follow the [update steps](https://github.com/SeanYooo/student-tracker/blob/main/docs/updating.md).
 
 - Setup takes two steps and ends with where you stand
 - Copy your school's grading setup for a classmate, or start from a built-in one

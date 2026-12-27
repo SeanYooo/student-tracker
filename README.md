@@ -1,35 +1,69 @@
 # Student Tracker
 
-Know where you stand in every course, what is due next, and what you can still spend. An [Obsidian](https://obsidian.md) plugin that keeps all of it as plain Markdown notes on your own device.
+**Know your grade in every course, and what you need on the work that's left.**
 
-Free and open source. No account, no server, no tracking.
+Grades, deadlines and allowance in one place, as plain notes on your own device. A free plugin for [Obsidian](https://obsidian.md), a free notes app.
 
-![Home: the term so far, what is due next, today's classes and money left](docs/screenshots/home.png)
+[![Tests](https://github.com/SeanYooo/student-tracker/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/SeanYooo/student-tracker/actions/workflows/test.yml)
+[![Latest release](https://img.shields.io/github/v/release/SeanYooo/student-tracker)](https://github.com/SeanYooo/student-tracker/releases/latest)
+[![License: MIT](https://img.shields.io/github/license/SeanYooo/student-tracker)](LICENSE)
 
-## What it answers
+![Demo: choose a grading system, add a course from one line of its syllabus, type a midterm score, see the grade and what an A- would take, then deadlines and degree progress in week 9](docs/demo.gif)
 
-- **Where do I stand?** Type scores as they come back. Each course shows your grade so far, how much of the course that is based on, and what you need on the rest for the grade you want.
-- **What is due next?** Class work, exams, to-dos and bills in one list and one calendar, with what each piece is worth.
-- **Am I on track to graduate the way I want?** Your overall average, credits finished, and the average you still need for honors.
-- **What can I spend?** An amount per day until your next allowance, with unpaid bills taken out first.
-- **What should I review?** Lecture notes you link to a course show there, unreviewed ones first.
+<sub>Recorded in the app with a made-up semester. The second half jumps ahead to week 9.</sub>
 
-![Courses: the whole grade as one bar, and what you need on the rest](docs/screenshots/courses.png)
-![Progress: overall average, credits finished, and what honors still need](docs/screenshots/progress.png)
-![Money: what you have, budgets, bills and accounts](docs/screenshots/finance.png)
+**[Install it](#install)** · [See the limits](#limits) · [How it's built](#how-its-built)
 
-## Works with your school
+## What you get
 
-- GPA, the 1.00 to 5.00 GWA, percentages, QPI, or a scale you type in.
-- Ready-made setups for the University of the Philippines Diliman, UK honours degrees and Germany's 1.0 to 5.0. Each shows a link to the university page it came from; other schools in the UK and Germany can differ.
-- **Copy my school's setup** puts your grading scale, honors and term names in a piece of text. A classmate pastes it and is ready. It never holds courses, grades or money.
-- Semesters, trimesters, quarters or your own terms. Retakes, transfer credits, incompletes, pass/fail and dropped lowest scores.
+### Where you stand, and what the grade you want would take
 
-Nothing about your school is assumed. Where a grade can't be worked out from what you typed, you see a percentage and what is missing, not a guess.
+Copy the grading line from your syllabus, such as `Quizzes 20, Midterm 30, Finals 50`, and type scores as they come back. One bar shows what you've earned, what's still open and what's gone. Pick a grade to aim for and it tells you the average you need on the rest, or that it's already secured or out of reach.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/courses-dark.png">
+  <img src="docs/screenshots/courses.png" alt="Courses: B+ so far from 45% of the grade, with the average needed on what is left">
+</picture>
+
+### What's due, and how much it matters
+
+Class work, exams, to-dos and bills in one list. Add your term dates and Home also shows the whole term on one line. The taller the bar, the more of your grade it's worth, so a heavy week shows up before you're in it.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/home-dark.png">
+  <img src="docs/screenshots/home.png" alt="Home: the term as a timeline, what is due next, today's classes and money left per day">
+</picture>
+
+### Whether you're on track for your degree
+
+Your overall average, credits finished, and the average you still need for each honors level you set up.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/progress-dark.png">
+  <img src="docs/screenshots/progress.png" alt="Progress: a 3.58 overall GPA, 29 of 120 credits finished, and the average needed for each honors level">
+</picture>
+
+**Also in there:** how much you can spend per day until your next allowance, with unpaid bills taken out first, and lecture notes on each course, unreviewed ones first.
+
+<details>
+<summary>See Money, Calendar and the phone view</summary>
+
+![Money: what is left per day, budgets, bills, accounts and a savings goal](docs/screenshots/finance.png)
+![Calendar: a month of class work, exams and bills](docs/screenshots/calendar.png)
+![Home, Courses and Progress in Obsidian's phone view](docs/screenshots/phone.png)
+
+</details>
+
+## What makes it different
+
+- **It doesn't guess.** If your scores and your school's rules aren't enough to work out a grade, you see a percentage and what's missing. Grade minimums that contradict each other are refused.
+- **It fits more than one kind of school.** GPA, the 1.00 to 5.00 GWA, QPI, percentages or your own scale. Setups for the University of the Philippines Diliman, UK honours degrees and Germany are built in, each with its source.
+- **One classmate sets it up, the rest paste it.** A school setup is a piece of text with the scale, honors and term names. It never holds courses, grades or money.
+- **Your records stay yours.** Every course, score and expense is a Markdown note you can open without the plugin. No account, no server, no tracking.
 
 ## Install
 
-You need Obsidian 1.10 or later. It's free.
+You need Obsidian 1.10 or later. Setup is two steps: how your school grades, then one course.
 
 ### I'm new to Obsidian
 1. On the [latest release](https://github.com/SeanYooo/student-tracker/releases/latest) page, under **Assets**, download `student-tracker-vault.zip` and unzip it. Keep the folder somewhere safe, because your records will live in it.
@@ -45,31 +79,22 @@ Want to look first? Choose **Look around with sample data** in setup. **Remove s
 3. Make a folder in it named `student-tracker` and put the three files inside.
 4. Back in Obsidian, refresh the list and turn on **Student Tracker**. It asks before it adds its pages, and it never changes your own notes unless you link one to a course or mark it reviewed.
 
-### Updating
-**From 0.2:** Back up your vault folder first. On each computer, open **Settings → Community plugins**, select the folder icon next to **Installed plugins**, open `student-tracker`, replace `main.js`, `manifest.json` and `styles.css` with the new ones, and restart Obsidian. Your phone gets them through your sync. A device still on 0.2 stops and asks for the update; it changes nothing. Scores and official grades stay as they are. A course with only some of its minimums may now show a calculated grade, using the ones in Settings for the rest, and that can move your average. To get the new Guide, follow step 7 below.
-
-**From 0.1:** follow these steps.
-
-One device still running 0.1 can blank or change the grades on all of them, so back up first, then turn the old version off everywhere.
-1. On the computer you use most, close Obsidian and copy your vault folder somewhere safe. Do this before you open Obsidian on any other device.
-2. On **every device**, phone included, open **Settings → Community plugins** and turn Student Tracker off. Let them finish syncing, then close Obsidian on all of them.
-3. On one computer, open the vault's `.obsidian/plugins/student-tracker` folder and replace `main.js`, `manifest.json` and `styles.css` with the new ones. To find it, open Obsidian and select the folder icon next to **Installed plugins**.
-4. Restart Obsidian there, leave Student Tracker off, and let it sync. Your phone gets the new version this way.
-5. Restart Obsidian on your other devices and check that Student Tracker shows the new version in **Settings → Community plugins**. If a computer still shows 0.1, replace the files there too. If your phone does, your sync isn't bringing plugins across; see [On your phone](#on-your-phone).
-6. When every device shows the new version, turn Student Tracker back on.
-7. Your Guide page is still the old one. To get the new one, delete the `Guide` note, then choose **Create missing pages** in **Settings → Student Tracker**. If you wrote anything in it, copy that out first.
-
 ### On your phone
-Tested in Obsidian's phone view on a computer, not yet on a real phone. Please [report anything that looks wrong](https://github.com/SeanYooo/student-tracker/issues).
-
 Set it up on a computer first, then bring the vault to your phone with the sync you use, such as Obsidian Sync or iCloud. The sync has to include the hidden `.obsidian` folder, plugins too. Then open the vault in the Obsidian app and turn on community plugins.
 
-## Good to know
+### Updating
+Back up your vault, then update every device before you use the tracker again. [Steps for 0.2 and 0.1](docs/updating.md).
 
-- Everything here is unofficial. Your registrar's record is the one that counts.
+## Limits
+
+- It's unofficial. Your registrar's record is the one that counts.
 - Items in the same part of a grade count equally. If your syllabus weighs them differently, or adds up points instead, give each its own part.
-- A course that uses its own rules, such as a required pass on the final, needs you to check it yourself.
-- `Guide.md` in the vault explains how every number is worked out.
+- Letter grades and targets need your course's grade minimums. Until you add them, you see a percentage.
+- It doesn't know a course's special rules, such as a required pass on the final.
+- The UK and German setups each follow one university's published scale. Others can differ.
+- It's tested in Obsidian's phone view on a computer, not yet on a real phone. Please [report anything that looks wrong](https://github.com/SeanYooo/student-tracker/issues).
+
+The [Guide](vault/Guide.md) explains how every number is worked out.
 
 ## Why I built it
 
@@ -79,18 +104,19 @@ Getting back in order started with a Google Sheet: courses, grade weights, a bud
 
 ## How it's built
 
-- Plain JavaScript with no dependencies. Markdown properties are the database, and Obsidian Bases show them as tables.
-- The calculations in `plugin/src/core.js` use no Obsidian code, so they are tested on their own.
-- Pull requests and pushes to `main` are set up to run the tests on GitHub in two time zones, and to check that the built plugin matches its source.
+- **No dependencies.** Plain JavaScript, with Markdown properties as the database and Obsidian Bases as the tables.
+- **Calculations kept apart.** [`plugin/src/core.js`](plugin/src/core.js) uses no Obsidian code, so grades and money are tested on their own.
+- **More than 950 checks, each run in two time zones.** GitHub runs them on every pull request and every push to `main`, and checks that the built plugin matches its source.
+- **Careful with your notes.** Copies a sync labels as conflicts are left out of your totals and listed for you to sort out, pasted setups are checked before they're used, and a setup that fails halfway takes back the notes it made.
 - Built with Claude Code, with [Impeccable](https://github.com/pbakaus/impeccable) for the design.
 
 ```sh
-npm run build   # bundle plugin/src and copy it into the vault
 npm test        # every test, in two time zones
+npm run build   # bundle plugin/src and copy it into the vault
 npm run check   # the built files match the source, and versions agree
 ```
 
-To add your school to the ready-made list, see the top of [`plugin/src/profiles.js`](plugin/src/profiles.js). It needs a link to where your school publishes its grades.
+What changed in each version is in the [changelog](CHANGELOG.md). To add your school to the built-in setups, see the top of [`plugin/src/profiles.js`](plugin/src/profiles.js). It needs a link to where your school publishes its grades.
 
 ## License
 MIT © 2026 Sean Michael S. Caguiwa. See [LICENSE](LICENSE).

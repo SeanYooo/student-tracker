@@ -12,7 +12,7 @@ global.MutationObserver = class { observe() {} disconnect() {} };
 global.createDiv = (o) => new stub.El('div', o); global.createFragment = (fn) => { const f = new stub.El('f'); fn(f); return f; };
 const C = require('../src/core.js');
 const file = path.join(__dirname, '..', 'main.js');
-const src = fs.readFileSync(file, 'utf8') + '\n;module.exports.__t = { RENDER, HQBlock, PAGES, DB, loadSample, SetupModal, normalizeSettings, shareStart, shareChanged, shareSave, shareBanner, shareBlind, SHARED_PATH, planPages, createPages, pagePath, addTodo, CourseModal, AssessmentModal, decisions, setCFG: (s) => { CFG = s; }, getCFG: () => CFG };';
+const src = fs.readFileSync(file, 'utf8') + '\n;module.exports.__t = { RENDER, HQBlock, PAGES, DB, loadSample, SetupModal, AccountModal, normalizeSettings, shareStart, shareChanged, shareSave, shareBanner, shareBlind, SHARED_PATH, planPages, createPages, pagePath, addTodo, CourseModal, AssessmentModal, decisions, setCFG: (s) => { CFG = s; }, getCFG: () => CFG };';
 // Each device gets its own copy of the plugin, with its own settings in memory
 function load() { const m = new Module(file); m.filename = file; m.paths = Module._nodeModulePaths(path.dirname(file)); m._compile(src, file); return m.exports; }
 let pass = 0, fail = 0;
@@ -200,10 +200,11 @@ async function press(P, re) {
       ok(`not saved: ${n}`, !!(err && err.problems.length) && note(v, a.T).raw === raw, err && err.message); Object.assign(a.T.getCFG(), keep); }
     const s = a.T.normalizeSettings(SET('gwa', { currency: 'PESO', locale: '!!' })); ok('values from an older version that cannot be kept become blank', s.currency === '' && s.locale === '');
     const up = await oldVault('gwa', { currency: 'PESO' }).catch(() => null); if (up) { const d = await device(up.v, up.disk); ok('upgrade with an odd currency works', d.share.state === 'ok' && grades(up.v) === up.before, d.share); } else ok('upgrade with an odd currency works', false);
-    const w = new stub.Vault(), n = await device(w, null), m = new n.T.SetupModal(n); m.msg = new stub.El('div'); m.draw = () => {}; m.v.preset = 'gwa'; await m.next(); m.step = 2; m.v.currency = '₱'; await m.next();
-    ok('setup: a currency that is not a code is explained', m.step === 2 && /three-letter/.test(m.msg.text()), m.msg.text()); }
+    const w = new stub.Vault(), n = await device(w, null), m = new n.T.AccountModal(n); m.msg = new stub.El('div'); Object.assign(m.v, { name: 'Wallet', currency: '₱' }); await m._save();
+    ok('first account: a currency that is not a code is explained', /three-letter/.test(m.msg.text()) && !n.collect().accounts.length, m.msg.text());
+    m.v.currency = 'php'; await m._save(); ok('first account: the currency is saved', n.T.getCFG().currency === 'PHP' && n.collect().accounts.length === 1); }
   // ---- a note from a newer version is never overwritten ----
-  { const { v, disk } = await oldVault('gwa'), a = await device(v, disk); setNote(v, a.T, (t) => t.replace('tracker_settings: 1', 'tracker_settings: 2')); const raw = note(v, a.T).raw, was = grades(v); v.writes = [];
+  { const { v, disk } = await oldVault('gwa'), a = await device(v, disk); setNote(v, a.T, (t) => t.replace(/tracker_settings: \d+/, 'tracker_settings: 99')); const raw = note(v, a.T).raw, was = grades(v); v.writes = [];
     const b = await restart(a, v), el = new stub.El('div'); b.T.shareBanner(el, b); let err = null; try { await b.saveSettings(); } catch (e) { err = e; }
     const tags = (e) => (e.children || []).flatMap((c) => [c.tagName, ...tags(c)]);
     ok('newer note: asks for an update and has no button', b.share.state === 'newer' && /Update Student Tracker/.test(el.text()) && !tags(el).includes('BUTTON'), [b.share.state, el.text()]);
@@ -213,26 +214,37 @@ async function press(P, re) {
     const done = await a.T.addTodo(a, 'Buy ink', ''); await new Promise((r) => setImmediate(r)); ok('your own Inbox is left alone', done === false && asked === 1 && v.map.get('Inbox.md').body === 'My own inbox' && v.map.get('Inbox.md').raw === undefined, [done, asked]); }
   // ---- a date that cannot be read does not take Home down ----
   { const { v, disk } = await oldVault('gwa'), a = await device(v, disk); for (const d of ['TBA', '12/24/2030']) { const t = v.files().find((f) => /Data\/Tasks\//.test(f.path)); Object.assign(v.map.get(t.path).fm, { date: d, done: false }); const other = v.files().filter((f) => /Data\/Courses\//.test(f.path)).map((f) => v.map.get(f.path).fm.final_grade).join(); await a.recompute(); ok(`the rest is still worked out with the date ${d}`, !!a.result.fields.get(t.path) && v.files().filter((f) => /Data\/Courses\//.test(f.path)).map((f) => v.map.get(f.path).fm.final_grade).join() === other); const el = new stub.El('div'); let e1 = null; try { a.T.RENDER.home(el, a, a.result, {}, {}); } catch (e) { e1 = e.message; } ok(`Home draws with the date ${d}`, e1 === null, e1); } }
-  // ---- setup: term dates ----
+  // ---- setup: one course, one score, a grade ----
   { const v = new stub.Vault(), a = await device(v, null), m = new a.T.SetupModal(a); m.msg = new stub.El('div'); m.draw = () => {}; m.v.preset = 'gwa'; await m.next();
-    Object.assign(m.v, { start: '2026-08-10', end: '2026-08-01' }); await m.next(); ok('setup: an end before the start is refused', m.step === 1 && /after they start/.test(m.msg.text()) && !v.files().some((f) => /Data\/Terms\//.test(f.path)), m.msg.text());
-    m.v.end = '2026-12-12'; await m.next(); await a.recompute(); const t = a.records.terms; ok('setup: the term gets its dates', m.step === 2 && t.length === 1 && t[0].fm.start === '2026-08-10' && t[0].fm.end === '2026-12-12' && t[0].fm.status === 'Active', t.map((x) => x.fm));
-    m.step = 1; m.v.end = '2026-12-19'; await m.next(); await a.recompute(); ok('setup: going back changes them, without a second term', a.records.terms.length === 1 && a.records.terms[0].fm.end === '2026-12-19', a.records.terms.map((x) => x.fm)); }
-  // ---- setup: going back corrects what it made ----
-  { const v = new stub.Vault(), a = await device(v, null), m = new a.T.SetupModal(a); m.msg = new stub.El('div'); m.draw = () => {}; const names = (d) => v.files().map((f) => f.path).filter((p) => p.includes(d));
-    m.v.preset = 'gwa'; await m.next(); Object.assign(m.v, { year: '2026', period: '0' }); await m.next(); m.step = 1; m.v.period = '1'; await m.next(); await a.recompute();
-    ok('setup: the period can be corrected', a.records.terms.length === 1 && a.records.terms[0].fm.period === a.T.getCFG().termPeriods[1] && names('Data/Terms/')[0].includes(a.records.terms[0].fm.term), [names('Data/Terms/'), a.records.terms.map((x) => x.fm)]);
-    Object.assign(m.v, { account: 'Wallet', balance: '1500', category: 'Food', limit: '100' }); await m.next(); m.step = 2; Object.assign(m.v, { account: 'Cash', balance: '2000', limit: '300' }); await m.next(); await a.recompute();
-    ok('setup: the balance, name and limit can be corrected', a.records.accounts.length === 1 && a.records.accounts[0].fm.starting_balance === 2000 && a.records.accounts[0].fm.account === 'Cash' && /Cash\.md$/.test(a.records.accounts[0].path) && a.records.categories.length === 1 && a.records.categories[0].fm.monthly_limit === 300, [a.records.accounts, a.records.categories].map((l) => l.map((x) => [x.path, x.fm]))); }
+    ok('setup: the second step follows', m.step === 1);
+    const none = () => !v.files().some((f) => /\/Data\//.test(f.path)), tries = [[{ course: '' }, /course code/], [{ course: 'CS 101' }, /current term/], [{ period: '0', start: '2026-08-10', end: '2026-08-01' }, /after they start/], [{ start: '', end: '', syllabus: 'Quizzes' }, /needs a name and a number/], [{ syllabus: 'Quizzes 60, Finals 60' }, /more than 100/], [{ syllabus: 'Quizzes 20, Finals 80', part: 'Quizzes', raw: '18', total: '' }, /both numbers/]];
+    for (const [x, why] of tries) { Object.assign(m.v, x); await m.next(); ok(`setup: refused with nothing made: ${why.source}`, why.test(m.msg.text()) && none(), m.msg.text()); }
+    m.step = 0; await m.next(); ok('setup: going back and on again keeps what was typed', m.step === 1 && m.v.course === 'CS 101');
+    Object.assign(m.v, { total: '20', units: '3', start: '2026-08-10', end: '2026-12-12', year: '2026', period: '1' }); await m.next(); await a.recompute(); const R = a.records, t = R.terms[0];
+    ok('setup: the term has its dates and is current', R.terms.length === 1 && t.fm.start === '2026-08-10' && t.fm.end === '2026-12-12' && t.fm.status === 'Active' && t.fm.period === a.T.getCFG().termPeriods[1], t && t.fm);
+    ok('setup: the course, its parts and the score are there', R.courses.length === 1 && R.components.length === 2 && R.tasks.length === 1 && (a.result.fields.get(R.courses[0].path) || {}).live_grade === '90%', [R.courses.map((x) => x.fm), a.result.fields.get(R.courses[0].path)]);
+    ok('setup: finished', a.T.getCFG().onboarded === true && /"gwa"/.test(note(v, a.T).raw)); }
+  { const v = new stub.Vault(), a = await device(v, null), m = new a.T.SetupModal(a); m.msg = new stub.El('div'); m.draw = () => {}; m.v.preset = 'gpa4'; m.v.usual = true; await m.next(); await m.finish(true); await a.recompute();
+    ok('setup: skipping makes nothing up', a.records.terms.length === 0 && a.records.courses.length === 0 && a.T.getCFG().onboarded);
+    ok('setup: usual minimums only when chosen', a.T.getCFG().grading.scale[0].min === 93 && require('../src/core.js').GRADING_PRESETS.gpa4.scale[0].min === undefined); }
+  for (const [what, change, want] of [['nothing', {}, 'CS 101 3 | Finals 0.8, Quizzes 0.2 | 18'], ['weights', { syllabus: 'Quizzes 40, Finals 60' }, 'CS 101 3 | Finals 0.6, Quizzes 0.4 | 18'], ['a name', { syllabus: 'Quiz 20, Finals 80', part: 'Quiz' }, 'CS 101 3 | Finals 0.8, Quiz 0.2 | 18'], ['the score', { raw: '15' }, 'CS 101 3 | Finals 0.8, Quizzes 0.2 | 15'], ['units and code', { units: '4', course: 'CS 102' }, 'CS 102 4 | Finals 0.8, Quizzes 0.2 | 18']])
+    for (const where of ['create', 'append']) { const v = new stub.Vault(), a = await device(v, null), m = new a.T.SetupModal(a); m.msg = new stub.El('div'); m.draw = () => {}; m.v.preset = 'gwa'; await m.next(); Object.assign(m.v, { course: 'CS 101', units: '3', period: '0', syllabus: 'Quizzes 20, Finals 80', part: 'Quizzes', raw: '18', total: '20' });
+      const V = a.app.vault, real = V[where].bind(V); let err = null; V[where] = async (f, t) => { if (/Finals/.test(f.path || f)) throw new Error('disk full'); return real(f, t); }; await m.next().catch((e) => { err = e; }); V[where] = real;
+      await a.recompute(); const left = a.records.terms.length + a.records.courses.length + a.records.components.length + a.records.tasks.length; Object.assign(m.v, change); await m.next(); await a.recompute(); const R = a.records;
+      const got = `${R.courses.map((x) => `${x.fm.course_code} ${x.fm.units}`).join()} | ${R.components.map((x) => `${x.fm.component.split(' · ')[1]} ${x.fm.weight}`).sort().join(', ')} | ${R.tasks.map((x) => x.fm.raw_score).join()}`;
+      ok(`setup: a failed ${where} leaves nothing, and trying again after changing ${what} saves it once`, !!err && left === 0 && got === want && R.terms.length === 1, [err && err.message, left, got, R.terms.length]); }
+  // ---- a degree honors line whose number is not typed yet ----
+  { const v = new stub.Vault(), a = await device(v, null), m = new a.T.SetupModal(a); m.msg = new stub.El('div'); m.draw = () => {}; m.v.preset = 'gwa'; await m.next(); a.T.getCFG().grading.honors = [{ name: 'Cum Laude', threshold: null, scope: 'degree' }]; await a.saveSettings();
+    const b = await restart(a, v); ok('degree honors without a number survive a restart', b.share.state === 'ok', b.share); }
   // ---- renaming a course while links are left for later ----
-  { const { v, disk } = await oldVault('gwa'), a = await device(v, disk); const c = a.records.courses[0], mine = () => a.records.components.filter((g) => [].concat(g.fm.course)[0] === c.path).length, n = mine(), tasks = a.records.tasks.filter((t) => [].concat(t.fm.course)[0] === c.path).length;
+  { const { v, disk } = await oldVault('gwa'), a = await device(v, disk); const c = a.records.courses.find((x) => x.fm.course_code === 'SAMPLE 101'), mine = () => a.records.components.filter((g) => [].concat(g.fm.course)[0] === c.path).length, n = mine(), tasks = a.records.tasks.filter((t) => [].concat(t.fm.course)[0] === c.path).length;
     const rn = a.app.fileManager.renameFile; a.app.fileManager.renameFile = async (f, np) => { await rn(f, np); await a.recompute(); };
     const m = new a.T.CourseModal(a, { rec: c }); m.msg = new stub.El('div'); m.v.course_code = 'NEW 999'; await m._save(); await a.recompute();
     const now = a.records.courses.find((x) => x.fm.course_code === 'NEW 999');
     ok('a renamed course keeps its components and work', n > 0 && now && now.path !== c.path && a.records.components.filter((g) => [].concat(g.fm.course)[0] === now.path).length === n && a.records.tasks.filter((t) => [].concat(t.fm.course)[0] === now.path).length === tasks, [n, tasks, now && now.path]); }
   // ---- a new assessment does not silently stay out of the grade ----
   { const { v, disk } = await oldVault('gwa'), a = await device(v, disk), g = a.records.components[0], course = [].concat(g.fm.course)[0], n = () => v.files().filter((f) => /Data\/Tasks\//.test(f.path)).length, n0 = n();
-    const m = new a.T.AssessmentModal(a, { course }); m.msg = new stub.El('div'); m.v.title = 'Quiz 9'; await m._save(false); ok('component must be picked', n() === n0 && /Pick a grade component/.test(m.msg.text()));
+    const m = new a.T.AssessmentModal(a, { course }); m.msg = new stub.El('div'); m.v.title = 'Quiz 9'; await m._save(false); ok('component must be picked', n() === n0 && /Choose which part/.test(m.msg.text()));
     m.v.ungraded = true; await m._save(false); ok('None can be picked', n() === n0 + 1); }
   // ---- a cold start: Obsidian has not read the notes in yet ----
   { const { v, disk, before } = await oldVault('gwa'), other = await oldVault('gpa4'), a = await device(v, disk), o = await device(other.v, other.disk); note(v, a.T).raw = note(other.v, o.T).raw; v.writes = [];

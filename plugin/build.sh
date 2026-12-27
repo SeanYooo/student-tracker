@@ -11,11 +11,14 @@ cd "$(dirname "$0")"
   node src/pages.js
   cat src/shared.js
   cat src/settings.js
+  cat src/profiles.js
   cat src/ui.js
   cat src/manage.js
   cat src/home.js
   cat src/tasks.js
   cat src/money.js
+  cat src/progress.js
+  cat src/coursenotes.js
   cat src/courses.js
   cat src/calendar.js
   cat src/whatif.js

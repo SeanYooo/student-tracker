@@ -7,15 +7,15 @@ function coursesHeadline(plugin, res) {
   if (!view) return { title: 'Courses', sub: '' };
   const vt = res.terms.find((t) => t.path === view.path), cs = coursesIn(plugin, view.path).filter((c) => c.fm.status !== 'Withdrawn');
   // The average belongs in the title once it speaks for at least half the units. Before that it is a detail.
-  const name = view.period || view.code, some = vt && vt.average !== null, enough = some && vt.graded_units * 2 >= vt.total_units, avg = enough ? `, ${avgName()} ${fmtAvg(vt.average)}` : '';
+  const name = view.period || view.code, some = vt && vt.average !== null, share = cs.length ? termScored(plugin, cs) : 0, enough = some && vt.graded_units * 2 >= vt.total_units && share >= 0.25, avg = enough ? `, ${avgName()} ${fmtAvg(vt.average)}` : '';
   if (!cs.length || !vt) return { title: name + avg, sub: '' };
   const off = cs.filter((c) => !blank(c.fm.official_grade)).length, all = vt.graded_units >= vt.total_units;
-  const share = termScored(plugin, cs), part = share < 0.999 ? `Projected from the ${Math.max(1, Math.round(share * 100))}% of the term’s work scored so far.` : '';
-  const units = !vt.graded_units ? 'No course has a grade yet.' : (all ? part || `All ${plural(vt.total_units, 'unit')} have ${off === cs.length ? 'an official' : off ? 'a' : 'a calculated'} grade.` : `${enough ? '' : `${avgName()} ${fmtAvg(vt.average)}, from `}${vt.graded_units} of ${plural(vt.total_units, 'unit')}${enough ? ' have a grade' : ''} so far.`);
-  const official = !vt.graded_units || off === cs.length ? '' : off ? ` ${off} of ${cs.length} are official.` : ' None are official yet.';
+  const part = share < 0.999 ? `${enough ? 'Based on' : `${avgName()} ${fmtAvg(vt.average)} so far, from`} the ${Math.max(1, Math.round(share * 100))}% of the term’s work that is scored.` : '';
+  const lead = !vt.graded_units ? (cs.some((c) => !blank((res.fields.get(c.path) || {}).final_grade) && !(Number(c.fm.units) > 0)) ? 'No average yet.' : cs.some((c) => (res.fields.get(c.path) || {}).live_grade) ? `No ${avgName()} yet. It needs the grade minimums from your syllabus.` : 'No course has a grade yet.') : (all ? part || `All ${units(vt.total_units)} have ${off === cs.length ? 'an official' : off ? 'a' : 'a calculated'} grade.` : `${enough ? '' : `${avgName()} ${fmtAvg(vt.average)}, from `}${vt.graded_units} of ${units(vt.total_units)}${enough ? ' have a grade' : ''} so far.`);
+  const official = !vt.graded_units || off === cs.length ? '' : cs.length === 1 ? ' It is not official yet.' : off ? ` ${off} of ${cs.length} are official.` : ' None are official yet.';
   const honors = honorsOn() && vt.honors ? ` ${vt.honors}.` : '';
-  const bare = cs.filter((c) => !(Number(c.fm.units) > 0)), none = bare.length ? ` ${bare.length === 1 ? `${bare[0].fm.course_code} has` : `${bare.length} courses have`} no units, so ${bare.length === 1 ? 'it is' : 'they are'} left out.` : '';
-  return { title: name + avg, sub: units + official + honors + none };
+  const bare = cs.filter((c) => blank(c.fm.units)), none = bare.length ? ` ${bare.length === 1 ? `${bare[0].fm.course_code} has` : `${bare.length} courses have`} no ${unitWord()}s yet, so ${bare.length === 1 ? 'it is' : 'they are'} left out.` : '';
+  return { title: name + avg, sub: lead + official + honors + none };
 }
 
 RENDER['acad-manager'] = function (el, plugin, res) {
@@ -28,7 +28,7 @@ RENDER['acad-manager'] = function (el, plugin, res) {
   const cc = el.createDiv({ cls: 'hq-cc' }), side = cc.createEl('aside', { cls: 'hq-cc-side' });
   if (!courses.length) {
     termTools(plugin, res, side, terms, view, active);
-    emptyState(cc.createDiv({ cls: 'hq-cc-main' }), `No courses in ${view.code} yet. Add each one with its grade components from the syllabus.`, ['Add course', () => new CourseModal(plugin, { term: view.path }).open()]);
+    emptyState(cc.createDiv({ cls: 'hq-cc-main' }), `No courses in ${view.code} yet. Add each one, with what makes up its grade.`, ['Add course', () => new CourseModal(plugin, { term: view.path }).open()]);
     return;
   }
   let sel = store.get('view-course');
@@ -43,15 +43,17 @@ RENDER['acad-manager'] = function (el, plugin, res) {
     const b = list.createEl('button', { cls: 'hq-ci' + (on ? ' is-on' : '') + (c.fm.status === 'Withdrawn' ? ' is-off' : ''), attr: { role: 'tab', 'aria-selected': String(on), 'data-hq-key': 'course:' + c.path } });
     courseDot(b.createSpan({ cls: 'hq-ci-code' }), c.fm.course_code || baseName(c.path), c.path);
     b.createEl('b', { cls: [isFail(f.final_grade) ? 'hq-bad' : '', fmtGrade(f.final_grade) ? '' : 'is-pct'].filter(Boolean).join(' '), text: gradeNow(f) });
-    if (wait) b.createSpan({ cls: 'hq-ci-wait', text: `${wait} to enter`, attr: { 'aria-hidden': 'true' } });
-    b.createSpan({ cls: 'hq-ci-title', text: [c.fm.course_title, c.fm.status === 'Withdrawn' ? 'withdrawn' : wait ? `${plural(wait, 'score')} to enter` : null].filter(Boolean).join(', ') });
+    if (wait) b.createSpan({ cls: 'hq-ci-wait', text: `${wait} waiting`, attr: { 'aria-hidden': 'true' } });
+    b.createSpan({ cls: 'hq-ci-title', text: [c.fm.course_title, c.fm.status === 'Withdrawn' ? 'withdrawn' : wait ? `waiting for ${plural(wait, 'score')}` : null].filter(Boolean).join(', ') });
     b.addEventListener('click', () => { store.set('view-course', c.path); rerender(plugin); });
     if (on && b.scrollIntoView) window.requestAnimationFrame(() => { if (list.scrollWidth > list.clientWidth) list.scrollLeft = Math.max(0, b.offsetLeft - list.offsetLeft - 24); });
   }
+  // Phone: the week and the term tools come after the course, so offer a way down
+  side.createEl('button', { cls: 'hq-link-btn hq-cc-jump', text: 'Week and term' }).addEventListener('click', () => { const u = side.querySelector('.hq-cc-under'); if (u) u.scrollIntoView({ block: 'start', behavior: 'smooth' }); });
   const main = cc.createDiv({ cls: 'hq-cc-main' });
   courseWorkspace(main, plugin, res, courses.find((c) => c.path === sel));
   const under = side.createDiv({ cls: 'hq-cc-under' });
-  if (courses.length > 1 && active && view.path === active.path) openLink(plugin, under.createEl('a', { cls: 'hq-plain-link hq-cmp-link', text: 'Compare courses', href: '#' }), 'Academics/Academics.md');
+  if (courses.length > 1 || degreeState(plugin, res).recorded || CFG.degree.required) openLink(plugin, under.createEl('a', { cls: 'hq-plain-link hq-cmp-link', text: 'Progress: every course and your degree', href: '#' }), 'Academics/Academics.md');
   weekTable(plugin, under, courses, view, active);
   termTools(plugin, res, under, terms, view, active);
 };
@@ -69,14 +71,16 @@ function termTools(plugin, res, parent, terms, view, active) {
     pick.value = view.path;
     pick.addEventListener('change', () => { store.set('view-term', pick.value); store.set('view-course', null); rerender(plugin); });
   }
-  const graded = res.terms.filter((t) => t.graded_units > 0), say = [];
+  const say = [];
   if (vt && estimatesInTerm(plugin, vt.path).length) { const st = simulate(plugin, res).terms.find((x) => x.path === vt.path); if (st && st.average !== null) say.push(`${avgName()} ${fmtAvg(st.average)} with your estimates.`); }
-  if (graded.length > 1) { const u = graded.reduce((a, t) => a + t.graded_units, 0), q = graded.reduce((a, t) => a + t.total_points, 0); say.push(`Overall ${avgName()} ${fmtAvg(q / u)} over ${graded.length} terms.`); }
+  const D = degreeState(plugin, res); if (D.average !== null && D.trend.length) say.push(`Overall ${avgName()} ${fmtAvg(D.average)}.`);
   if (say.length) sec.createDiv({ cls: 'hq-quiet', text: say.join(' ') });
   const acts = sec.createDiv({ cls: 'hq-links' }), link = (t, fn) => acts.createEl('button', { cls: 'hq-link-btn', text: t }).addEventListener('click', fn);
-  if (view.path !== (active && active.path)) link('Make active', async () => { await setActiveTerm(plugin, view.path); new Notice(`${view.code} is now the active term`); });
+  if (view.path !== (active && active.path)) link('Make current', async () => { await setActiveTerm(plugin, view.path); new Notice(`${view.code} is now your current term`); });
   if (status === 'Completed') link('Archive', async () => { await setFm(plugin, view.path, { status: 'Archived' }); new Notice(`Archived ${view.code}. Its records and grades are kept.`); });
   if (status === 'Archived') link('Unarchive', async () => { await setFm(plugin, view.path, { status: 'Completed' }); });
+  const ungraded = coursesIn(plugin, view.path).filter((c) => c.fm.status !== 'Withdrawn' && blank(c.fm.official_grade));
+  if (ungraded.length && (status !== 'Active' || termOver(plugin) || termScored(plugin, coursesIn(plugin, view.path).filter((c) => c.fm.status !== 'Withdrawn')) > 0.9)) link('Enter final grades', () => new FinalGradesModal(plugin, view).open());
   link('Edit term', () => new TermModal(plugin, view.rec).open());
   link('New term', () => new TermModal(plugin).open());
 }
@@ -163,12 +167,12 @@ function absenceSection(plugin, ws, c) {
 }
 
 // ---------- one course ----------
-// The whole grade as one bar: points locked in, points still open, points lost, and where each grade starts
+// The whole grade as one bar: points earned, points still open, points missed, and where each grade starts
 function gradeBar(ws, plugin, res, c, aim, now) {
   const p = res.parts && res.parts.get(c.path); if (!p) return;
   if (p.locked === null) { ws.createDiv({ cls: 'hq-quiet', text: p.note }); return; }
   const w = (x) => `${Math.max(0, x * 100).toFixed(2)}%`;
-  const bar = ws.createDiv({ cls: 'hq-gb', attr: { role: 'img', 'aria-label': `${pct(p.locked)} locked in, ${pct(p.open)} still open, ${pct(p.lost)} lost` } });
+  const bar = ws.createDiv({ cls: 'hq-gb', attr: { role: 'img', 'aria-label': `${pct(p.locked)} earned, ${pct(p.open)} still open, ${pct(p.lost)} missed` } });
   for (const [k, x] of [['is-locked', p.locked], ['is-open', p.open], ['is-lost', p.lost]]) if (x > 0.0005) bar.createSpan({ cls: 'hq-gb-part ' + k }).style.width = w(x);
   if (!isPctGrading()) {
     // Grade names that fit: the one aimed for and the one projected now always show, then from the top down
@@ -183,7 +187,7 @@ function gradeBar(ws, plugin, res, c, aim, now) {
     for (const x of shown) { const e = bar.createSpan({ cls: 'hq-gb-cut' + (x.l === aim ? ' is-aim' : x.l === now ? ' is-now' : '') + (x.side || ''), text: x.l, attr: { title: `${x.l} starts at ${x.at}%` } }); e.style.left = `${x.at}%`; }
   }
   const key = ws.createDiv({ cls: 'hq-gb-key' });
-  for (const [x, t] of [[p.locked, 'locked in'], [p.open, 'still open'], [p.lost, 'lost']]) { const s = key.createSpan(); s.createEl('b', { text: pct(x) }); s.appendText(' ' + t); }
+  for (const [x, t] of [[p.locked, 'earned'], [p.open, 'still open'], [p.lost, 'missed']]) { const s = key.createSpan(); s.createEl('b', { text: pct(x) }); s.appendText(' ' + t); }
   if (p.note) ws.createDiv({ cls: 'hq-cap', text: p.note });
 }
 
@@ -193,7 +197,7 @@ function courseWorkspace(el, plugin, res, c) {
   const top = ws.createDiv({ cls: 'hq-ws2-head' }), tt = top.createDiv();
   tt.createEl('h2', { cls: 'hq-ws2-title', text: c.fm.course_title || c.fm.course_code || baseName(c.path) });
   const times = HQCore.parseMeetings(c.fm.class_times).meetings;
-  const meta = [blank(c.fm.units) ? 'No units' : plural(Number(c.fm.units), 'unit'), c.fm.section && `Section ${c.fm.section}`, times.length ? meetingText(times) : c.fm.schedule, times.some((m) => m.room) ? null : roomText(String(c.fm.room || '')), c.fm.instructor, c.fm.status && c.fm.status !== 'In progress' ? c.fm.status : null].filter(Boolean);
+  const meta = [blank(c.fm.units) ? `No ${unitWord()}s yet` : units(Number(c.fm.units)), c.fm.section && `Section ${c.fm.section}`, times.length ? meetingText(times) : c.fm.schedule, times.some((m) => m.room) ? null : roomText(String(c.fm.room || '')), c.fm.instructor, c.fm.status && c.fm.status !== 'In progress' ? c.fm.status : null].filter(Boolean);
   tt.createDiv({ cls: 'hq-ws2-meta', text: meta.join(', ') });
   const acts = top.createDiv({ cls: 'hq-actions' });
   actionButton(acts, 'Edit course', null, () => new CourseModal(plugin, { rec: c }).open());
@@ -201,24 +205,29 @@ function courseWorkspace(el, plugin, res, c) {
 
   // ---- the grade, then what it is made of, then what the rest needs ----
   const comps = compsOf(plugin, c.path), has = !!f.live_grade, official = !blank(c.fm.official_grade);
-  const wsum = comps.reduce((a, g) => a + (Number(g.fm.weight) || 0), 0), locked = Number(f.grade_pct) || 0;
+  const wsum = comps.reduce((a, g) => a + (Number(g.fm.weight) || 0), 0);
   const T = targetMath(plugin, res, c, comps);
   const gr = ws.createDiv({ cls: 'hq-gr' }), letter = fmtGrade(f.final_grade);
   // With no grade to name, the percentage is the figure. A dash only when nothing is scored.
   const lead = letter || (has ? f.live_grade : '–'), over = !!(res.parts && res.parts.get(c.path) && res.parts.get(c.path).open !== null && res.parts.get(c.path).open < 1e-6);
+  // A grade from a small part of the course is shown quietly: it can still move a long way
+  const parts = res.parts && res.parts.get(c.path), share = parts && parts.scored !== undefined && parts.scored !== null ? parts.scored : 1, early = !official && !over && share < 0.25;
+  if (early) gr.addClass('is-early');
   gr.createSpan({ cls: 'hq-gr-letter' + (isFail(f.final_grade) ? ' is-fail' : '') + (letter || has ? '' : ' is-none') + (lead.length > 4 ? ' is-long' : ''), text: lead });
   const say = gr.createDiv({ cls: 'hq-gr-say' });
   const line = (b, t) => { say.createEl('b', { text: b }); say.createDiv({ text: t }); };
   if (official) line('Official grade', has ? `Your scores came to ${f.live_grade}` : 'Recorded by your school');
-  else if (!has) line('Nothing scored yet', 'The grade appears after your first score');
+  else if (!has) line('No scores yet', comps.length ? 'Add your first score below to see where you stand' : 'Add what makes up the grade below, then your first score');
   else if (!letter) {
-    // Name what is missing: one gap in the cutoffs is a smaller job than all of them
+    // Name what is missing: one gap in the minimums is a smaller job than all of them
     const cuts = HQCore.cutoffsFor(c.fm, grading()), gaps = grading().scale.slice(0, -1).map((r, i) => (cuts[i] === null || cuts[i] === undefined ? r.label : null)).filter(Boolean), few = gaps.length && gaps.length <= 3 && gaps.length < cuts.length;
-    say.createEl('b', { text: over ? 'Everything is scored' : 'Projected' });
-    say.createEl('button', { cls: 'hq-link-btn', text: few ? `Add the ${joinAnd(gaps)} cutoff${gaps.length > 1 ? 's' : ''} to see the ${gradeWord()}` : `Add this course’s cutoffs to see the ${gradeWord()}` }).addEventListener('click', () => new CourseModal(plugin, { rec: c, focus: 'cutoffs' }).open());
+    say.createEl('b', { text: over ? 'Everything is scored' : `${f.live_grade} so far, from ${sharePct(share)} of the grade` });
+    say.createEl('button', { cls: 'hq-link-btn', text: few ? `Add the minimum${gaps.length > 1 ? 's' : ''} for ${joinAnd(gaps)} to see the ${gradeWord()}` : `Add this course’s grade minimums to see the ${gradeWord()}` }).addEventListener('click', () => new CourseModal(plugin, { rec: c, focus: 'cutoffs' }).open());
   }
   else if (over) line(isPctGrading() ? 'Calculated' : `${f.live_grade}, calculated`, 'Everything is scored');
-  else line(isPctGrading() ? 'Projected' : `${f.live_grade} projected`, 'from your average in each component so far');
+  else line(isPctGrading() ? `So far, from ${sharePct(share)} of the grade` : `${f.live_grade} so far, from ${sharePct(share)} of the grade`, early ? 'Early days: this can still change a lot' : 'Your grade if the rest goes the same way');
+  // Minimums nobody typed for this course: say so once, where the grade is
+  if (letter && !official && !isPctGrading() && blank(c.fm.cutoffs)) { const d = say.createDiv({ cls: 'hq-gr-usual' }); d.appendText('Uses the usual minimums from Settings, which may differ from your syllabus. '); d.createEl('button', { cls: 'hq-link-btn', text: 'Enter this course’s' }).addEventListener('click', () => new CourseModal(plugin, { rec: c, focus: 'cutoffs' }).open()); }
   estimateFigure(say, plugin, res, c);
   if (comps.length) gradeBar(ws, plugin, res, c, T && T.pick && !official ? T.pick.l : null, official ? null : f.calc_grade);
   targetSection(ws, plugin, res, c, comps, T);
@@ -231,60 +240,84 @@ function courseWorkspace(el, plugin, res, c) {
     const wb = ah.createEl('button', { cls: 'hq-h-link', text: showW ? 'Done with weights' : 'Edit weights', attr: { 'aria-expanded': String(showW), 'data-hq-key': wkey } });
     wb.addEventListener('click', () => { if (showW) openRows.delete(wkey); else openRows.add(wkey); rerender(plugin); });
   }
-  if (showW) weightsTable(plugin, res, asec, c, comps, wsum, locked);
+  if (showW) weightsTable(plugin, res, asec, c, comps, wsum);
   else if (Math.abs(wsum - 1) > 1e-6) asec.createDiv({ cls: 'hq-form-hint hq-warn-text', text: `Weights add up to ${Math.round(wsum * 100000) / 1000}%, not 100%.` });
   const groups = comps.map((g) => ({ g, items: tasks.filter((t) => first(t.fm.component) === g.path) }));
+  // "Quizzes" with every score in reads as finished, until someone says how many there will be
+  const open = !official && !over && !showW ? groups.filter(({ g, items }) => /s$/i.test(compShort(g)) && Number(g.fm.weight) > 0 && !(Number(g.fm.expected_items) > 0) && items.length && items.every((t) => !blank(t.fm.raw_score))).map(({ g }) => compShort(g)) : [];
+  if (open.length) { const d = asec.createDiv({ cls: 'hq-form-hint' }); d.appendText(`The grade counts ${joinAnd(open)} as finished. More to come? `); d.createEl('button', { cls: 'hq-link-btn', text: 'Say how many' }).addEventListener('click', () => { openRows.add(wkey); rerender(plugin); }); }
   const loose = tasks.filter((t) => !first(t.fm.component) || !comps.some((g) => g.path === first(t.fm.component)));
   if (loose.length) groups.push({ g: null, items: loose });
   // Waiting scores first, wherever they belong: typing them in is the most common reason to be here
   const todo = official ? [] : tasks.filter(awaitingScore).sort((a, b) => String(a.fm.date || '9999').localeCompare(String(b.fm.date || '9999')));
   if (todo.length) {
     const box = asec.createDiv({ cls: 'hq-agroup is-todo' }), gh = box.createDiv({ cls: 'hq-agroup-head' });
-    gh.createSpan({ cls: 'hq-agroup-name', text: 'To enter' }); gh.createSpan({ cls: 'hq-agroup-meta', text: plural(todo.length, 'score') });
+    gh.createSpan({ cls: 'hq-agroup-name', text: 'Waiting for a score' }); gh.createSpan({ cls: 'hq-agroup-meta', text: plural(todo.length, 'score') });
     const list = box.createDiv({ cls: 'hq-alist' }); for (const t of todo) asmtRow(plugin, list, t, F.get(t.path) || {}, today, { comp: comps.find((g) => g.path === first(t.fm.component)) });
   }
   if (comps.length) quickAdd(plugin, asec.createDiv({ cls: 'hq-alist hq-qa-wrap' }), c, comps);
-  if (!groups.length) { absenceSection(plugin, ws, c); return; }
+  if (!groups.length) { courseNotes(plugin, ws, c); absenceSection(plugin, ws, c); return; }
   for (const { g, items } of groups) {
     const cf = g ? F.get(g.path) || {} : {};
     const box = asec.createDiv({ cls: 'hq-agroup' + (g ? '' : ' is-loose') });
     const gh = box.createDiv({ cls: 'hq-agroup-head' });
-    gh.createSpan({ cls: 'hq-agroup-name', text: g ? compShort(g) : 'Not in a component' });
-    gh.createSpan({ cls: 'hq-agroup-meta', text: g ? [blank(g.fm.weight) ? 'No weight' : `${pctText(g.fm.weight)}%`, items.length > 1 && cf.avg_score ? `average ${cf.avg_score}` : null, items.length ? null : 'no items yet', items.some((t) => todo.includes(t)) ? `${items.filter((t) => todo.includes(t)).length} to enter` : null].filter(Boolean).join(', ') : 'These do not count toward the grade. Edit one to put it in a component.' });
+    gh.createSpan({ cls: 'hq-agroup-name', text: g ? compShort(g) : 'Not part of the grade' });
+    gh.createSpan({ cls: 'hq-agroup-meta', text: g ? [blank(g.fm.weight) ? 'No weight' : `${pctText(g.fm.weight)}%`, items.length > 1 && cf.avg_score ? `average ${cf.avg_score}` : null, items.length ? null : 'nothing added yet', moreToCome(g, items), items.some((t) => todo.includes(t)) ? `${items.filter((t) => todo.includes(t)).length} waiting` : null].filter(Boolean).join(', ') : 'Edit one to choose which part it counts in.' });
     if (g) { const ga = gh.createDiv({ cls: 'hq-agroup-acts' }); iconBtn(ga, 'clipboard-paste', `Paste rows into ${compShort(g)}`, () => new PasteModal(plugin, c, g).open()); }
     const list = box.createDiv({ cls: 'hq-alist' });
     const sorted = items.filter((t) => !todo.includes(t)).sort((a, b) => String(a.fm.date || '9999').localeCompare(String(b.fm.date || '9999')) || String(a.fm.title).localeCompare(String(b.fm.title)));
     for (const t of sorted) asmtRow(plugin, list, t, F.get(t.path) || {}, today);
   }
+  courseNotes(plugin, ws, c);
   absenceSection(plugin, ws, c);
 }
+const sharePct = (x) => `${Math.max(1, Math.round(x * 100))}%`;
+// "2 more to come, lowest dropped", from what the syllabus says about a part
+function moreToCome(g, items) {
+  const n = Math.floor(Number(g.fm.expected_items) || 0) - items.length, d = Math.floor(Number(g.fm.drop_lowest) || 0);
+  return [n > 0 ? `${n} more to come` : null, d > 0 ? (d === 1 ? 'lowest dropped' : `lowest ${d} dropped`) : null].filter(Boolean).join(', ') || null;
+}
 // Components and their weights, editable in place
-function weightsTable(plugin, res, parent, c, comps, wsum, locked) {
+function weightsTable(plugin, res, parent, c, comps, wsum) {
   const F = res.fields, gsec = parent.createDiv({ cls: 'hq-weights' });
-  gsec.createDiv({ cls: 'hq-form-hint', text: 'Each item in a component counts equally. If your syllabus weighs items differently, give each one its own component.' });
+  // A new course: one line from the syllabus is quicker than one row at a time
+  if (!comps.length) {
+    const box = gsec.createDiv({ cls: 'hq-syl' }), why = gsec.createDiv({ cls: 'hq-form-hint', text: 'From your syllabus, on one line. You can change it later.', attr: { role: 'status' } });
+    const x = cell(box, { key: 'syl:' + c.path, value: '', label: 'What makes up the grade', placeholder: 'Quizzes 20, Midterm 30, Finals 50', cls: 'hq-syl-in', commit: null });
+    const go = async () => {
+      const w = HQCore.parseWeights(x.value); if (!x.value.trim()) { x.focus(); return; }
+      if (w.problems.length) { why.setText(w.problems[0]); why.addClass('hq-warn-text'); x.focus(); return; }
+      if (box.hasClass('is-saving')) return; box.addClass('is-saving'); x.value = ''; x.dataset.hqDirty = '';
+      for (const p of w.parts) await createComponent(plugin, c.path, c.fm.course_code, p.name, p.weight / 100);
+    };
+    x.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopImmediatePropagation(); go(); } }, { capture: true });
+    box.createEl('button', { cls: 'hq-action is-primary', text: 'Add' }).addEventListener('click', go);
+    return;
+  }
+  gsec.createDiv({ cls: 'hq-form-hint', text: 'Items in the same part count equally. If your syllabus weighs them differently, give each its own part. "Total items" is how many there will be in all: without it, only the ones added here are counted.' });
   const wrap = gsec.createDiv({ cls: 'hq-cgrid-wrap' });
   const tbl = wrap.createDiv({ cls: 'hq-cgrid', attr: { role: 'table' } });
   const row = (cls) => tbl.createDiv({ cls: 'hq-cgrid-row' + (cls ? ' ' + cls : ''), attr: { role: 'row' } });
   const td = (r, cls, text, attr) => r.createDiv({ cls: 'hq-cgrid-cell' + (cls ? ' ' + cls : ''), text, attr: Object.assign({ role: 'cell' }, attr || {}) });
   const hr = row('is-head');
-  [['Component', '', ''], ['Weight', 'num', 'Share of the final grade'], ['Scored', 'num', 'Scored items / all items'], ['Average', 'num', 'Average score of scored items'], ['Projected', 'num', 'Average × weight: what this component adds to the projected grade'], ['Locked in', 'num', 'Points already earned: unscored items add nothing yet'], ['', 'act', '']].forEach(([t, k, tip]) => td(hr, k, t, { role: 'columnheader', title: tip || null }));
+  [['Part', '', ''], ['Weight', 'num', 'Share of the final grade'], ['Total items', 'num', 'How many there will be in all, from the syllabus. Optional.'], ['Drop lowest', 'num', 'How many of the lowest scores your teacher leaves out. Optional.'], ['Scored', 'num', 'Scored items / items added'], ['Average', 'num', 'Average of the scored items that count'], ['', 'act', '']].forEach(([t, k, tip]) => td(hr, k, t, { role: 'columnheader', title: tip || null }));
   for (const g of comps) {
     const cf = F.get(g.path) || {};
     const tr = row();
-    cell(td(tr, 'is-name'), { key: 'cname:' + g.path, value: compShort(g), label: 'Component name', commit: (s2) => renameComponent(plugin, g, s2) });
+    cell(td(tr, 'is-name'), { key: 'cname:' + g.path, value: compShort(g), label: 'Part of the grade', commit: (s2) => renameComponent(plugin, g, s2) });
     const wbox = td(tr, 'num hq-cell-unit');
     cell(wbox, { key: 'cweight:' + g.path, value: pctText(g.fm.weight), type: 'number', label: `Weight of ${compShort(g)} in percent`, col: 'cweight', cls: 'num', commit: (s2) => { const n = numOrNull(s2); if (s2.trim() !== '' && (n === null || n < 0)) { new Notice('Weight must be a number of percent, e.g. 25'); rerender(plugin); return; } return setFm(plugin, g.path, { weight: n === null ? null : Math.round((n / 100) * 1e6) / 1e6 }); } });
     wbox.createSpan({ cls: 'hq-unit', text: '%' });
+    for (const [prop, label, max] of [['expected_items', 'Total items in', 200], ['drop_lowest', 'Lowest scores dropped in', 50]])
+      cell(td(tr, 'num'), { key: `c${prop}:` + g.path, value: blank(g.fm[prop]) ? '' : String(g.fm[prop]), type: 'number', label: `${label} ${compShort(g)}, optional`, placeholder: prop === 'expected_items' ? String(cf.task_count || '–') : '0', col: prop, cls: 'num', commit: (s2) => { const n = numOrNull(s2); if (s2.trim() !== '' && !(Number.isInteger(n) && n >= 0 && n <= max)) { new Notice(`Type a whole number from 0 to ${max}`); rerender(plugin); return; } return setFm(plugin, g.path, { [prop]: n || null }); } });
     td(tr, 'num', `${cf.graded_count || 0}/${cf.task_count || 0}`);
     td(tr, 'num', cf.avg_score || '–');
-    td(tr, 'num', cf.graded_count ? cf.weighted_pts : '–');
-    td(tr, 'num', cf.task_count ? cf.actual_pts : '–');
     iconBtn(td(tr, 'act'), 'trash-2', `Delete ${compShort(g)}`, () => deleteComponent(plugin, g));
   }
   const ar = row('hq-cgrid-add');
-  const nIn = cell(td(ar, 'is-name'), { key: 'newcomp-name:' + c.path, value: '', label: 'New component name', placeholder: 'New component', commit: null });
+  const nIn = cell(td(ar, 'is-name'), { key: 'newcomp-name:' + c.path, value: '', label: 'New part of the grade', placeholder: 'New part', commit: null });
   const wb = td(ar, 'num hq-cell-unit');
-  const wIn = cell(wb, { key: 'newcomp-w:' + c.path, value: '', type: 'number', label: 'New component weight', placeholder: '%', cls: 'num', commit: null });
+  const wIn = cell(wb, { key: 'newcomp-w:' + c.path, value: '', type: 'number', label: 'Weight of the new part', placeholder: '%', cls: 'num', commit: null });
   wb.createSpan({ cls: 'hq-unit', text: '%' });
   td(ar, 'hq-cgrid-span');
   const doAdd = async () => {
@@ -294,17 +327,16 @@ function weightsTable(plugin, res, parent, c, comps, wsum, locked) {
     nIn.value = ''; wIn.value = ''; nIn.dataset.hqOrig = ''; wIn.dataset.hqOrig = ''; nIn.focus();
     await createComponent(plugin, c.path, c.fm.course_code, name, w === null ? null : w / 100);
   };
-  iconBtn(td(ar, 'act'), 'plus', 'Add component', doAdd);
+  iconBtn(td(ar, 'act'), 'plus', 'Add this part', doAdd);
   for (const i of [nIn, wIn]) i.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopImmediatePropagation(); doAdd(); } }, { capture: true });
   const ft = row('is-foot');
   td(ft, '', 'Total');
   const off = comps.length && Math.abs(wsum - 1) > 1e-6;
   td(ft, 'num' + (off ? ' hq-warn-text' : ''), comps.length ? `${Math.round(wsum * 100000) / 1000}%` : '–', off ? { title: 'Weights do not add up to 100%' } : {});
-  td(ft, 'hq-cgrid-span3');
-  td(ft, 'num', comps.length ? pct(locked) : '–');
+  td(ft, 'hq-cgrid-span');
   td(ft, 'act');
   if (off) gsec.createDiv({ cls: 'hq-form-hint hq-warn-text', text: `Weights add up to ${Math.round(wsum * 100000) / 1000}%, not 100%.` });
-  if (!comps.length) gsec.createDiv({ cls: 'hq-form-hint', text: 'No grade components yet. Add them from the syllabus in the last row (for example Quizzes 20).' });
+  if (!comps.length) gsec.createDiv({ cls: 'hq-form-hint', text: 'Nothing here yet. Add each part from the syllabus, for example Quizzes 20.' });
 }
 const pct = (x) => `${Math.round((Number(x) || 0) * 10000) / 100}%`;
 
@@ -333,10 +365,10 @@ function asmtRow(plugin, list, t, tf, today, opt = {}) {
   const pc = row.createDiv({ cls: 'hq-arow-pct' + (graded ? '' : est ? ' is-est' : wait ? ' is-wait' : ' is-empty') });
   if (graded) pc.setText(tf.percentage); else estimateCell(plugin, row, pc, t, est, wait);
   const estAdds = est && tf.weighting ? Math.round(est.frac * (parseFloat(tf.weighting) || 0) * 100) / 100 : null;
-  const adds = graded && tf.actual ? `${tf.actual} of the grade, locked in` : estAdds !== null ? `about ${estAdds.toFixed(2)}% if your estimate holds` : null;
+  const adds = graded && tf.actual ? `${tf.actual} to the grade` : estAdds !== null ? `about ${estAdds.toFixed(2)}% if your estimate holds` : null;
   const rem = row.createDiv({ cls: 'hq-arow-acts' });
   if (t.fm.remarks) { const r = rem.createSpan({ cls: 'hq-arow-remark', attr: { title: t.fm.remarks, 'aria-label': 'Has remarks' } }); setIcon(r, 'message-square'); }
-  moreButton(rem, `More for ${t.fm.title || 'assessment'}`, (m) => taskMenu(plugin, t, m, { inCourse: true }));
+  moreButton(rem, `More for ${t.fm.title || 'this'}`, (m) => taskMenu(plugin, t, m, { inCourse: true }));
   rowMenu(row, (m) => taskMenu(plugin, t, m, { inCourse: true }));
   const isUrl = /^https?:\/\//i.test(String(t.fm.submission || ''));
   // The panel shows only what the row does not: full date, letter, item worth, submission, remarks
@@ -350,7 +382,7 @@ function asmtRow(plugin, list, t, tf, today, opt = {}) {
       ['Your estimate', est ? `${estText(est)} (${fracPct(est.frac)}), not recorded` : null, { skip: !est }],
     ],
     body: t.fm.remarks || '',
-    actions: [['Edit', 'pencil', () => new AssessmentModal(plugin, { rec: t }).open()], ['Open note', 'file-text', () => plugin.open(t.path)]].concat(est ? [['Remove estimate', 'x', () => setEstimate(plugin, t, null)]] : []),
+    actions: [['Edit', 'pencil', () => new AssessmentModal(plugin, { rec: t }).open()]].concat(plugin.app.isMobile ? [[d ? 'Change date' : 'Add a date', 'calendar', () => changeTaskDate(plugin, t)], ['Delete', 'trash-2', () => deleteAssessments(plugin, [t])]] : []).concat([['Open note', 'file-text', () => plugin.open(t.path)]]).concat(est ? [['Remove estimate', 'x', () => setEstimate(plugin, t, null)]] : []),
   }), name);
 }
 
@@ -361,14 +393,14 @@ function slashMoves(raw, total) { raw.addEventListener('keydown', (e) => { if (e
 function quickAdd(plugin, list, c, comps) {
   const row = list.createDiv({ cls: 'hq-arow hq-qa' });
   const k = c.path;
-  const sel = row.createEl('select', { cls: 'dropdown hq-qa-comp', attr: { 'aria-label': 'Component for the new assessment', 'data-hq-key': 'qa-comp:' + k } });
+  const sel = row.createEl('select', { cls: 'dropdown hq-qa-comp', attr: { 'aria-label': 'Which part it counts in', 'data-hq-key': 'qa-comp:' + k } });
   // The heaviest component is never a safe guess: the first one is chosen, then remembered
   const last = store.get('qa-comp:' + k), known = comps.length === 1 ? comps[0].path : last && comps.some((g) => g.path === last) ? last : '';
-  if (!known) sel.createEl('option', { value: '', text: 'Component…' });
+  if (!known) sel.createEl('option', { value: '', text: 'Part…' });
   for (const g of comps) sel.createEl('option', { value: g.path, text: compShort(g) });
   sel.value = known;
   sel.addEventListener('change', () => store.set('qa-comp:' + k, sel.value));
-  const n = cell(row, { key: 'qa-name:' + k, value: '', label: `New assessment in ${c.fm.course_code}`, placeholder: 'New assessment', cls: 'hq-qa-name', commit: null });
+  const n = cell(row, { key: 'qa-name:' + k, value: '', label: `New graded work in ${c.fm.course_code}`, placeholder: 'Add quiz, essay, exam…', cls: 'hq-qa-name', commit: null });
   const d = cell(row, { key: 'qa-date:' + k, value: '', type: 'date', label: 'Date', cls: 'hq-qa-date', commit: null });
   const sc = row.createDiv({ cls: 'hq-arow-score' });
   const r = cell(sc, { key: 'qa-raw:' + k, value: '', type: 'number', label: 'Score', placeholder: 'score', cls: 'num', commit: null });
@@ -377,7 +409,7 @@ function quickAdd(plugin, list, c, comps) {
   slashMoves(r, tot);
   const go = async () => {
     const title = n.value.trim(); if (!title) { n.focus(); return; }
-    const g = comps.find((x) => x.path === sel.value); if (!g) { new Notice(`Choose which component ${title} belongs to`); sel.focus(); return; }
+    const g = comps.find((x) => x.path === sel.value); if (!g) { new Notice(`Choose which part ${title} counts in`); sel.focus(); return; }
     // "Out of" defaults to the last item's in this component
     const prev = plugin.records.tasks.filter((t) => first(t.fm.component) === g.path && Number(t.fm.total_score) > 0).sort((a, b) => String(b.fm.date || '').localeCompare(String(a.fm.date || '')))[0];
     const raw = numOrNull(r.value), total = numOrNull(tot.value) !== null ? numOrNull(tot.value) : raw !== null && prev ? Number(prev.fm.total_score) : null;
@@ -389,14 +421,14 @@ function quickAdd(plugin, list, c, comps) {
     toast(`Added ${title} to ${compShort(g)}`, async () => { if (plugin.app.vault.getAbstractFileByPath(f.path) !== f) throw new Error('that note is no longer there'); await trash(plugin, [f.path]); });
   };
   for (const i of [n, d, r, tot]) i.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopImmediatePropagation(); go(); } }, { capture: true });
-  const b = row.createDiv({ cls: 'hq-arow-acts' }); iconBtn(b, 'corner-down-left', 'Add assessment', go);
+  const b = row.createDiv({ cls: 'hq-arow-acts' }); iconBtn(b, 'corner-down-left', 'Add', go);
 }
 
 function deleteComponent(P, g) {
   const tasks = P.records.tasks.filter((t) => first(t.fm.component) === g.path);
   new ConfirmModal(P, {
-    title: `Delete ${compShort(g)}?`, danger: true, confirm: 'Delete component',
-    body: tasks.length ? [`Its ${tasks.length} assessments are kept, moved to "Not in a component", and stop counting toward the grade until you put them in another component.`] : ['The component note moves to the trash.'],
+    title: `Delete ${compShort(g)}?`, danger: true, confirm: 'Delete this part',
+    body: tasks.length ? [`Its ${plural(tasks.length, 'item is', 'items are')} kept under "Not part of the grade", and ${tasks.length === 1 ? 'stops' : 'stop'} counting until you choose another part.`] : ['Its note moves to the trash.'],
     note: 'Recoverable from the trash',
     run: async () => { for (const t of tasks) await setFm(P, t.path, { component: null }); await trash(P, [g.path]); new Notice(`Deleted ${compShort(g)}`); },
   }).open();

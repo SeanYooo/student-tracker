@@ -109,7 +109,7 @@ function page(fields) {
       'Academics/Data/Tasks/A.md': { title: 'Quiz 1', date: day(-10), course: link(CR), component: link(CP), done: true, raw_score: 9, total_score: 10 }, 'Academics/Data/Tasks/B.md': { title: 'Quiz 2', date: day(9), course: link(CR), component: link(CP), done: false, total_score: 10 } };
     const s = await setup({ add }), el = draw(s.P, 'home'), bars = cls(el, 'hq-ruler-bar');
     eq('every bar on the ruler has a height', [bars.length > 0, bars.every((x) => /%$/.test(x.style.height || ''))], [true, true]);
-    eq('half scored is half settled', T.termScored(s.P, s.P.records.courses), 0.5); eq('so the average is projected', T.avgSource(s.P, s.P.records.terms[0]) , 'Projected'); }
+    eq('half scored is half settled', T.termScored(s.P, s.P.records.courses), 0.5); eq('so the average is only so far', T.avgSource(s.P, s.P.records.terms[0]) , 'So far'); }
   // ---- found in review: each of these went wrong once ----
   { const W = `${X}T1.md`, s = await setup({ tx: [{ description: 'In', type: 'Savings Deposit', amount: 300, date: day(-9), savings_goal: link(G), category: null }, { description: 'Out', type: 'Savings Withdrawal', amount: 400, date: day(-5), savings_goal: link(G), category: null }] });
     const edit = async (v) => { const f = new T.TxnEditModal(s.P, s.P.records.transactions.find((t) => t.path === W)); f.msg = new stub.El('div'); Object.assign(f.v, v); await f._save(); return f.msg.text(); };

@@ -1,15 +1,41 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
+
+**Update every device before you use the tracker again.** The settings note has a new version. A device still on 0.2 stops and asks for the update instead of changing anything.
+
+### Added
+- **Setup takes two steps and ends with where you stand.** Say how your school grades, then add one course from one line of its syllabus, such as "Quizzes 20, Midterm 30, Finals 50". Money sets itself up when you add your first account.
+- **School setups.** Copy your grading scale, honors and term names as text for a classmate. Three are built in: UP Diliman, UK honours degrees, and Germany's 1.0 to 5.0, each with its source.
+- **Your degree, on Progress:** overall average, units finished, the average each honors line still needs, and every term. Counts transfer units and retakes the way you say your school does.
+- **Notes on each course.** Notes that link to a course are listed on it, the ones not reviewed first.
+- **Total items and Drop lowest** for each part of a grade.
+- **Final grades for a whole term** in one form.
+- **Other marks,** such as INC, P or a conditional grade, with what each one means.
+- Finished work can be hidden on the calendar.
+
+### Grades that were wrong
+- A course with only some of its minimums showed no grade even when Settings had the rest. It now uses those, so such a course may show a calculated grade and move your average.
+- Part of a grade counted as finished once every item added so far was scored. Say how many items there will be, and the rest stays open.
+- Minimums out of order, or for a grade not on your scale, gave a wrong grade without a word. They are now refused, and ones already in your notes show under Needs a look.
+- An official grade that is not on your scale left the average without notice. It is now named.
+- Weights typed as "30%", weights over 100% and units that can't be read now show under Needs a look.
+
+### Also fixed
+- Impossible dates, such as February 30, moved to the next month.
+- Some repeating bills could freeze Obsidian in time zones with summer time.
+- A transaction with a type the tracker doesn't know changed your balance. It is now left out and shown under Needs a look.
+- On a phone, task rows had no menu, and today's classes came after everything due.
 
 ### Changed
+- **Plainer words.** Cutoffs are now minimums, components are parts of the grade, locked in is earned, and projected is so far. The names in your notes are the same.
 - **Money opens with what needs you.** Bills sit beside the amount you can spend, late ones first, with **Mark paid** next to those due. Below, budgets take one line each and show the ones closest to their limit.
 - **Adding a transaction is quicker.** Amount and description come first. A description you have used before fills in its category and account, and Enter moves to whatever is still missing. A message names the field that needs you, and a saved transaction can be undone.
 - **Categories and accounts open their transactions.** Transactions can also be filtered by category, and search takes several words, amounts and dates.
 - **Budget limits are edited in place.** Press a limit, type, and Enter moves to the next one. Categories without a limit have their own list.
-- **Scores to enter come first.** Each course opens its scores with the ones you are waiting on, Tasks lists them above later work, and Home links straight to them.
-- **A new assessment asks for its component**, so nothing is filed under the wrong one or left out of the grade by accident.
-- **Grades say what they rest on.** The term average is marked projected until everything is scored, and a course without all its cutoffs shows its percentage and names the missing one.
+- **Work waiting for a score comes first.** Each course opens its scores with the ones you are waiting on, Tasks lists them above later work, and Home links straight to them.
+- **New graded work asks which part it counts in**, so nothing is left out of the grade by accident.
+- **Grades say what they rest on.** A grade says how much of the course it is based on, and a course without all its minimums shows its percentage and names the missing one.
 - On a phone, the Money menu is one row that scrolls, and each course shows how many scores it is waiting for.
 - Entering a first score also ticks the work as done.
 

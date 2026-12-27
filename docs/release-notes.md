@@ -1,17 +1,13 @@
 > [!WARNING]
-> **Coming from 0.1? Update every device before you use the tracker again.** One device still running 0.1 can blank or change the grades on all of them.
->
-> 1. Back up first: on the computer you use most, close Obsidian and copy your vault folder. Do this before you open Obsidian on any other device.
-> 2. On every device, phone included, turn Student Tracker off in **Settings → Community plugins** and let them finish syncing.
-> 3. Follow the [update steps](https://github.com/SeanYooo/student-tracker#updating-from-01).
-> 4. Turn Student Tracker back on only when every device says 0.2.0.
+> **Update every device before you use the tracker again.**
+> Coming from 0.2, a device you have not updated stops and asks for the update; nothing changes. Coming from 0.1, it can blank your grades, so back up and follow the [update steps](https://github.com/SeanYooo/student-tracker#updating).
 
-- One settings note, so all your devices work out the same grades
-- Works in a vault you already have
-- What you can spend per day until your next allowance
-- Class times and absences
-- One-tap repeat expenses, and to-dos on Tasks
-- A new look for every page, on desktop and phone
+- Setup takes two steps and ends with where you stand
+- Copy your school's grading setup for a classmate, or start from a built-in one
+- Your whole degree: overall average, units finished, and what honors still need
+- Lecture notes on each course, the ones to review first
+- Grades handle dropped scores, work still to come, retakes, incompletes and pass/fail
+- Wrong or contradictory grade minimums are caught instead of giving a wrong grade
 
 **On phones:** tested in Obsidian's phone view on a computer, not yet on a real phone. Please [report anything that looks wrong](https://github.com/SeanYooo/student-tracker/issues).
 

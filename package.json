@@ -1,0 +1,13 @@
+{
+  "name": "student-tracker",
+  "version": "0.3.0",
+  "private": true,
+  "description": "An Obsidian plugin for grades, coursework and money. No dependencies: this file only names the commands.",
+  "license": "MIT",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "build": "sh plugin/build.sh",
+    "test": "node plugin/test/run.js",
+    "check": "node plugin/test/check_build.js"
+  }
+}

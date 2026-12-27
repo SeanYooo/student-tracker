@@ -50,7 +50,7 @@ async function drawAll(plugin, label, expectText) {
     await T.loadSample(plugin);
     await plugin.recompute();
     const R = plugin.records;
-    ok(`${preset}: sample loaded`, R.courses.length === 3 && R.tasks.length > 10 && R.transactions.length > 10 && R.accounts.length === 3, JSON.stringify(Object.fromEntries(Object.entries(R).map(([k, v]) => [k, v.length]))));
+    ok(`${preset}: sample loaded`, R.courses.length === 6 && R.terms.length === 2 && R.tasks.length > 10 && R.transactions.length > 10 && R.accounts.length === 3, JSON.stringify(Object.fromEntries(Object.entries(R).map(([k, v]) => [k, v.length]))));
     ok(`${preset}: every sample note is marked`, T.sampleFiles(plugin).length === vault.files().filter((f) => f.path.includes('/Data/')).length);
     const term = plugin.result.terms[0];
     ok(`${preset}: sample term has an average`, term && term.average !== null, JSON.stringify(term));

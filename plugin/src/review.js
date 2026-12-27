@@ -67,7 +67,7 @@ function reviewPointer(plugin, parent, res, scope) {
   if (wait) { const s = p.createEl('a', { href: '#', cls: 'hq-clickable', text: wait.title }); s.addEventListener('click', (e) => { e.preventDefault(); goScores(plugin); }); }
   if (!n) return true;
   if (wait) p.appendText(', and ');
-  const a = p.createEl('a', { href: '#', text: `${n} ${more}${n === 1 ? 'thing' : 'things'} to review` });
+  const a = p.createEl('a', { href: '#', text: `${n} ${more}${n === 1 ? 'thing' : 'things'} to check` });
   openLink(plugin, a, 'Review.md');
   return true;
 }
@@ -80,8 +80,9 @@ function decisions(plugin, res, scope) {
   if (scope !== 'fin') {
     const odd = R.tasks.filter((t) => !blank(t.fm.raw_score) && !HQCore.isScored(t.fm));
     if (odd.length) out.push({ sev: 'warning', scope: 'acad', affects: 'avg', short: `${plural(odd.length, 'score')} not counted`, title: `${plural(odd.length, 'score')} can’t be read`, note: 'A score needs a plain number, and a number for what it is out of. Until then it is left out of the grade.', links: odd.map((t) => [taskLabel(t), t.path]) });
+    out.push(...gradeSetupIssues(plugin, res));
     const wait = R.tasks.filter((t) => blank(t.fm.raw_score) && needsScore(plugin, t) && taskInActiveTerm(plugin, t)).sort((a, b) => String(a.fm.date || '').localeCompare(String(b.fm.date || '')));
-    if (wait.length) out.push({ sev: 'warning', scope: 'acad', kind: 'awaiting', affects: 'avg', short: `${wait.length} ${wait.length === 1 ? 'score' : 'scores'} not entered`, title: `${plural(wait.length, 'score')} to enter`, note: 'Finished work without a score is left out of the grade.', links: wait.map((t) => [taskLabel(t), t.path]) });
+    if (wait.length) out.push({ sev: 'warning', scope: 'acad', kind: 'awaiting', affects: 'avg', short: `waiting for ${plural(wait.length, 'score')}`, title: `Waiting for ${plural(wait.length, 'score')}`, note: 'Work you finished. It is left out of the grade until you type the score.', links: wait.map((t) => [taskLabel(t), t.path]) });
   }
   if (!scope && (plugin.conflicts || []).length) out.push({ sev: 'warning', scope: 'all', title: `${plugin.conflicts.length} synced ${plugin.conflicts.length === 1 ? 'copy is' : 'copies are'} not counted`, note: 'Your sync tool saved two versions of a note. Keep the right one and delete the other.', links: plugin.conflicts.map((p) => [p.split('/').pop().replace(/\.md$/, ''), p]) });
   if (scope !== 'acad') {
@@ -104,10 +105,32 @@ function decisions(plugin, res, scope) {
     // Used up exactly (rent, paid) needs nothing from you, and Budget says so
     const near = nowIs(HQCore.BUDGET.NEAR).filter((c) => !usedUp((F.get(c.path) || {}).spent_this_month || 0, Number(c.fm.monthly_limit)));
     if (near.length) out.push({ sev: 'warning', scope: 'fin', title: `Near the limit: ${near.map((c) => `${c.fm.category} ${Math.round(F.get(c.path).spent_this_month / Number(c.fm.monthly_limit) * 100)}%`).join(', ')}`, path: 'Finance/Budget.md' });
-    if (d.free_to_spend < 0) out.push({ sev: 'error', urgent: true, scope: 'fin', title: `Free to spend is negative (${money(d.free_to_spend)})`, path: 'Finance/Accounts.md' });
+    if (d.free_to_spend < 0) out.push({ sev: 'error', urgent: true, scope: 'fin', title: d.set_aside > 0.004 ? `Goals hold ${money(-d.free_to_spend)} more than you have` : `Your accounts are ${money(-d.free_to_spend)} below zero`, path: 'Finance/Accounts.md' });
   }
   const rank = { error: 0, warning: 1, info: 2 };
   return out.sort((a, b) => rank[a.sev] - rank[b.sev]);
+}
+
+// Numbers typed into a note that the grade cannot use. Left alone they would quietly give a wrong grade or none.
+function gradeSetupIssues(plugin, res) {
+  const R = plugin.records, out = [], g = grading(), nm = (c) => c.fm.course_code || baseName(c.path), live = (c) => c.fm.status !== 'Withdrawn', bad = (v) => !blank(v) && !(isFinite(Number(v)) && Number(v) >= 0);
+  const push = (title, note, links, extra) => out.push(Object.assign({ sev: 'warning', scope: 'acad', affects: 'avg', short: title, title, note, links }, extra));
+  const scale = HQCore.scaleProblems(g);
+  if (scale.length) push('Your grading scale contradicts itself', `${scale[0]} Fix it in Settings, Student Tracker.`, []);
+  const cuts = R.courses.filter((c) => live(c) && blank(c.fm.official_grade) && HQCore.cutoffProblems(c.fm.cutoffs, g).length);
+  if (cuts.length) push(`${plural(cuts.length, 'course has', 'courses have')} grade minimums that don’t work`, HQCore.cutoffProblems(cuts[0].fm.cutoffs, g)[0], cuts.map((c) => [nm(c), c.path]));
+  const us = R.courses.filter((c) => bad(c.fm.units));
+  if (us.length) push(`${unitWord() === 'unit' ? 'Units' : 'Credits'} that can’t be read`, 'Type a plain number, such as 3. Until then the course is left out of the average.', us.map((c) => [`${nm(c)}: ${c.fm.units}`, c.path]));
+  const ws = R.components.filter((x) => bad(x.fm.weight));
+  if (ws.length) push('Weights that can’t be read', 'In the note a weight is a share of 1, so 20% is 0.2. It is easier to type it with Edit weights on the course.', ws.map((x) => [`${baseName(x.path)}: ${x.fm.weight}`, first(x.fm.course) || x.path]));
+  // More than the whole course: a weight typed as 20 instead of 0.2, or a part listed twice
+  const heavy = R.courses.filter((c) => live(c) && blank(c.fm.official_grade) && compsOf(plugin, c.path).reduce((a, x) => a + (Number(x.fm.weight) || 0), 0) > 1 + 1e-6);
+  if (heavy.length) push(`Weights add up to more than 100%`, 'The grade is wrong until they add up to 100%.', heavy.map((c) => [nm(c), c.path]));
+  const neg = R.tasks.filter((t) => Number(t.fm.raw_score) < 0);
+  if (neg.length) push(`${plural(neg.length, 'score is', 'scores are')} below zero`, 'It lowers the average. Type the points earned.', neg.map((t) => [taskLabel(t), t.path]));
+  const odd = R.courses.filter((c) => { const o = c.fm.official_grade; if (blank(o)) return false; const v = HQCore.gradeValue(o, g); return !v.counts && !v.dropped && !knownMark(o); });
+  if (odd.length) push(`${plural(odd.length, 'official grade is', 'official grades are')} not on your scale`, `Not counted in your ${avgName()}. Fix the grade, or add it to Other marks in Settings.`, odd.map((c) => [`${nm(c)}: ${c.fm.official_grade}`, c.path]));
+  return out;
 }
 
 RENDER.review = function (el, plugin, res) {
@@ -131,10 +154,10 @@ RENDER.review = function (el, plugin, res) {
 };
 // Straight to the form that fixes it, not to the note's raw properties. ⌘-click still opens the note.
 function fixLink(plugin, parent, text, path) {
-  const R = plugin.records, t = R.tasks.find((x) => x.path === path), x = !t && R.transactions.find((r) => r.path === path), a = !t && !x && R.accounts.find((r) => r.path === path);
-  if (!t && !x && !a) return noteLink(plugin, parent, text, path);
+  const R = plugin.records, t = R.tasks.find((x) => x.path === path), crs = !t && R.courses.find((r) => r.path === path), x = !t && R.transactions.find((r) => r.path === path), a = !t && !x && R.accounts.find((r) => r.path === path);
+  if (!t && !x && !a && !crs) return noteLink(plugin, parent, text, path);
   const l = parent.createEl('a', { text, href: '#', cls: 'hq-item-text' });
-  editLink(plugin, l, path, () => (t ? new AssessmentModal(plugin, { rec: t }).open() : x ? new TxnEditModal(plugin, x).open() : showTxnsFor(plugin, path)));
+  editLink(plugin, l, path, () => (t ? new AssessmentModal(plugin, { rec: t }).open() : crs ? openCourse(plugin, path) : x ? new TxnEditModal(plugin, x).open() : showTxnsFor(plugin, path)));
   return l;
 }
 function reviewRow(plugin, list, it, hidden) {
@@ -143,14 +166,14 @@ function reviewRow(plugin, list, it, hidden) {
   if (it.urgent) t.createSpan({ cls: 'hq-urgent-dot', attr: { role: 'img', 'aria-label': 'Urgent', title: 'Urgent' } });
   if (it.path) openLink(plugin, t.createEl('a', { href: '#', text: it.title }), it.path); else t.createSpan({ text: it.title });
   if (it.note) main.createDiv({ cls: 'hq-ritem-note', text: it.note });
-  if (it.links) {
+  if (it.links && it.links.length) {
     const l = main.createDiv({ cls: 'hq-ritem-links' });
     it.links.slice(0, 8).forEach(([x, p]) => fixLink(plugin, l, x, p));
     if (it.links.length > 8) l.createSpan({ text: `and ${it.links.length - 8} more` });
   }
   const acts = row.createDiv({ cls: 'hq-ritem-acts' });
   if (!hidden) {
-    if (it.kind === 'awaiting') actionButton(acts, 'Enter scores', null, () => goScores(plugin));
+    if (it.kind === 'awaiting') actionButton(acts, 'Add scores', null, () => goScores(plugin));
     for (const [label, run] of (it.fixes || []).slice(0, 1)) actionButton(acts, label, null, run);
   }
   const b = acts.createEl('button', { cls: 'hq-link-btn', text: hidden ? 'Show again' : 'Hide', attr: { 'aria-label': `${hidden ? 'Show again' : 'Hide'}: ${it.title}`, title: hidden ? 'Put it back in the list' : it.kind ? 'Comes back if the list grows to about twice its size' : 'Comes back if anything about it changes' } });
@@ -158,15 +181,17 @@ function reviewRow(plugin, list, it, hidden) {
 }
 
 // =====================================================================
-// Academics ("Compare courses"): the term average, then every course on
+// Academics ("Progress"): the term average, then every course on
 // one scale. These replace the older versions of the same sections.
 // =====================================================================
 RENDER['acad-strip'] = function (el, plugin, res) {
+  degreeSection(plugin, res, el);
   const t = activeTerm(plugin, res); if (!t) return;
+  el = el.createEl('section', { cls: 'hq-group' }); head(el, 'This term');
   const nEst = estimatesInTerm(plugin, t.path).length, st = nEst ? simulate(plugin, res).terms.find((x) => x.path === t.path) : null;
   if (t.average === null) { el.createDiv({ cls: 'hq-say', text: `No course has a grade yet. The term ${avgName()} appears after your first score.` }); return; }
   const p = el.createDiv({ cls: 'hq-big', text: `${fmtAvg(t.average)} ` }); p.createSpan({ cls: 'hq-big-unit', text: `term ${avgName()}` });
-  const say = [`${avgSource(plugin, t)}, from ${plural(t.graded_units, 'graded unit')}.`];
+  const say = [`${avgSource(plugin, t)}, from ${plural(t.graded_units, `graded ${unitWord()}`)}.`];
   if (honorsOn() && t.honors) say.push(`${t.honors}.`);
   if (honorsOn() && t.next_name) say.push(`${t.gap} away from ${t.next_name}.`);
   if (st && st.average !== null) say.push(`${fmtAvg(st.average)} with your ${nEst === 1 ? 'estimate' : 'estimates'}.`);
@@ -184,7 +209,7 @@ RENDER['course-ledger'] = function (el, plugin, res) {
   // Weakest first by grade. If one scored course has no grade letter, they are only comparable by percentage.
   const lacks = list.some(({ c, f }) => !off(c) && f.live_grade && blank(f.final_grade)), scored = (x) => (x.f.live_grade || !blank(x.f.final_grade) ? 0 : 1);
   list.sort((a, b) => off(a.c) - off(b.c) || scored(a) - scored(b) || (lacks ? 0 : weakFirst(a.f.grade_points, b.f.grade_points)) || (Number(a.f.live_pct) || 0) - (Number(b.f.live_pct) || 0));
-  if (!list.length) { emptyState(el, R.courses.length ? 'No courses in the active term yet.' : 'No courses yet.', ['Open Courses', () => plugin.open('Academics/Courses.md')]); return; }
+  if (!list.length) { emptyState(el, R.courses.length ? 'No courses in the current term yet.' : 'No courses yet.', ['Open Courses', () => plugin.open('Academics/Courses.md')]); return; }
   const sec = el.createEl('section', { cls: 'hq-group hq-cmp' });
   head(sec, 'Courses', { note: list.length > 1 ? 'weakest first' : null });
   for (const { c, f } of list) {
@@ -194,22 +219,22 @@ RENDER['course-ledger'] = function (el, plugin, res) {
     const who = r.createDiv({ cls: 'hq-cmp-who' }), a = who.createEl('a', { href: '#', cls: 'hq-cmp-name', attr: { 'aria-label': `Open ${code}` } }); courseDot(a, code, c.path);
     if (c.fm.course_title) a.createSpan({ text: c.fm.course_title });
     a.addEventListener('click', (e) => { e.preventDefault(); openCourse(plugin, c.path); });
-    who.createDiv({ cls: 'hq-quiet', text: [off(c) ? 'Withdrawn' : null, blank(c.fm.units) ? 'No units yet' : plural(Number(c.fm.units), 'unit'), official ? 'official grade' : graded && !isPctGrading() ? `${f.live_grade} projected` : graded ? 'projected' : 'nothing scored yet'].filter(Boolean).join(', ') });
+    who.createDiv({ cls: 'hq-quiet', text: [off(c) ? 'Withdrawn' : null, blank(c.fm.units) ? `No ${unitWord()}s yet` : units(Number(c.fm.units)), official ? 'official grade' : graded && !isPctGrading() ? `${f.live_grade} so far` : graded ? 'so far' : 'no scores yet'].filter(Boolean).join(', ') });
     const st = r.createDiv({ cls: 'hq-cmp-stand' });
     if (off(c)) continue;
     if (p && p.locked !== null) {
-      const b = st.createDiv({ cls: 'hq-cmp-bar', attr: { role: 'img', 'aria-label': `${pct(p.locked)} locked in, ${pct(p.open)} still open, ${pct(p.lost)} lost` } });
+      const b = st.createDiv({ cls: 'hq-cmp-bar', attr: { role: 'img', 'aria-label': `${pct(p.locked)} earned, ${pct(p.open)} still open, ${pct(p.lost)} missed` } });
       for (const [k, x] of [['is-locked', p.locked], ['is-open', p.open]]) if (x > 0.0005) b.createSpan({ cls: 'hq-gb-part ' + k }).style.width = `${Math.min(100, x * 100).toFixed(2)}%`;
     }
     st.createDiv({ cls: 'hq-quiet', text: official ? 'Final' : (p && p.locked === null && p.note) || nextGradeText(plugin, res, c) });
   }
-  sec.createDiv({ cls: 'hq-cap', text: 'Each bar is the whole grade. Solid is locked in, striped is still open, empty is lost.' });
+  sec.createDiv({ cls: 'hq-cap', text: 'Each bar is the whole grade. Solid is earned, striped is still open, empty is missed.' });
 };
 // "B needs an average of 87.3% on the rest", from the same target the Courses page shows
 function nextGradeText(plugin, res, c) {
   const T = targetMath(plugin, res, c, compsOf(plugin, c.path)), x = T && T.pick, est = T && T.useEst ? ', counting your estimates' : '';
   if (!T) return '';
-  if (!x) return isPctGrading() ? '' : 'Add grade cutoffs to see what each grade needs';
+  if (!x) return isPctGrading() ? '' : 'Add grade minimums to see what each grade needs';
   if (T.done) return 'Everything is scored';
   const what = isPctGrading() ? 'Passing' : x.l;
   if (x.r <= 0) return `${what} is already yours${est}`;

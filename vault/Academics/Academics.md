@@ -5,7 +5,6 @@ cssclasses: [hq-page, hq-acad, wide]
 header
 title: Academics
 subtitle: {term}
-actions: task
 ```
 
 ```tracker

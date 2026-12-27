@@ -12,7 +12,7 @@ actions: course
 acad-manager
 ```
 
-> [!summary]- Every course, component and term as a table
+> [!summary]- Every course, part of a grade and term as a table
 > ![[Courses.base#Courses]]
 > ![[Grade Components.base#All Components]]
 > ![[Terms.base#All Terms]]

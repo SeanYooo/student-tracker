@@ -4,7 +4,7 @@
  * settings, formatting and first-run setup live in settings.js.
  */
 'use strict';
-const { Plugin, Modal, Menu, Notice, Setting, MarkdownRenderChild, MarkdownView, TFile, normalizePath, debounce, setIcon, parseYaml } = require('obsidian');
+const { Plugin, Modal, FuzzySuggestModal, Menu, Notice, Setting, MarkdownRenderChild, MarkdownView, TFile, normalizePath, debounce, setIcon, parseYaml } = require('obsidian');
 
 const DB = {
   tasks: 'Academics/Data/Tasks', courses: 'Academics/Data/Courses', components: 'Academics/Data/Grade Components',
@@ -23,7 +23,7 @@ const RELATIONS = {
   tasks: ['course', 'component'], courses: ['term'], components: ['course'],
   transactions: ['category', 'account', 'to_account', 'savings_goal'], bills: ['pay_from', 'budget_category'],
 };
-const TXN_TYPES = ['Expense', 'Income', 'Transfer', 'Refund', 'Savings Deposit', 'Savings Withdrawal'];
+const TXN_TYPES = HQCore.TXN_TYPES;
 
 function linkTarget(v) {
   if (typeof v !== 'string') return null;
@@ -47,7 +47,7 @@ module.exports = class StudentTrackerPlugin extends Plugin {
     this.share = { state: 'starting', problems: [], pending: null, text: null };
     this.conflicts = [];
     this.MenuClass = Menu; // for the test scripts, which check menu contents without showing them
-    await whatIfInit(this);
+    whatIfInit(this);
 
     this.registerMarkdownCodeBlockProcessor('tracker', (src, el, ctx) => {
       const [kind, ...rest] = src.trim().split('\n');
@@ -95,12 +95,16 @@ module.exports = class StudentTrackerPlugin extends Plugin {
       fab();
       toReading(this.app.workspace.getActiveFile());
       calendarMenus(this);
+      await whatIfLoad(this);
       this.records = this.collect();
       const relevant = (f) => f && f.path && (Object.values(DB).some((d) => f.path.startsWith(d + '/')) || f.path === DASHBOARD || f.path === pagePath(this, 'Inbox.md'));
       const shared = (f) => { if (f && f.path === SHARED_PATH) shareChanged(this); };
       for (const ev of ['create', 'modify', 'delete']) this.registerEvent(this.app.vault.on(ev, shared));
       this.registerEvent(this.app.vault.on('rename', (f, old) => { if (old === SHARED_PATH || (f && f.path === SHARED_PATH)) shareChanged(this); }));
       this.registerEvent(this.app.metadataCache.on('changed', (f) => { if (!relevant(f)) return; if (this.writing) this.missed = true; else this.queue(); }));
+      // Your own notes change nothing in the figures; only the list on Courses is drawn again
+      const redrawNotes = debounce(() => { for (const v of this.views) if (v.kind === 'acad-manager') v.render(); }, 500, true);
+      this.registerEvent(this.app.metadataCache.on('resolve', (f) => { if (f && f.path && isOwnNote(f.path)) redrawNotes(); }));
       this.registerEvent(this.app.vault.on('delete', (f) => { if (relevant(f)) this.queue(); }));
       this.registerEvent(this.app.vault.on('rename', (f, old) => { if (relevant(f) || Object.values(DB).some((d) => old.startsWith(d + '/'))) this.queue(); }));
       // Date-dependent values (Days Left, Next Due, This Month...) roll over at midnight.
@@ -218,6 +222,7 @@ module.exports = class StudentTrackerPlugin extends Plugin {
     while (this.app.vault.getAbstractFileByPath(p)) p = normalizePath(`${dir}/${fileSafe(base)} (${i++}).md`);
     const yaml = ['---', ...lines.map(([k, v]) => (v === null || v === undefined || v === '' ? `${k}:` : `${k}: ${yamlValue(v)}`)), '---', ''].join('\n');
     const f = await this.app.vault.create(p, yaml);
+    if (this.madeNow) this.madeNow.push(p); // setup takes these back if it stops halfway
     return f;
   }
   linkTo(rec, label) { return `[[${rec.path.replace(/\.md$/, '')}|${label}]]`; }
@@ -374,7 +379,7 @@ function navItem(plugin, parent, label, path, active, cls) {
 // What the Add button offers, most likely first
 function addChoices(section) {
   const more = { Courses: ['assessment', 'course'], Money: ['income', 'transfer', 'bill', 'goal', 'account', 'category'] }[section] || [];
-  return section === 'Money' ? ['expense', ...more, 'task'] : section === 'Courses' ? [...more, 'task', 'expense'] : section === 'Home' ? ['task', 'expense', 'assessment', 'income'] : ['task', 'expense', ...more];
+  return section === 'Money' ? ['expense', ...more, 'task'] : section === 'Courses' ? [...more, 'task', 'expense'] : section === 'Home' ? ['task', 'expense', 'income'] : ['task', 'expense', ...more];
 }
 // Phone: one Add button above Obsidian's toolbar. It belongs to the pane, not to a section,
 // because Obsidian takes sections off the page while they are scrolled out of view.
@@ -408,17 +413,13 @@ function tuckAdd(e) {
   if (y < 24 || end) f.removeClass('is-away'); else if (Math.abs(y - was) < 6) return; else f.toggleClass('is-away', y > was);
   f.dataset.hqY = String(y);
 }
-function openCalendar(plugin) {
-  const cmds = Object.values(plugin.app.commands.commands || {});
-  const c = cmds.find((x) => /full-calendar/i.test(x.id) && /open.*(calendar)?$/i.test(x.name) && !/sidebar/i.test(x.name)) || cmds.find((x) => /full-calendar/i.test(x.id) && /open/i.test(x.name));
-  if (c) plugin.app.commands.executeCommandById(c.id); else plugin.open('Academics/Calendar.md');
-}
+function openCalendar(plugin) { plugin.open('Academics/Calendar.md'); }
 const ACTIONS = {
   task: ['Add task', 'plus', (p) => new TaskModal(p).open()],
   transaction: ['Add transaction', 'plus', (p) => new TransactionModal(p).open()],
   bill: ['Add bill', 'plus', (p) => new BillModal(p).open()],
   goal: ['Add goal', 'plus', (p) => new GoalModal(p).open()],
-  calendar: ['Reschedule', 'calendar-days', (p) => openCalendar(p)], // opens Full Calendar, where tasks can be dragged to new dates
+  calendar: ['Reschedule', 'calendar-days', (p) => openCalendar(p)],
   expense: ['Add expense', 'plus', (p) => new PrefilledTxnModal(p, { type: 'Expense', date: todayStr() }, 'Add expense').open()],
   income: ['Add income', 'plus', (p) => new PrefilledTxnModal(p, { type: 'Income', date: todayStr() }, 'Add income').open()],
   transfer: ['Move between accounts', 'arrow-right-left', (p) => new PrefilledTxnModal(p, { type: 'Transfer', date: todayStr() }, 'Transfer').open()],
@@ -509,7 +510,8 @@ const RENDER = {
     let subtitle = opts.subtitle && !OLD_SUBTITLES.has(opts.subtitle.trim()) ? fill(opts.subtitle) : '';
     if (/\{status\}/.test(opts.title || '') && !subtitle && !blind) subtitle = homeHeadline(plugin, res).sub;
     if (path === 'Finance/Finance Overview.md' && title === 'Finance') title = 'Money';
-    if (path === 'Academics/Academics.md' && title === 'Academics') title = 'Compare courses';
+    if (path === 'Academics/Academics.md' && title === 'Academics') { title = 'Progress'; subtitle = ''; }
+    if (path === 'Review.md' && title === 'Review') title = 'Needs a look';
     if (path === 'Academics/Courses.md' && title === 'Courses' && !blind) { const h = coursesHeadline(plugin, res); title = h.title; subtitle = subtitle || h.sub; }
     txt.createEl('h1', { cls: 'hq-title', text: title });
     if (subtitle && subtitle !== title) txt.createDiv({ cls: 'hq-subtitle', text: subtitle });

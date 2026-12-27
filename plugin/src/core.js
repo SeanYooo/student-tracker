@@ -17,16 +17,17 @@ function parseDate(v) {
   if (!v) return null;
   if (v instanceof Date) return v;
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(v));
-  return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null;
+  if (!m) return null;
+  const d = new Date(+m[1], +m[2] - 1, +m[3]);
+  return d.getMonth() === +m[2] - 1 && d.getDate() === +m[3] ? d : null; // 31 February is no date, not 3 March
 }
 const pad = (n) => String(n).padStart(2, '0');
 const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const ym = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
 const startOfDay = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
-// Whole days, truncated toward zero (used where both dates are midnights)
-const daysBetween = (a, b) => Math.trunc((a - b) / DAY);
 // Calendar days from b's date to a's date, ignoring the time of day (and safe across DST changes)
 const dayDiff = (a, b) => Math.round((startOfDay(a) - startOfDay(b)) / DAY);
+const daysBetween = dayDiff;
 function addDays(d, n) { const r = new Date(d); r.setDate(r.getDate() + n); return r; }
 // Add months, clamping to the last day of the target month (Jan 31 + 1 month = Feb 28)
 function addMonths(d, n) {
@@ -96,24 +97,66 @@ const GRADING_PRESETS = {
 };
 // "Custom" starts as a copy of a preset; the user edits the rows in Settings.
 
-// A course's own cutoffs, typed as text: "A 93, B+ 87, B 81". Blank means the grading system's defaults.
-function parseCutoffs(text) {
-  const out = {};
-  for (const part of String(text || '').split(/[,;\n]/)) {
-    const m = /^\s*([^\s:=]+)\s*[:=]?\s*(-?\d+(?:\.\d+)?)\s*%?\s*$/.exec(part);
-    if (m) out[m[1]] = Number(m[2]);
+// A course's own minimums, typed as text: "A 93, B+ 87, B 81". Blank means the grading system's defaults.
+// With the grading system at hand, labels that contain spaces ("Upper Second 60") are read too.
+function readCutoffs(text, grading) {
+  const map = {}, problems = [], rows = grading ? grading.scale : [];
+  const same = (a, b) => a.toUpperCase() === b.toUpperCase() || (realNum(a) && realNum(b) && Number(a) === Number(b));
+  for (const raw of String(text || '').split(/[,;\n]/)) {
+    const part = raw.trim(); if (!part) continue;
+    const m = /^(.+?)\s*(?:[:=]\s*|\s)(-?\d+(?:\.\d+)?)\s*%?$/.exec(part);
+    if (!m) { problems.push(`"${part}" should look like "${rows.length ? rows[0].label : 'A'} 93".`); continue; }
+    const row = rows.find((r) => same(r.label, m[1].trim())), label = row ? row.label : m[1].trim();
+    if (map[label] !== undefined) problems.push(`"${label}" is listed twice.`);
+    map[label] = Number(m[2]);
+    if (grading && !row) problems.push(`"${label}" is not a grade on your scale.`);
+    else if (row && row === rows[rows.length - 1]) problems.push(`"${label}" is the failing grade, so it needs no minimum.`);
+  }
+  return { map, problems };
+}
+const parseCutoffs = (text, grading) => readCutoffs(text, grading).map;
+// Minimums must be between 0 and 100 and go down from the best grade to the lowest
+function orderProblems(rows, mins) {
+  const out = []; let last = null;
+  rows.forEach((r, i) => {
+    const m = mins[i]; if (m === null || m === undefined) return;
+    if (m < 0 || m > 100) out.push(`The minimum for ${r.label} should be between 0 and 100.`);
+    if (last && m >= last.m) out.push(`${r.label} (${m}) should be lower than ${last.label} (${last.m}).`);
+    last = { label: r.label, m };
+  });
+  return out;
+}
+// What is wrong with a course's own minimums, in words. Empty when they can be used.
+function cutoffProblems(text, grading) {
+  if (grading.kind === 'percentage' || isBlank(text)) return [];
+  const { map, problems } = readCutoffs(text, grading), rows = grading.scale.slice(0, -1);
+  return problems.concat(orderProblems(rows, rows.map((r) => (map[r.label] === undefined ? null : map[r.label]))));
+}
+// What is wrong with the grading scale itself: minimums or grade points out of order
+function scaleProblems(grading) {
+  if (grading.kind === 'percentage') return [];
+  const rows = grading.scale.filter((r) => r.label), out = orderProblems(rows.slice(0, -1), rows.slice(0, -1).map((r) => (realNum(r.min) ? Number(r.min) : null)));
+  for (let i = 1; i < rows.length; i++) {
+    const a = Number(rows[i - 1].points), b = Number(rows[i].points);
+    if (grading.higherIsBetter === false ? b < a : b > a) { out.push(`${rows[i].label} is worth more than ${rows[i - 1].label}, which is listed above it. List grades from best to worst.`); break; }
   }
   return out;
 }
 function formatCutoffs(map, grading) {
   return grading.scale.slice(0, -1).filter((r) => map[r.label] !== undefined).map((r) => `${r.label} ${map[r.label]}`).join(', ');
 }
-// The minimum percentage for each grade except the failing one: the course's own, else the defaults.
-// A course that lists its own cutoffs uses only those; a grade it leaves out has no known minimum.
+// The minimum percentage for each grade except the failing one. A course's own minimums come first.
+// A grade the course leaves out uses the default, but only where the default fits between the course's
+// own minimums: with "A 80" typed and a usual A- of 90, the A- is unknown, not 90.
 function cutoffsFor(courseFm, grading) {
-  const own = parseCutoffs(courseFm && courseFm.cutoffs);
-  const useOwn = Object.keys(own).length > 0;
-  return grading.scale.slice(0, -1).map((r) => (useOwn ? (own[r.label] !== undefined ? own[r.label] : null) : (isFinite(Number(r.min)) && r.min !== null && r.min !== '' ? Number(r.min) : null)));
+  const own = parseCutoffs(courseFm && courseFm.cutoffs, grading), rows = grading.scale.slice(0, -1);
+  const mine = rows.map((r) => (own[r.label] !== undefined ? own[r.label] : null));
+  return rows.map((r, i) => {
+    if (mine[i] !== null) return mine[i];
+    if (!realNum(r.min)) return null;
+    const d = Number(r.min), above = mine.slice(0, i).filter((x) => x !== null), below = mine.slice(i + 1).filter((x) => x !== null);
+    return above.every((x) => d < x) && below.every((x) => d > x) ? d : null;
+  });
 }
 // The grade a percentage earns, checked from the best grade down. A grade is only given when the
 // cutoffs prove it: reaching an unknown minimum first means it could be that grade or a lower one,
@@ -131,9 +174,43 @@ function gradeFor(pct100, courseFm, grading) {
   return rows[rows.length - 1].label;
 }
 const hasCutoffs = (courseFm, grading) => grading.kind === 'percentage' || (grading.scale.length > 1 && cutoffsFor(courseFm, grading)[0] !== null);
+// Marks a school gives that are not on its scale: { label, effect, points }.
+//   pending      not graded yet (INC): no average, no completed units
+//   credit       passed without a grade (P, S): completed units, no average
+//   nocredit     no units and no average (U, AUD)
+//   conditional  counts in the average at its points, but the units are not completed yet (a 4.00 in some GWA schools)
+const MARK_EFFECTS = ['pending', 'credit', 'nocredit', 'conditional'];
+// Marks that mean the same almost everywhere, used only when the school's settings do not say otherwise
+const COMMON_MARKS = { INC: 'pending', IP: 'pending', P: 'credit', S: 'credit', PASS: 'credit', CR: 'credit', U: 'nocredit', NC: 'nocredit', AUD: 'nocredit', NP: 'nocredit' };
+const sameLabel = (a, b) => a.toUpperCase() === b.toUpperCase() || (realNum(a) && realNum(b) && Number(a) === Number(b));
+function markFor(label, grading) {
+  const l = String(isBlank(label) ? '' : label).trim();
+  return l ? (grading.marks || []).find((m) => sameLabel(String(m.label), l)) || null : null;
+}
+// "INC pending, P credit, 4.00 conditional"
+function parseMarks(text) {
+  const marks = [], problems = [];
+  for (const raw of (Array.isArray(text) ? text : String(text || '').split(/[,;\n]/))) {
+    const part = String(raw).trim(); if (!part) continue;
+    const m = /^(\S+)\s*=?\s*(pending|credit|no ?credit|conditional)(?:\s+(-?\d+(?:\.\d+)?))?$/i.exec(part);
+    const effect = m && m[2].toLowerCase().replace(' ', '');
+    if (!m) { problems.push(`"${part}" should be a mark and one of: pending, credit, no credit, conditional.`); continue; }
+    if (marks.some((x) => sameLabel(x.label, m[1]))) { problems.push(`"${m[1]}" is listed twice.`); continue; }
+    const mark = { label: m[1], effect };
+    if (effect === 'conditional') {
+      mark.points = m[3] !== undefined ? Number(m[3]) : realNum(m[1]) ? Number(m[1]) : null;
+      if (mark.points === null) { problems.push(`Say what "${m[1]}" is worth, such as "${m[1]} conditional 4".`); continue; }
+    }
+    marks.push(mark);
+  }
+  return { marks, problems };
+}
+const formatMark = (m) => `${m.label} ${m.effect === 'nocredit' ? 'no credit' : m.effect}${m.effect === 'conditional' && Number(m.label) !== Number(m.points) ? ' ' + m.points : ''}`;
 // What an official or calculated grade is worth: { counts, points, dropped }
 function gradeValue(label, grading) {
   const l = String(label === null || label === undefined ? '' : label).trim();
+  const mark = markFor(l, grading);
+  if (mark) return mark.effect === 'conditional' ? { counts: true, points: Number(mark.points), dropped: false } : { counts: false, points: 0, dropped: false };
   if (!l) return { counts: false, points: 0, dropped: false };
   if ((grading.dropped || []).some((d) => String(d).toUpperCase() === l.toUpperCase())) return { counts: false, points: 0, dropped: true };
   if (grading.kind === 'percentage') { const n = Number(l.replace('%', '')); return isFinite(n) ? { counts: true, points: n, dropped: false } : { counts: false, points: 0, dropped: false }; }
@@ -143,15 +220,16 @@ function gradeValue(label, grading) {
 }
 function isFailing(label, grading) {
   const v = gradeValue(label, grading);
-  if (!v.counts) return false;
+  if (!v.counts || markFor(label, grading)) return false;
   if (grading.kind === 'percentage') return grading.passMark !== null && grading.passMark !== undefined && grading.passMark !== '' && v.points < num(grading.passMark);
   const last = grading.scale[grading.scale.length - 1];
   return !!last && v.points === last.points;
 }
 // Honors (optional): the best band the average reaches, and the nearest band not yet reached
-function honorsFor(avg, grading) {
+// Bands are for one term unless they say otherwise; scope 'degree' picks the ones for the whole degree.
+function honorsFor(avg, grading, scope) {
   const better = (a, b) => (grading.higherIsBetter ? a >= b : a <= b);
-  const bands = (grading.honors || []).filter((h) => h && h.name && h.threshold !== '' && h.threshold !== null && isFinite(Number(h.threshold)))
+  const bands = (grading.honors || []).filter((h) => h && h.name && (h.scope || 'term') === (scope || 'term') && h.threshold !== '' && h.threshold !== null && isFinite(Number(h.threshold)))
     .map((h) => ({ name: String(h.name), threshold: Number(h.threshold) }))
     .sort((a, b) => (grading.higherIsBetter ? b.threshold - a.threshold : a.threshold - b.threshold)); // best first
   if (avg === null || avg === undefined) return { name: '', next: null };
@@ -165,6 +243,22 @@ function honorsFor(avg, grading) {
 // =====================================================================
 // A score counts only when both numbers can be read. "88/100", "85%" or "abs" typed as the score is not a zero.
 const isScored = (f) => realNum(f.raw_score) && num(f.total_score) > 0;
+// One part of a course grade, as shares of 1. Items in a part weigh the same.
+//   scores   the scored items, 1 = 100%
+//   entered  how many items exist in the tracker, scored or not
+//   fm       expected_items: how many there will be in all; drop_lowest: how many of the lowest are left out
+// earned is what is safe even if everything left scores zero; best is what is possible if it all scores 100%.
+function componentMath(scores, entered, fm) {
+  const whole = (v) => (realNum(v) && Number(v) > 0 ? Math.floor(Number(v)) : 0);
+  const slots = Math.max(entered, scores.length, whole(fm && fm.expected_items)), drop = Math.min(whole(fm && fm.drop_lowest), Math.max(0, slots - 1));
+  if (!slots) return { slots: 0, counted: 0, avg: 0, earned: 0, best: 1 };
+  const down = scores.slice().sort((a, b) => b - a), counted = slots - drop, cap = (x) => Math.min(Math.max(x, 0), 1);
+  // At least one score always stays, so the first quiz back is not dropped as the lowest
+  const kept = down.slice(0, Math.max(down.length - drop, Math.min(1, down.length)));
+  const earned = sum(down.slice(0, counted), cap) / counted;
+  const best = sum(down.map(cap).concat(Array(slots - down.length).fill(1)).sort((a, b) => b - a).slice(0, counted), (x) => x) / counted;
+  return { slots, counted, avg: kept.length ? sum(kept, (x) => x) / kept.length : 0, earned, best };
+}
 function computeAcademics(R, now, out, cfg) {
   const grading = cfg.grading;
   const courses = Object.fromEntries(R.courses.map((r) => [r.path, r]));
@@ -186,11 +280,12 @@ function computeAcademics(R, now, out, cfg) {
     const tasks = Object.values(T).filter((x) => x.component === g.path);
     const taskCount = tasks.length, gradedCount = tasks.filter((x) => x.graded).length;
     const weight = num(g.fm.weight);
-    const avg = gradedCount > 0 ? sum(tasks, (x) => x.pctGraded) / gradedCount : 0; // average of scored items
+    const m = componentMath(tasks.filter((x) => x.graded).map((x) => x.pctGraded), taskCount, g.fm);
+    const avg = m.avg; // average of scored items, without the ones the course drops
     const weightedScore = gradedCount > 0 ? Math.min(avg * weight, weight) : 0; // what it adds to the projection
-    const actual = taskCount > 0 ? (weight / taskCount) * sum(tasks, (x) => x.capped) : 0; // points earned so far
+    const actual = m.earned * weight; // points earned so far
     const weightCounted = gradedCount > 0 ? weight : 0;
-    C[g.path] = { weight, taskCount, gradedCount, actual, weightedScore, weightCounted, course: first(g.fm.course) };
+    C[g.path] = { weight, taskCount, gradedCount, slots: m.slots, counted: m.counted, actual, best: m.best * weight, weightedScore, weightCounted, course: first(g.fm.course) };
     out.set(g.path, {
       task_count: taskCount, graded_count: gradedCount,
       avg_pct: round6(avg), avg_score: gradedCount > 0 ? pct2(avg) : '',
@@ -202,7 +297,7 @@ function computeAcademics(R, now, out, cfg) {
     const f = x.t.fm;
     const comp = x.component && C[x.component];
     const course = x.course && courses[x.course];
-    const compWeight = comp ? comp.weight : 0, compTasks = comp ? comp.taskCount : 0;
+    const compWeight = comp ? comp.weight : 0, compTasks = comp ? comp.counted : 0;
     let days = '', daysUntil = null;
     if (x.done) days = 'Done';
     else if (parseDate(f.date)) { // a date that cannot be read counts as no date
@@ -266,11 +361,13 @@ function computeAcademics(R, now, out, cfg) {
 // Work not scored yet, components with no items and weight not entered yet all count as open.
 function gradeParts(cmp) {
   const total = sum(cmp, (x) => x.weight);
-  if (!cmp.length) return { locked: null, open: null, lost: null, best: null, note: 'No grade components yet.' };
-  if (total > 1.000001) return { locked: null, open: null, lost: null, best: null, note: `Weights add up to ${pct2(total)}, more than 100%.` };
+  // How much of the grade the scores so far speak for
+  const scored = round6(sum(cmp, (x) => (x.counted ? x.weight * Math.min(1, x.gradedCount / x.counted) : 0)));
+  if (!cmp.length) return { locked: null, open: null, lost: null, best: null, scored: 0, note: 'No graded parts yet.' };
+  if (total > 1.000001) return { locked: null, open: null, lost: null, best: null, scored, note: `Weights add up to ${pct2(total)}, more than 100%.` };
   const locked = sum(cmp, (x) => x.actual);
-  const open = sum(cmp, (x) => (x.taskCount ? (x.weight * (x.taskCount - x.gradedCount)) / x.taskCount : x.weight)) + (1 - total);
-  return { locked: round6(locked), open: round6(open), lost: round6(Math.max(0, 1 - locked - open)), best: round6(locked + open), note: total < 0.999999 ? `${pct2(1 - total)} of the grade has no component yet.` : '' };
+  const open = sum(cmp, (x) => x.best - x.actual) + (1 - total);
+  return { locked: round6(locked), open: round6(open), lost: round6(Math.max(0, 1 - locked - open)), best: round6(locked + open), scored, note: total < 0.999999 ? `${pct2(1 - total)} of the grade has no weight yet.` : '' };
 }
 
 // =====================================================================
@@ -292,20 +389,21 @@ function budgetStatus(spent, limit) {
   return spent > num(limit) ? BUDGET.OVER : spent >= num(limit) * 0.8 ? BUDGET.NEAR : BUDGET.OK;
 }
 
+const TXN_TYPES = ['Expense', 'Income', 'Transfer', 'Refund', 'Savings Deposit', 'Savings Withdrawal'];
 let ADJUST_CATS = new Set();
 function txnDerived(t) {
   const f = t.fm, type = f.type, amt = num(f.amount);
   const isAdj = ADJUST_CATS.has((f.category || [])[0]);
   const has = (k) => (Array.isArray(f[k]) ? f[k].length > 0 : !isBlank(f[k]));
+  const d = parseDate(f.date);
   let fix;
-  if (!f.date || isBlank(type) || isBlank(f.amount)) fix = FIX.MISSING;
+  if (!d || !TXN_TYPES.includes(type) || isBlank(f.amount)) fix = FIX.MISSING;
   else if (!(amt > 0)) fix = FIX.NOT_POSITIVE;
   else if (type === 'Transfer') fix = !has('account') || !has('to_account') ? FIX.ACCOUNTS : JSON.stringify(f.account) === JSON.stringify(f.to_account) ? FIX.SAME : FIX.OK;
   else if (type === 'Savings Deposit' || type === 'Savings Withdrawal') fix = !has('account') || !has('savings_goal') ? FIX.GOAL : FIX.OK;
   else fix = !has('account') || !has('category') ? FIX.CATEGORY : FIX.OK;
   const ok = fix === FIX.OK;
   const v = ok ? amt : 0; // an invalid transaction moves no money
-  const d = parseDate(f.date);
   return {
     t, type, amt, date: d, fix,
     month: d ? ym(d) : '',
@@ -398,7 +496,7 @@ function computeFinance(R, now, out, cfg) {
       else if (past) needed = 'Past deadline';
       else needed = money(monthsTo > 0 ? rem / monthsTo : rem);
     }
-    const status = noTarget ? GOAL.NO_TARGET : saved >= target ? GOAL.REACHED : dl && past ? GOAL.PAST : GOAL.ACTIVE;
+    const status = noTarget ? GOAL.NO_TARGET : r2(saved) >= r2(target) ? GOAL.REACHED : dl && past ? GOAL.PAST : GOAL.ACTIVE;
     out.set(g.path, {
       deposits: r2(deposits), withdrawals: r2(withdrawals), current_saved: r2(saved),
       saved: money(saved), left_to_save: isBlank(g.fm.target) ? '' : money(rem),
@@ -477,7 +575,8 @@ function nextDue(d, f, now) {
     return addDays(d, Math.ceil(daysBetween(now, d) / step) * step);
   }
   const m = f === 'Monthly' ? 1 : f === 'Every 3 months' ? 3 : f === 'Every 6 months' ? 6 : 12;
-  const k = Math.ceil(monthsBetween(now, d) / m);
+  // Counted in calendar months, so clock changes and month lengths cannot shift the date
+  const k = Math.max(0, Math.floor(((now.getFullYear() - d.getFullYear()) * 12 + now.getMonth() - d.getMonth()) / m));
   const cand = addMonths(d, k * m);
   return daysBetween(cand, now) < 0 ? addMonths(d, (k + 1) * m) : cand;
 }
@@ -604,7 +703,7 @@ function missedDue(firstDue, frequency, payments, now) {
   if (!start || !len || dayDiff(today, start) <= 0) return null;
   const after = (d) => nextDue(start, frequency, addDays(d, 1));
   let last = nextDue(start, frequency, addDays(today, -len)), next = after(last);
-  while (dayDiff(next, today) < 0) { last = next; next = after(last); }
+  while (dayDiff(next, today) < 0) { const n = after(next); if (dayDiff(n, next) <= 0) break; last = next; next = n; }
   const half = dayDiff(next, last) / 2;
   if (dayDiff(last, today) >= 0 || dayDiff(today, last) > half) return null;
   return payments.some((p) => { const d = parseDate(p); return d && Math.abs(dayDiff(d, last)) <= half; }) ? null : ymd(last);
@@ -635,7 +734,14 @@ function repeatExpenses(transactions, now, o) {
 // noteFromSettings writes it, settingsFromNote reads it back strictly: anything
 // unclear is reported as a problem and nothing is guessed.
 // =====================================================================
-const NOTE_VERSION = 1;
+// Version 2 adds other_marks, degree honors, retakes and degree units, and fills a course's missing minimums from
+// the defaults. A device with an older plugin would work those grades out differently, so it is told to update.
+const NOTE_VERSION = 2;
+// Two scales an average can be carried between: same kind, same direction, same range
+const sameMeasure = (a, b) => { const m = (g) => (g.kind === 'percentage' ? 'pct' : JSON.stringify([g.higherIsBetter !== false, Math.min(...g.scale.map((r) => Number(r.points))), Math.max(...g.scale.map((r) => Number(r.points)))])); return m(a) === m(b); };
+const RETAKES = ['all', 'latest', 'best'];
+const degreeHonors = (g) => (g.honors || []).some((h) => h && h.name && h.scope === 'degree' && realNum(h.threshold)); // the note can only say "degree" next to a number
+const cleanDegree = (d) => { const o = {}; for (const k of ['required', 'priorUnits', 'priorAvgUnits', 'priorAverage']) if (d && realNum(d[k]) && Number(d[k]) >= 0) o[k] = Number(d[k]); return o; };
 const WEEKDAYS = ['Sunday', 'Monday'];
 const PRESET_KEYS = ['gpa4', 'gwa', 'percentage', 'qpi', 'custom'];
 const TERM_KEYS = ['semesters', 'trimesters', 'quarters', 'custom'];
@@ -646,18 +752,22 @@ const listOf = (v) => (Array.isArray(v) ? v : isBlank(v) ? [] : [v]).map((x) => 
 // The plugin stamps the check when it saves; a note edited by hand no longer matches, so the change is confirmed first.
 function gradingKey(s) {
   const g = s.grading;
+  const extra = []; // only added when used, so the check on an existing note stays the same
+  if ((g.marks || []).length) extra.push(['marks', g.marks.map((m) => [String(m.label), m.effect, m.effect === 'conditional' ? Number(m.points) : null])]);
+  if (degreeHonors(g)) extra.push(['degree', g.honors.filter((h) => h && h.name && h.scope === 'degree' && realNum(h.threshold)).map((h) => String(h.name))]);
   return JSON.stringify([s.gradingPreset, g.kind, g.averageName || '', g.higherIsBetter !== false, Number.isInteger(g.decimals) ? g.decimals : 2,
     g.kind === 'percentage' ? [] : (g.scale || []).filter((r) => r.label).map((r) => [r.label, Number(r.points) || 0, realNum(r.min) ? Number(r.min) : null]),
     g.dropped || [], (g.honors || []).filter((h) => h && h.name).map((h) => [String(h.name), realNum(h.threshold) ? Number(h.threshold) : null]),
-    g.kind === 'percentage' && realNum(g.passMark) ? Number(g.passMark) : null]);
+    g.kind === 'percentage' && realNum(g.passMark) ? Number(g.passMark) : null, ...extra]);
 }
 function gradingCheck(s) {
   let h = 5381; const t = gradingKey(s);
   for (let i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0;
   return 'v1-' + h.toString(36);
 }
+const DEGREE_KEYS = [['required', 'degree_units'], ['priorUnits', 'earlier_units'], ['priorAvgUnits', 'earlier_graded_units'], ['priorAverage', 'earlier_average']];
 function noteFromSettings(s) {
-  const g = s.grading, pct = g.kind === 'percentage';
+  const g = s.grading, pct = g.kind === 'percentage', deg = cleanDegree(s.degree), retakes = RETAKES.includes(s.retakes) ? s.retakes : 'all';
   const out = {
     tracker_settings: NOTE_VERSION, school: s.schoolName || null,
     grading_system: s.gradingPreset, grading_kind: g.kind, average_name: g.averageName || 'Average',
@@ -666,7 +776,10 @@ function noteFromSettings(s) {
   if (pct) out.pass_mark = realNum(g.passMark) ? Number(g.passMark) : null;
   else out.grade_scale = (g.scale || []).filter((r) => r.label).map((r) => `${r.label} = ${Number(r.points) || 0}${realNum(r.min) ? `, from ${Number(r.min)}` : ''}`);
   out.withdrawal_grades = (g.dropped || []).slice();
-  out.honors = (g.honors || []).filter((h) => h && h.name).map((h) => (realNum(h.threshold) ? `${h.name} = ${Number(h.threshold)}` : String(h.name)));
+  out.honors = (g.honors || []).filter((h) => h && h.name).map((h) => (realNum(h.threshold) ? `${h.name} = ${Number(h.threshold)}${h.scope === 'degree' ? ', degree' : ''}` : String(h.name)));
+  if ((g.marks || []).length) out.other_marks = g.marks.map(formatMark);
+  if (retakes !== 'all') out.retakes = retakes;
+  for (const [k, name] of DEGREE_KEYS) if (deg[k] !== undefined) out[name] = deg[k];
   Object.assign(out, {
     term_structure: s.termPreset, terms: s.termPeriods.slice(), term_name: s.termName, year_spans_two: s.yearSpans !== false,
     currency: s.currency || null, region: s.locale || null, week_starts_on: WEEKDAYS[s.weekStart] || WEEKDAYS[0], pasted_dates: s.datePaste === 'DMY' ? 'DMY' : 'MDY',
@@ -700,9 +813,12 @@ function settingsFromNote(fm) {
     if (g.scale.length < 2) no('"grade_scale" needs at least two grades.');
   }
   for (const line of listOf(fm.honors)) {
-    const m = /^(.+?)\s*=\s*(-?\d+(?:\.\d+)?)$/.exec(line);
-    if (m) g.honors.push({ name: m[1], threshold: Number(m[2]) }); else if (!line.includes('=')) g.honors.push({ name: line, threshold: null }); else no(`Honors line "${line}" should look like "Dean's list = 3.5".`);
+    const m = /^(.+?)\s*=\s*(-?\d+(?:\.\d+)?)(\s*,\s*degree)?$/i.exec(line);
+    if (m) g.honors.push(Object.assign({ name: m[1], threshold: Number(m[2]) }, m[3] ? { scope: 'degree' } : {})); else if (!line.includes('=')) g.honors.push({ name: line, threshold: null }); else no(`Honors line "${line}" should look like "Dean's list = 3.5".`);
   }
+  const marks = parseMarks(listOf(fm.other_marks)); marks.problems.forEach(no); if (marks.marks.length) g.marks = marks.marks;
+  const retakes = isBlank(fm.retakes) ? 'all' : oneOf('retakes', RETAKES), degree = {};
+  for (const [k, name] of DEGREE_KEYS) if (!isBlank(fm[name])) { if (realNum(fm[name]) && Number(fm[name]) >= 0) degree[k] = Number(fm[name]); else no(`"${name}" should be a number or blank.`); }
   const terms = listOf(fm.terms); if (!terms.length) no('"terms" needs at least one period.');
   const cur = isBlank(fm.currency) ? '' : String(fm.currency).trim().toUpperCase(); if (cur && !/^[A-Z]{3}$/.test(cur)) no('"currency" should be a three-letter code such as PHP, or blank.');
   const region = isBlank(fm.region) ? '' : String(fm.region).trim();
@@ -711,9 +827,10 @@ function settingsFromNote(fm) {
     schoolName: isBlank(fm.school) ? '' : String(fm.school), gradingPreset: fm.grading_system, grading: g,
     termPreset: oneOf('term_structure', TERM_KEYS), termPeriods: terms, termName: isBlank(fm.term_name) ? '{period} {year}' : String(fm.term_name), yearSpans: spans,
     currency: cur, locale: region, weekStart: Math.max(0, WEEKDAYS.indexOf(oneOf('week_starts_on', WEEKDAYS))), datePaste: oneOf('pasted_dates', ['MDY', 'DMY']), submissionTypes: listOf(fm.submission_types),
+    retakes, degree,
   };
   if (bad.length) return { settings: null, problems: bad, checked: false };
-  return { settings, problems: [], checked: fm.grading_check === gradingCheck(settings) };
+  return { settings, problems: [], checked: fm.grading_check === gradingCheck(settings), version: Number(fm.tracker_settings) };
 }
 // Do these settings agree with the grades already stored in the vault? Counts what agrees and what does not,
 // so settings from the wrong school are caught before they can change or blank a stored grade.
@@ -733,14 +850,210 @@ function gradesFit(R, grading, edited) {
   }
   return { agree, clash };
 }
+// Someone typed over a calculated grade in a note. Unlike settings from another school, that leaves every other stored
+// value of the course in agreement with these settings, so it can be told apart and simply worked out again.
+// Returns the names of the courses if every clash is one of these, otherwise null: then the settings are in question.
+function handEdits(R, grading, edited) {
+  if (!gradesFit(R, grading, edited).clash.length) return [];
+  const names = [];
+  for (const c of R.courses) {
+    if (!gradesFit({ courses: [c] }, grading, edited).clash.length) continue;
+    const f = c.fm, official = isBlank(f.official_grade) ? '' : String(f.official_grade).trim();
+    const calc = isBlank(f.calc_grade) ? '' : String(f.calc_grade), want = official || calc, v = gradeValue(want, grading);
+    if (f.status === 'Withdrawn' || !v.counts || !(num(f.graded_units) > 0)) return null;
+    if (!official && !(realNum(f.live_pct) && gradeFor(Number(f.live_pct) * 100, f, grading) === calc)) return null;
+    if (Math.abs(num(f.weighted_points) - v.points * num(f.graded_units)) > 0.006) return null;
+    const label = gradeValue(f.final_grade, grading), labelOk = label.counts && label.points === v.points, pointsOk = realNum(f.grade_points) && Math.abs(Number(f.grade_points) - v.points) < 0.005;
+    if (labelOk === pointsOk) return null;
+    names.push(f.course_code || c.path);
+  }
+  return names;
+}
 // Sync tools leave copies such as "Lunch (Conflicted copy MacBook 202612231030).md". Counting one would double its amount.
 const isConflictCopy = (path) => /\([^(]*conflicted copy\b.*\)(?: \d+)?\.[a-z0-9]+$/i.test(String(path)) || /\.sync-conflict-\d{8}-\d{6}/.test(String(path));
 
+// =====================================================================
+// SCHOOL PROFILES
+// How a school grades and names its terms, as a small text file a classmate can paste.
+// It is built from a fixed list of fields and never holds courses, scores, money or degree units.
+// =====================================================================
+const PROFILE_FORMAT = 'student-tracker-profile';
+function profileFromSettings(s) {
+  const g = s.grading, pct = g.kind === 'percentage', n = (v) => (realNum(v) ? Number(v) : null);
+  const grading = { kind: g.kind, averageName: g.averageName || 'Average', higherIsBetter: g.higherIsBetter !== false, decimals: Number.isInteger(g.decimals) ? g.decimals : 2 };
+  if (pct) grading.passMark = n(g.passMark);
+  else grading.scale = g.scale.filter((r) => r.label).map((r) => Object.assign({ label: String(r.label), points: Number(r.points) || 0 }, realNum(r.min) ? { min: Number(r.min) } : {}));
+  grading.dropped = (g.dropped || []).map(String);
+  grading.marks = (g.marks || []).map(formatMark);
+  grading.honors = (g.honors || []).filter((h) => h && h.name && realNum(h.threshold)).map((h) => ({ name: String(h.name), threshold: Number(h.threshold), scope: h.scope === 'degree' ? 'degree' : 'term' }));
+  return {
+    format: PROFILE_FORMAT, version: 1, school: s.schoolName || '', grading, retakes: RETAKES.includes(s.retakes) ? s.retakes : 'all',
+    terms: { structure: s.termPreset, periods: s.termPeriods.slice(), name: s.termName, yearSpans: s.yearSpans !== false },
+  };
+}
+// Reads a pasted profile. Returns { settings, problems }: settings holds only the fields a profile may change.
+// Everything is copied by name into fresh objects, then checked by the same strict reader the settings note uses.
+function settingsFromProfile(text, base) {
+  const no = (...t) => ({ settings: null, problems: t });
+  if (String(text || '').length > 20000) return no('This is too long to be a school profile.');
+  let p; try { p = JSON.parse(String(text).trim().replace(/^```\w*\s*|\s*```$/g, '')); } catch (e) { return no('This is not a school profile. Copy the whole text, from the first { to the last }.'); }
+  if (!p || typeof p !== 'object' || p.format !== PROFILE_FORMAT) return no('This is not a school profile.');
+  if (!realNum(p.version) || Number(p.version) > 1) return no('This profile was made by a newer version of Student Tracker. Update the plugin first.');
+  const bad = [], obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {}), arr = (v) => (Array.isArray(v) ? v : []);
+  const word = (v, max, what) => { const t = typeof v === 'string' || typeof v === 'number' ? String(v).replace(/\s+/g, ' ').trim() : ''; if (t.length > max) bad.push(`${what} is too long.`); return t; };
+  const gi = obj(p.grading), ti = obj(p.terms), pct = gi.kind === 'percentage';
+  const g = { name: 'Custom', kind: gi.kind, averageName: word(gi.averageName, 20, 'The name of the average') || 'Average', higherIsBetter: gi.higherIsBetter !== false, decimals: gi.decimals === undefined ? 2 : gi.decimals, scale: [], dropped: arr(gi.dropped).slice(0, 20).map((x) => word(x, 20, 'A withdrawal grade')).filter(Boolean), honors: [], passMark: null };
+  if (!pct) {
+    if (arr(gi.scale).length < 2 || arr(gi.scale).length > 40) bad.push('The grading scale needs 2 to 40 grades.');
+    for (const r0 of arr(gi.scale).slice(0, 40)) {
+      const r = obj(r0), label = word(r.label, 20, 'A grade');
+      if (!label || /[,;:=\n]/.test(label)) { bad.push('Every grade needs a name without commas, colons or equal signs.'); continue; }
+      if (!realNum(r.points)) { bad.push(`"${label}" needs a number for its points.`); continue; }
+      if (g.scale.some((x) => sameLabel(x.label, label))) bad.push(`"${label}" is listed twice.`);
+      g.scale.push(Object.assign({ label, points: Number(r.points) }, realNum(r.min) ? { min: Number(r.min) } : {}));
+    }
+    if (g.scale.length) delete g.scale[g.scale.length - 1].min;
+    bad.push(...scaleProblems(g));
+  } else if (realNum(gi.passMark)) { g.passMark = Number(gi.passMark); if (g.passMark < 0 || g.passMark > 100) bad.push('The pass mark should be between 0 and 100.'); }
+  const marks = parseMarks(arr(gi.marks).slice(0, 20).map((x) => word(x, 40, 'A mark'))); bad.push(...marks.problems); if (marks.marks.length) g.marks = marks.marks;
+  for (const m of marks.marks) if (g.scale.some((r) => sameLabel(r.label, m.label)) || g.dropped.some((d) => sameLabel(d, m.label))) bad.push(`"${m.label}" is listed as two different things.`);
+  for (const h0 of arr(gi.honors).slice(0, 12)) {
+    const h = obj(h0), name = word(h.name, 40, 'An honors name');
+    if (!name || /[=\n]/.test(name) || !realNum(h.threshold)) { bad.push('Every honors line needs a name and a number.'); continue; }
+    g.honors.push(Object.assign({ name, threshold: Number(h.threshold) }, h.scope === 'degree' ? { scope: 'degree' } : {}));
+  }
+  const periods = arr(ti.periods).slice(0, 8).map((x) => word(x, 40, 'A term name')).filter(Boolean);
+  const settings = {
+    schoolName: word(p.school, 80, 'The school name'), gradingPreset: 'custom', grading: g, retakes: p.retakes === undefined ? 'all' : p.retakes,
+    termPreset: TERM_KEYS.includes(ti.structure) ? ti.structure : 'custom', termPeriods: periods, termName: word(ti.name, 60, 'The term pattern') || '{period} {year}', yearSpans: ti.yearSpans !== false,
+  };
+  if (!RETAKES.includes(settings.retakes)) bad.push('"retakes" should be all, latest or best.');
+  if (!periods.length) bad.push('The profile needs at least one term name.');
+  if (bad.length) return no(...new Set(bad));
+  const full = Object.assign({}, base, settings), back = settingsFromNote(noteFromSettings(full));
+  if (!back.settings) return no(...back.problems);
+  if (gradingKey(back.settings) !== gradingKey(full)) return no('This profile has a grade or honors name the tracker cannot store.');
+  return { settings, problems: [] };
+}
+// What a different grading scale would do to grades already typed in: which would stop counting
+function gradesLost(R, grading) {
+  const lost = [];
+  for (const c of R.courses) {
+    const f = c.fm; if (isBlank(f.official_grade)) continue;
+    const l = String(f.official_grade).trim(), v = gradeValue(l, grading);
+    if (!v.counts && !v.dropped && !markFor(l, grading) && !COMMON_MARKS[l.toUpperCase()]) lost.push({ path: c.path, name: f.course_code || c.path, grade: l });
+  }
+  return lost;
+}
+
+// =====================================================================
+// SYLLABUS LINE
+// =====================================================================
+// "Quizzes 20, Midterm 30, Finals 50" or "20% Quizzes; 30% Midterm". The weight is the last number, so "Exam 1 20" is Exam 1.
+function parseWeights(text) {
+  const parts = [], problems = [];
+  for (const raw of String(text || '').split(/[,;\n]/)) {
+    const part = raw.replace(/^[\s\-*•]+/, '').trim(); if (!part) continue;
+    const lead = /^(\d+(?:\.\d+)?)\s*%\s*(?:for\s+|of\s+)?(\D.*)$/i.exec(part), tail = /^(.*?[^\s:=(\-–])\s*(?:[:=(\-–]\s*|\s)(\d+(?:\.\d+)?)\s*%?\s*\)?$/.exec(part);
+    const name = lead ? lead[2].trim() : tail ? tail[1].trim() : '', weight = Number(lead ? lead[1] : tail ? tail[2] : NaN);
+    if (!name || !isFinite(weight)) { problems.push(`"${part}" needs a name and a number, such as "Quizzes 20".`); continue; }
+    if (!(weight > 0)) { problems.push(`"${name}" needs a weight above zero.`); continue; }
+    if (parts.some((p) => p.name.toLowerCase() === name.toLowerCase())) { problems.push(`"${name}" is listed twice.`); continue; }
+    parts.push({ name, weight });
+  }
+  const total = round6(sum(parts, (p) => p.weight));
+  if (total > 100) problems.push(`These add up to ${r2(total)}%, more than 100%.`);
+  return { parts, total, problems };
+}
+
+// =====================================================================
+// DEGREE PROGRESS
+// =====================================================================
+// Where the whole degree stands. Pure: nothing here is written into notes.
+//   courses, terms   records; terms in order, earliest first
+//   derived          Map(path -> calculated values), as computeAll returns it
+//   degree           { required, priorUnits, priorAvgUnits, priorAverage }
+//   retakes          'all' (every attempt counts), 'latest' or 'best'
+// "Recorded" is a course that is over: it has an official grade, or it or its term is Completed or Archived.
+// Everything else only shows in `projected`, which is always a separate figure.
+function degreeProgress(o) {
+  const grading = o.grading, deg = cleanDegree(o.degree), policy = RETAKES.includes(o.retakes) ? o.retakes : 'all', high = grading.higherIsBetter !== false;
+  const order = new Map(o.terms.map((t, i) => [t.path, i])), over = (s) => s === 'Completed' || s === 'Archived';
+  const missing = [], attempts = [];
+  for (const c of o.courses) {
+    const f = c.fm, d = (o.derived && o.derived.get(c.path)) || {}, tp = (Array.isArray(f.term) ? f.term : [])[0], term = o.terms.find((t) => t.path === tp);
+    const official = isBlank(f.official_grade) ? '' : String(f.official_grade).trim(), recorded = !!official || over(f.status) || !!(term && over(term.fm.status));
+    const label = official || d.final_grade || '', v = gradeValue(label, grading), name = f.course_code || c.path.split('/').pop().replace(/\.md$/, '');
+    if (f.status === 'Withdrawn' || v.dropped) continue;
+    if (!realNum(f.units)) { missing.push({ path: c.path, name, why: 'units' }); continue; }
+    const units = Number(f.units); if (!(units > 0)) continue; // zero units is deliberate: some courses carry none
+    const mark = markFor(label, grading), effect = mark ? mark.effect : !v.counts ? COMMON_MARKS[label.toUpperCase()] || '' : '';
+    if (recorded && !v.counts && !effect) { missing.push({ path: c.path, name, why: label ? 'grade-unknown' : 'grade', grade: label }); continue; }
+    if (!recorded && !v.counts) continue;
+    attempts.push({ path: c.path, name, units, recorded, counts: v.counts, points: v.points, at: order.has(tp) ? order.get(tp) : -1, term: tp || null,
+      passed: v.counts ? effect !== 'conditional' && !isFailing(label, grading) : effect === 'credit',
+      key: String(f.course_code || '').toUpperCase().replace(/[\s-]+/g, ''), again: f.retake === true });
+  }
+  attempts.sort((a, b) => a.at - b.at || (a.path < b.path ? -1 : 1));
+  // A later course with the same code is a retake if it says so, or if the earlier one was not passed.
+  // Two passes of one code are two courses: PE and special topics repeat theirs.
+  const groups = [];
+  for (const a of attempts) {
+    const g = a.key ? groups.filter((x) => x.key === a.key).pop() : null;
+    if (g && (a.again || !g.list.some((x) => x.passed))) g.list.push(a); else groups.push({ key: a.key, list: [a] });
+  }
+  const priorAvg = deg.priorAverage !== undefined ? deg.priorAverage : null, priorUnits = deg.priorUnits || 0, priorA = priorAvg === null ? 0 : deg.priorAvgUnits !== undefined ? deg.priorAvgUnits : priorUnits;
+  const tally = (keep) => {
+    let A = priorA, Q = (priorAvg || 0) * priorA, E = priorUnits;
+    for (const g of groups) {
+      const list = g.list.filter(keep), avg = list.filter((x) => x.counts); if (!list.length) continue;
+      const use = policy === 'all' || avg.length < 2 ? avg : policy === 'latest' ? avg.slice(-1) : [avg.reduce((a, b) => ((high ? b.points > a.points : b.points < a.points) ? b : a))];
+      for (const x of use) { A += x.units; Q += x.units * x.points; }
+      const done = list.filter((x) => x.passed).pop(); if (done) E += done.units;
+    }
+    return { units: A, points: Q, completed: E, average: A > 0 ? Q / A : null };
+  };
+  // Where a retake replaces the old grade, finishing the degree means a failed course no longer counts
+  const unpassed = new Set(policy === 'all' ? [] : groups.filter((g) => !g.list.some((x) => x.recorded && x.passed)).flatMap((g) => g.list));
+  const kept = tally((x) => x.recorded && !unpassed.has(x));
+  const now = tally((x) => x.recorded), then = tally(() => true), inProgress = attempts.filter((x) => !x.recorded);
+  const trend = [];
+  if (priorAvg !== null && priorA > 0) trend.push({ path: null, average: priorAvg, soFar: priorAvg, units: priorA });
+  o.terms.forEach((t, i) => {
+    const here = attempts.filter((x) => x.at === i && x.recorded && x.counts); if (!here.length) return;
+    const u = sum(here, (x) => x.units);
+    trend.push({ path: t.path, average: sum(here, (x) => x.units * x.points) / u, soFar: tally((x) => x.recorded && x.at <= i).average, units: u });
+  });
+  const required = deg.required > 0 ? deg.required : null, remaining = required === null ? null : Math.max(0, required - now.completed);
+  const partial = priorUnits > 0 && priorAvg === null; // units from before, but no average for them
+  const pts = grading.kind === 'percentage' ? [100, 0] : grading.scale.map((r) => Number(r.points)), best = high ? Math.max(...pts) : Math.min(...pts), worst = high ? Math.min(...pts) : Math.max(...pts);
+  const honors = [];
+  if (required !== null && !partial && now.average !== null) {
+    const bands = (grading.honors || []).filter((h) => h && h.name && h.scope === 'degree' && realNum(h.threshold)).sort((a, b) => (high ? b.threshold - a.threshold : a.threshold - b.threshold));
+    for (const h of bands) {
+      const T = Number(h.threshold), ok = (a, b) => (high ? a >= b - 1e-9 : a <= b + 1e-9);
+      if (remaining === 0) { honors.push({ name: String(h.name), threshold: T, state: ok(now.average, T) ? 'met' : 'missed', need: null }); continue; }
+      const x = (T * (kept.units + remaining) - kept.points) / remaining;
+      const state = !ok(best, x) ? 'out' : ok(worst, x) ? 'safe' : 'reach';
+      honors.push({ name: String(h.name), threshold: T, state, need: state === 'reach' ? (high ? Math.ceil(x * 100 - 1e-6) : Math.floor(x * 100 + 1e-6)) / 100 : null });
+    }
+  }
+  return {
+    average: now.average, averageUnits: now.units, completed: now.completed, required, remaining, partial, honors, trend, missing,
+    projected: inProgress.length && then.average !== null ? { average: then.average, units: sum(inProgress, (x) => x.units) } : null,
+    assumesRetake: kept.units !== now.units,
+    retakes: groups.filter((g) => g.list.length > 1).length, noPassMark: grading.kind === 'percentage' && !realNum(grading.passMark) && attempts.some((x) => x.recorded && x.counts),
+    recorded: attempts.filter((x) => x.recorded).length,
+  };
+}
+
 const HQCore = {
+  MARK_EFFECTS, COMMON_MARKS, RETAKES, sameMeasure, markFor, parseMarks, formatMark, cutoffProblems, scaleProblems, componentMath, cleanDegree,
+  PROFILE_FORMAT, profileFromSettings, settingsFromProfile, gradesLost, parseWeights, degreeProgress,
   DAY_NAMES, clockText, formatMeeting, parseMeetings, classesOn, nextClass, absenceInfo, ALLOWANCE_EVERY, dailyMoney, missedDue, lastLogged, repeatExpenses,
-  isScored, NOTE_VERSION, noteFromSettings, settingsFromNote, gradingKey, gradingCheck, gradesFit, isConflictCopy,
+  isScored, NOTE_VERSION, noteFromSettings, settingsFromNote, gradingKey, gradingCheck, gradesFit, handEdits, isConflictCopy,
   computeAll, defaultConfig, GRADING_PRESETS, parseCutoffs, formatCutoffs, cutoffsFor, gradeFor, gradeValue, hasCutoffs, isFailing, honorsFor,
   parseDate, ymd, ym, daysBetween, dayDiff, addMonths, monthsBetween, nextDue, txnDerived, plainMoney,
-  BUDGET, GOAL, BILL, FIX, VOLATILE, budgetStatus,
+  BUDGET, GOAL, BILL, FIX, VOLATILE, budgetStatus, TXN_TYPES,
 };
 if (typeof module !== 'undefined') module.exports = HQCore;

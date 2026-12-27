@@ -104,7 +104,7 @@ class TermModal extends Modal {
       // Suggest the period after the latest one on record
       let start = new Date().getFullYear(), idx = 0;
       if (last && last.start) { start = last.start; idx = last.idx + 1; if (last.idx === 99 || idx >= CFG.termPeriods.length) { idx = 0; start = last.start + 1; } }
-      this.v = { start, key: String(idx), active: !activeTermRec(plugin), start_date: '', end_date: '' };
+      this.v = { start, key: String(idx), active: termOver(plugin), start_date: '', end_date: '' };
     }
   }
   onOpen() { modalBase(this, this.rec ? `Term ${this.rec.fm.term}` : 'New term'); this.draw(); }
@@ -113,12 +113,12 @@ class TermModal extends Modal {
     if (this.rec) {
       const t = termInfo(this.plugin, this.rec);
       c.createDiv({ cls: 'hq-form-hint', text: [t.period, t.year].filter(Boolean).join(' · ') });
-      new Setting(c).setName('Status').setDesc('Home and Courses follow the active term. Archived terms keep every record and grade.').addDropdown((d) => { TERM_STATUS.forEach((s) => d.addOption(s, s)); d.setValue(v.status).onChange((s) => (v.status = s)); });
+      new Setting(c).setName('Status').setDesc('Home and Courses follow the term marked Active. Archived terms keep every record and grade.').addDropdown((d) => { TERM_STATUS.forEach((s) => d.addOption(s, s)); d.setValue(v.status).onChange((s) => (v.status = s)); });
     } else {
       if (this.hint) c.createDiv({ cls: 'hq-form-hint', text: this.hint });
       new Setting(c).setName('School year').setDesc(CFG.yearSpans ? `The year it starts, e.g. ${new Date().getFullYear()}` : 'The year').addText((x) => { x.inputEl.type = 'number'; x.setValue(String(v.start)).onChange((s) => { v.start = s; this.preview(); }); window.setTimeout(() => x.inputEl.focus(), 30); });
       new Setting(c).setName('Period').addDropdown((d) => { CFG.termPeriods.forEach((p, i) => d.addOption(String(i), p)); if (CFG.termPeriods.length > 1) d.addOption('year', 'Every period in that school year'); d.setValue(v.key).onChange((s) => { v.key = s; this.preview(); }); });
-      new Setting(c).setName('Make it the active term').setDesc('Home, Overview and new tasks follow the active term. The current one becomes Completed.').addToggle((t) => t.setValue(v.active).onChange((b) => (v.active = b)));
+      new Setting(c).setName('Make this my current term').setDesc('Home and new tasks follow the current term. The one before it is marked completed.').addToggle((t) => t.setValue(v.active).onChange((b) => (v.active = b)));
       this.pv = c.createDiv({ cls: 'hq-form-hint hq-preview' }); this.preview();
     }
     new Setting(c).setName('Classes start').addText((x) => { x.inputEl.type = 'date'; x.setValue(v.start_date).onChange((s) => (v.start_date = s)); });
@@ -164,6 +164,8 @@ class TermModal extends Modal {
     this.close();
   }
 }
+// No current term, or its last day has passed: the next one made is probably the current one
+function termOver(plugin) { const a = activeTermRec(plugin), end = a && HQCore.parseDate(a.rec.fm.end); return !a || !!(end && end < HQCore.parseDate(todayStr())) || a.status === 'Completed' || a.status === 'Archived'; }
 async function demoteActive(plugin, keepPath) {
   for (const t of plugin.records.terms) if (t.path !== keepPath && t.fm.status === 'Active') await setFm(plugin, t.path, { status: 'Completed' });
   // A term with no status that is currently the implicit active one gets an explicit status too
@@ -189,9 +191,9 @@ class CourseModal extends Modal {
       course_code: f.course_code || '', course_title: f.course_title || '', units: blank(f.units) ? '' : String(f.units),
       term: this.rec ? courseTerm(this.rec) : o.term || viewedTermPath(plugin), status: f.status || 'In progress', official_grade: blank(f.official_grade) ? '' : String(f.official_grade),
       section: f.section || '', room: f.room || '', schedule: f.schedule || '', instructor: f.instructor || '', contact: f.contact || '', consultation: f.consultation || '', meeting_space: f.meeting_space || '', syllabus: f.syllabus || '',
-      cut: HQCore.parseCutoffs(f.cutoffs),
+      cut: HQCore.parseCutoffs(f.cutoffs, grading()), retake: f.retake === true,
       times, absence_limit: blank(f.absence_limit) ? '' : String(f.absence_limit),
-      comps: [{ name: '', weight: '' }], copyFrom: '',
+      comps: [{ name: '', weight: '' }], copyFrom: '', line: '',
     };
   }
   onOpen() { modalBase(this, this.rec ? `Edit ${this.rec.fm.course_code}` : 'Add course'); this.modalEl.addClass('hq-modal-wide'); this.draw(); }
@@ -202,7 +204,7 @@ class CourseModal extends Modal {
     const text = (parent, name, key, o = {}) => new Setting(parent).setName(name).setDesc(o.desc || '').addText((x) => { if (o.type) x.inputEl.type = o.type; x.setPlaceholder(o.ph || '').setValue(v[key]).onChange((s) => (v[key] = s)); if (o.focus && firstDraw) window.setTimeout(() => x.inputEl.focus(), 30); });
     text(c, 'Course code', 'course_code', { ph: 'e.g. CS 101', focus: !this.rec });
     text(c, 'Course title', 'course_title', { ph: 'e.g. Introduction to Programming' });
-    text(c, 'Units or credits', 'units', { type: 'number', ph: 'e.g. 3' });
+    text(c, unitWord() === 'unit' ? 'Units' : 'Credits', 'units', { type: 'number', ph: 'e.g. 3', desc: `Needed for your ${avgName()}. Type 0 if the course has none.` });
     new Setting(c).setName('Term').addDropdown((d) => { for (const t of sortedTerms(P).reverse()) d.addOption(t.path, String(t.code).includes(t.period) ? t.code : `${t.code}, ${t.period}`); d.setValue(v.term || '').onChange((s) => (v.term = s)); });
     new Setting(c).setName('Status').addDropdown((d) => { COURSE_STATUS.forEach((s) => d.addOption(s, s)); d.setValue(v.status).onChange((s) => (v.status = s)); });
 
@@ -215,14 +217,14 @@ class CourseModal extends Modal {
 
     const g = c.createEl('details', { cls: 'hq-form-sec' }); g.open = !!this.rec;
     const gs = grading();
-    g.createEl('summary', { text: isPctGrading() ? 'Official grade' : 'Grade cutoffs and official grade' });
+    g.createEl('summary', { text: isPctGrading() ? 'Official grade' : 'Grade minimums and official grade' });
     if (!isPctGrading()) {
       const defs = HQCore.cutoffsFor({}, gs);
-      g.createDiv({ cls: 'hq-form-hint', text: `Minimum percentage for each grade, from the syllabus. Blank boxes use the defaults from Settings${defs[0] === null ? ', which are not set' : ''}. No grade is calculated where the cutoffs cannot decide it.` });
+      g.createDiv({ cls: 'hq-form-hint', text: `The lowest percentage for each grade, from the syllabus. ${defs[0] === null ? 'Boxes you leave blank stay unknown, and no grade is shown where that matters.' : 'Blank boxes use your usual minimums where they fit.'}` });
       const cut = g.createDiv({ cls: 'hq-cutoffs' });
       gs.scale.slice(0, -1).forEach((r, i) => {
         const w = cut.createEl('label', { cls: 'hq-cut' }); w.createSpan({ text: r.label });
-        const inp = w.createEl('input', { type: 'number', attr: { step: 'any', 'aria-label': `${r.label} cutoff`, placeholder: defs[i] === null ? '' : String(defs[i]) } });
+        const inp = w.createEl('input', { type: 'number', attr: { step: 'any', 'aria-label': `Lowest percentage for ${r.label}`, placeholder: defs[i] === null ? '' : String(defs[i]) } });
         inp.value = v.cut[r.label] === undefined ? '' : String(v.cut[r.label]);
         if (this.focus === 'cutoffs' && firstDraw && !inp.value && defs[i] === null && !cut.dataset.hqAsk) { cut.dataset.hqAsk = '1'; window.setTimeout(() => { inp.scrollIntoView({ block: 'center' }); inp.focus(); }, 30); }
         inp.addEventListener('input', () => { if (inp.value.trim() === '') delete v.cut[r.label]; else v.cut[r.label] = Number(inp.value); });
@@ -230,8 +232,12 @@ class CourseModal extends Modal {
     }
     new Setting(g).setName('Official grade').setDesc('The final grade your school records. It replaces the calculated one.').addText((x) => x.setPlaceholder(isPctGrading() ? 'e.g. 91' : gs.scale.slice(0, 3).map((r) => r.label).join(', ') + '…').setValue(v.official_grade).onChange((s) => (v.official_grade = s.trim())));
 
+    // Offered only when it can matter: another course has this code, or it was already marked
+    const again = v.retake || P.records.courses.some((r) => r !== this.rec && courseKey(r.fm.course_code) && courseKey(r.fm.course_code) === courseKey(v.course_code));
+    if (again) new Setting(g).setName('This is a retake').setDesc(`You took ${v.course_code || 'this course'} before. Settings decides which attempts count in your overall ${avgName()}.`).addToggle((t) => t.setValue(v.retake).onChange((b) => { v.retake = b; }));
+
     if (!this.rec) this.drawComponents(c);
-    else c.createDiv({ cls: 'hq-form-hint', text: 'Grade components and assessments are edited in the course\'s grading table.' });
+    else c.createDiv({ cls: 'hq-form-hint', text: 'Change the parts of the grade and their weights on the course itself, with Edit weights.' });
     formFoot(this, c, this.rec ? 'Save course' : 'Add course', this.rec ? { del: () => deleteCourse(P, this.rec, () => this.close()), delLabel: 'Delete course' } : {});
   }
   // Class times and the absence limit
@@ -276,27 +282,31 @@ class CourseModal extends Modal {
   drawComponents(c) {
     const v = this.v, P = this.plugin;
     const sec = c.createEl('details', { cls: 'hq-form-sec' }); sec.open = true;
-    sec.createEl('summary', { text: 'Grade components' });
+    sec.createEl('summary', { text: 'What makes up the grade' });
     const others = P.records.courses.filter((r) => compsOf(P, r.path).length);
-    if (others.length) new Setting(sec).setName('Start from').setDesc('Copy components from a course').addDropdown((d) => {
+    if (others.length) new Setting(sec).setName('Start from').setDesc('Copy the parts of another course').addDropdown((d) => {
       d.addOption('', 'Blank');
       for (const r of others.sort((a, b) => String(a.fm.course_code).localeCompare(String(b.fm.course_code)))) d.addOption(r.path, `${r.fm.course_code} · ${(termInfo(P, P.records.terms.find((t) => t.path === courseTerm(r)) || { fm: {}, path: '' }).code) || ''}`);
       d.setValue(v.copyFrom).onChange((s) => { v.copyFrom = s; if (s) v.comps = compsOf(P, s).map((g) => ({ name: compShort(g), weight: pctText(g.fm.weight) })); this.draw(); });
     });
+    // The quickest way in: one line, as syllabi write it
+    const paste = new Setting(sec).setName('Type or paste them').setDesc('For example: Quizzes 20, Midterm 30, Finals 50').addText((x) => { x.inputEl.addClass('hq-wide-in'); x.setValue(v.line).onChange((s) => (v.line = s));
+      const fill = () => { const w = HQCore.parseWeights(v.line); if (!v.line.trim()) return; if (w.problems.length) { paste.setDesc(w.problems[0]); return; } v.comps = w.parts.map((p) => ({ name: p.name, weight: String(p.weight) })); v.line = ''; this.draw(); };
+      x.inputEl.addEventListener('change', fill); });
     const box = sec.createDiv({ cls: 'hq-comp-rows' });
-    const head = box.createDiv({ cls: 'hq-comp-row is-head' }); head.createSpan({ text: 'Component' }); head.createSpan({ text: 'Weight %' }); head.createSpan();
+    const head = box.createDiv({ cls: 'hq-comp-row is-head' }); head.createSpan({ text: 'Part' }); head.createSpan({ text: 'Weight %' }); head.createSpan();
     const total = sec.createDiv({ cls: 'hq-form-hint' });
-    const sumUp = () => { const s = v.comps.reduce((a, x) => a + (Number(x.weight) || 0), 0); total.setText('Each item in a component counts equally. ' + (v.comps.some((x) => x.name.trim()) ? `Weights add up to ${Math.round(s * 1000) / 1000}%` + (Math.abs(s - 100) > 0.001 ? ', not 100%. That is fine while the syllabus is incomplete.' : '.') : 'Add the components from the syllabus, e.g. Quizzes 20, Midterms 25, Finals 30. You can also add them later.')); };
+    const sumUp = () => { const s = v.comps.reduce((a, x) => a + (Number(x.weight) || 0), 0); total.setText('Items in the same part count equally. ' + (v.comps.some((x) => x.name.trim()) ? `Weights add up to ${Math.round(s * 1000) / 1000}%` + (Math.abs(s - 100) > 0.001 ? ', not 100%. That is fine while the syllabus is incomplete.' : '.') : 'You can also add these later.')); };
     v.comps.forEach((row, idx) => {
       const r = box.createDiv({ cls: 'hq-comp-row' });
-      const n = r.createEl('input', { type: 'text', attr: { placeholder: 'e.g. Quizzes', 'aria-label': 'Component name' } }); n.value = row.name;
+      const n = r.createEl('input', { type: 'text', attr: { placeholder: 'e.g. Quizzes', 'aria-label': 'Part of the grade' } }); n.value = row.name;
       n.addEventListener('input', () => { row.name = n.value; sumUp(); });
       const w = r.createEl('input', { type: 'number', attr: { step: 'any', placeholder: '20', 'aria-label': 'Weight percent' } }); w.value = row.weight;
       w.addEventListener('input', () => { row.weight = w.value; sumUp(); });
       w.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && idx === v.comps.length - 1) { e.preventDefault(); e.stopPropagation(); v.comps.push({ name: '', weight: '' }); this.draw(); window.setTimeout(() => { const ins = this.contentEl.querySelectorAll('.hq-comp-row input[type=text]'); ins[ins.length - 1].focus(); }, 0); } });
-      iconBtn(r, 'x', 'Remove component', () => { v.comps.splice(idx, 1); if (!v.comps.length) v.comps.push({ name: '', weight: '' }); this.draw(); });
+      iconBtn(r, 'x', 'Remove this part', () => { v.comps.splice(idx, 1); if (!v.comps.length) v.comps.push({ name: '', weight: '' }); this.draw(); });
     });
-    const add = sec.createEl('button', { cls: 'hq-link-btn', text: 'Add component' });
+    const add = sec.createEl('button', { cls: 'hq-link-btn', text: 'Add another part' });
     add.addEventListener('click', () => { v.comps.push({ name: '', weight: '' }); this.draw(); window.setTimeout(() => { const ins = this.contentEl.querySelectorAll('.hq-comp-row input[type=text]'); if (ins.length) ins[ins.length - 1].focus(); }, 0); });
     sumUp();
   }
@@ -305,7 +315,7 @@ class CourseModal extends Modal {
     const P = this.plugin, v = this.v, R = P.records;
     const code = v.course_code.trim().replace(/\s+/g, ' ');
     if (!code) { this.msg.setText('Enter the course code.'); return; }
-    if (v.units !== '' && !(Number(v.units) >= 0)) { this.msg.setText('Units must be a number.'); return; }
+    if (v.units !== '' && !(Number(v.units) >= 0)) { this.msg.setText(`${unitWord() === 'unit' ? 'Units' : 'Credits'} must be a number.`); return; }
     if (!v.term) { this.msg.setText('Pick a term. Create one first if the list is empty.'); return; }
     const termRec = R.terms.find((t) => t.path === v.term);
     const clash = R.courses.find((r) => r !== this.rec && courseTerm(r) === v.term && String(r.fm.course_code).toUpperCase() === code.toUpperCase());
@@ -313,17 +323,22 @@ class CourseModal extends Modal {
     const comps = this.rec ? [] : v.comps.filter((x) => x.name.trim());
     for (const x of comps) if (x.weight !== '' && !(Number(x.weight) >= 0)) { this.msg.setText(`Weight for ${x.name} must be a number.`); return; }
     const names = comps.map((x) => x.name.trim().toUpperCase());
-    if (new Set(names).size !== names.length) { this.msg.setText('Two components have the same name.'); return; }
+    if (new Set(names).size !== names.length) { this.msg.setText('Two parts have the same name.'); return; }
     const times = this.timeLines(); if (times.error) { this.msg.setText(times.error); return; }
     if (v.absence_limit !== '' && !(Number(v.absence_limit) >= 0)) { this.msg.setText('The absence limit must be a number.'); return; }
     const order = (k) => { const i = grading().scale.findIndex((r) => r.label === k); return i < 0 ? 999 : i; };
     const cutText = Object.keys(v.cut).filter((k) => isFinite(v.cut[k])).sort((a, b) => order(a) - order(b)).map((k) => `${k} ${v.cut[k]}`).join(', ');
+    // Minimums that contradict each other would give a wrong grade without a word, so they are not saved
+    const cutBad = HQCore.cutoffProblems(cutText, grading()); if (cutBad.length) { this.msg.setText(cutBad[0]); return; }
+    const og = v.official_grade, val = HQCore.gradeValue(og, grading());
+    if (og && !val.counts && !val.dropped && !knownMark(og) && this.sureOf !== og) { this.sureOf = og; this.msg.setText(`"${og}" is not on your grading scale, so it will not count in your ${avgName()}. Fix it, or save again to keep it.`); return; }
     const fields = [
       ['course_code', code], ['course_title', v.course_title.trim() || null], ['term', lk(termRec.path, termRec.fm.term)], ['units', numOrNull(v.units)], ['status', v.status], ['official_grade', v.official_grade || null], ['cutoffs', cutText || null],
       ['section', v.section.trim() || null], ['room', v.room.trim() || null], ['instructor', v.instructor.trim() || null], ['contact', v.contact.trim() || null], ['consultation', v.consultation.trim() || null],
       ['schedule', v.schedule.trim() || null], ['syllabus', v.syllabus.trim() || null], ['meeting_space', v.meeting_space.trim() || null],
     ];
     // Only written when used, so courses without them keep the properties they have
+    if (v.retake || (this.rec && 'retake' in this.rec.fm)) fields.push(['retake', v.retake || null]);
     if (times.lines.length || (this.rec && 'class_times' in this.rec.fm)) fields.push(['class_times', times.lines.length ? times.lines : null]);
     if (v.absence_limit !== '' || (this.rec && 'absence_limit' in this.rec.fm)) fields.push(['absence_limit', numOrNull(v.absence_limit)]);
     if (this.rec) {
@@ -337,12 +352,15 @@ class CourseModal extends Modal {
     // New course file: the code, or "code (term)" if another term already uses that name
     const name = fileOf(P, `${DB.courses}/${fileSafe(code)}.md`) ? `${code} (${termRec.fm.term})` : code;
     const f = await P.createRecord(DB.courses, name, fields);
-    await appendBody(P, f, '\n## Grade components\n\n![[Grade Components.base#This course]]\n\n## Tasks\n\n![[Tasks.base#This course]]\n\n## Notes\n');
+    await appendBody(P, f, COURSE_BODY);
     for (const x of comps) await createComponent(P, f.path, code, x.name.trim(), x.weight === '' ? null : Number(x.weight) / 100);
     store.set('view-term', termRec.path); store.set('view-course', f.path);
-    new Notice(`Added ${code}${comps.length ? ` with ${comps.length} components` : ''}`); this.close();
+    new Notice(`Added ${code}${comps.length ? ` with ${plural(comps.length, 'part')}` : ''}`); this.close();
   }
 }
+const courseKey = (code) => String(code || '').toUpperCase().replace(/[\s-]+/g, '');
+// INC, P, W and the marks listed in Settings: not a number, but not a mistake
+const knownMark = (g) => !!(HQCore.markFor(g, grading()) || HQCore.COMMON_MARKS[String(g).trim().toUpperCase()]);
 async function createComponent(P, coursePath, code, name, weight) {
   const label = `${code} · ${name}`;
   const f = await P.createRecord(DB.components, label, [['component', label], ['course', lk(coursePath, code)], ['weight', weight === null || isNaN(weight) ? null : Math.round(weight * 1e6) / 1e6]]);
@@ -370,7 +388,7 @@ async function renameComponent(P, g, name) {
   if (!name || name === compShort(g)) return;
   const course = P.records.courses.find((c) => c.path === first(g.fm.course));
   const code = course ? course.fm.course_code : '';
-  if (compsOf(P, first(g.fm.course)).some((x) => x !== g && compShort(x).toUpperCase() === name.toUpperCase())) { new Notice(`${code} already has a component called ${name}.`); rerender(P); return; }
+  if (compsOf(P, first(g.fm.course)).some((x) => x !== g && compShort(x).toUpperCase() === name.toUpperCase())) { new Notice(`${code} already has a part called ${name}.`); rerender(P); return; }
   const label = code ? `${code} · ${name}` : name;
   let path = g.path; const file = fileOf(P, g.path), tasks = P.records.tasks.filter((x) => first(x.fm.component) === g.path);
   const np = normalizePath(`${DB.components}/${fileSafe(label)}.md`);
@@ -383,7 +401,7 @@ function deleteCourse(P, rec, after) {
   const tasks = tasksOf(P, rec.path);
   new ConfirmModal(P, {
     title: `Delete ${rec.fm.course_code}?`, danger: true, confirm: `Delete course${comps.length + tasks.length ? ` and ${comps.length + tasks.length} linked notes` : ''}`,
-    body: [`This moves the course note, its ${comps.length} grade components and ${tasks.length} assessments to the trash. Its grade drops out of the term ${avgName()}.`, 'If the term is over, keep the course and archive the term instead.'],
+    body: [`This moves the course note, its ${plural(comps.length, 'part')} and ${plural(tasks.length, 'score')} to the trash. Its grade drops out of the term ${avgName()}.`, 'If the term is over, keep the course and archive the term instead.'],
     list: tasks.map((t) => t.fm.title || baseName(t.path)),
     note: 'Recoverable from the trash',
     run: async () => { const n = await trash(P, [...tasks.map((t) => t.path), ...comps.map((g) => g.path), rec.path]); store.set('view-course', null); new Notice(`Moved ${n} notes to the trash`); if (after) after(); },
@@ -427,11 +445,11 @@ function addCourse(p) {
 }
 ACTIONS.course = ['Add course', 'plus', addCourse];
 ACTIONS.semester = ['New term', 'calendar-plus', (p) => new TermModal(p).open()];
-ACTIONS.assessment = ['Add assessment', 'plus', (p) => new AssessmentModal(p, { course: store.get('view-course') }).open()];
+ACTIONS.assessment = ['Add graded work', 'plus', (p) => new AssessmentModal(p, { course: store.get('view-course') }).open()];
 function registerManage(plugin) {
   plugin.addCommand({ id: 'add-course', name: 'Add course', callback: () => addCourse(plugin) });
   plugin.addCommand({ id: 'new-term', name: 'New term', callback: () => new TermModal(plugin).open() });
-  plugin.addCommand({ id: 'add-assessment', name: 'Add assessment', callback: () => new AssessmentModal(plugin, { course: store.get('view-course') }).open() });
+  plugin.addCommand({ id: 'add-assessment', name: 'Add graded work', callback: () => new AssessmentModal(plugin, { course: store.get('view-course') }).open() });
   plugin.addCommand({ id: 'open-courses', name: 'Open Courses', callback: () => plugin.open('Academics/Courses.md') });
   plugin.addCommand({ id: 'export-csv', name: 'Export all data as CSV', callback: () => exportCSV(plugin, Object.keys(CSV_NAMES)) });
 }

@@ -346,7 +346,7 @@ body.is-mobile .markdown-preview-view.hq-page { padding-inline: 24px !important;
 .hq-block .hq-target-in { width: 80px; }
 .hq-weights { margin-bottom: 24px; padding-bottom: 8px; }
 .hq-cgrid { display: grid; min-width: 480px; }
-.hq-cgrid-row { display: grid; grid-template-columns: minmax(128px, 1fr) 96px 56px 72px 72px 72px var(--hq-hit); align-items: center; gap: 8px; min-height: var(--hq-row); border-top: 1px solid var(--hq-line); }
+.hq-cgrid-row { display: grid; grid-template-columns: minmax(128px, 1fr) 96px 80px 88px 56px 72px var(--hq-hit); align-items: center; gap: 8px; min-height: var(--hq-row); border-top: 1px solid var(--hq-line); }
 .hq-cgrid-row.is-head { min-height: 32px; border: 0; color: var(--hq-mute); font-size: var(--hq-fs-s); }
 .hq-cgrid-row.is-foot { border-color: var(--hq-ink); font-weight: 650; }
 .hq-cgrid-cell.num { text-align: right; }
@@ -371,7 +371,7 @@ body.is-mobile .markdown-preview-view.hq-page { padding-inline: 24px !important;
 .hq-block .hq-arow-when.is-late { color: var(--hq-bad); font-weight: 600; }
 .hq-block .hq-arow-when:hover, .hq-arow-name:hover .hq-title-text { text-decoration: underline; text-underline-offset: 3px; }
 .hq-arow-name .hq-xchev { opacity: 0; order: 1; }
-.hq-arow:is(:hover, :focus-within, .is-open) .hq-xchev { opacity: 1; }
+.hq-arow:is(:hover, :focus-within, .is-open) .hq-xchev, .is-mobile .hq-arow-name .hq-xchev { opacity: 1; }
 .hq-arow.is-high .hq-title-text { font-weight: 650; }
 /* Score and total share one box */
 .hq-arow-score { display: flex; align-items: center; gap: 2px; height: max(34px, var(--hq-hit)); padding: 0 6px; border: 1px solid var(--hq-line-field); border-radius: 6px; }
@@ -459,3 +459,39 @@ body:not(.is-phone) .hq-modal .setting-item-info { padding-top: 6px; }
 .hq-set-table :is(th, td) { padding: 4px 8px 4px 0; }
 .hq-set-table input { width: 100%; }
 .hq-toast-undo { margin-left: 12px; font-weight: 600; }
+
+/* ---------- setup ---------- */
+.hq-setup .hq-setup-at { margin: 0 0 8px; }
+.hq-choices { display: grid; gap: 8px; margin: 8px 0 16px; }
+.hq-modal button.hq-choice { display: flex; align-items: baseline; justify-content: flex-start; gap: 4px 12px; width: 100%; height: auto; min-height: 48px; padding: 12px 16px; border: 1px solid var(--hq-line-field); border-radius: var(--hq-r-m); background: none; box-shadow: none; text-align: left; white-space: normal; }
+.hq-choice b { flex: 0 0 96px; font-weight: 650; }
+.hq-choice span { color: var(--hq-mute); font-size: var(--hq-fs-s); }
+.hq-modal button.hq-choice:hover { background: var(--hq-hover); }
+.hq-modal button.hq-choice[aria-checked=true] { border-color: var(--hq-ink); background: var(--hq-fill); box-shadow: inset 0 0 0 1px var(--hq-ink); }
+.hq-setup-alt { display: flex; flex-wrap: wrap; gap: 4px 24px; margin: 8px 0; }
+.hq-modal .hq-wide-in { width: 280px; max-width: 100%; }
+.hq-modal.hq-setup .hq-setup-score .setting-item { display: block; height: auto; }
+.hq-modal.hq-setup .hq-setup-score .setting-item-control { display: flex; flex-direction: row; gap: 8px; width: 100%; margin-top: 8px; }
+.hq-modal.hq-setup .hq-setup-score input { flex: 1 1 64px; width: 64px; min-width: 0; }
+.hq-modal.hq-setup .hq-setup-score .dropdown { flex: 2 1 96px; width: auto; min-width: 0; }
+.hq-setup-result { min-height: 24px; font-weight: 650; }
+.hq-gone { display: none; }
+.hq-syl { display: flex; gap: 8px; margin: 8px 0; }
+.hq-block .hq-syl .hq-syl-in { flex: 1; min-width: 0; }
+
+/* ---------- a grade from very little work, and where its minimums come from ---------- */
+.hq-gr.is-early .hq-gr-letter { opacity: .55; }
+.hq-gr-usual { color: var(--hq-mute); font-size: var(--hq-fs-s); }
+.hq-block .hq-cc-jump { display: none; }
+
+/* ---------- degree progress ---------- */
+.hq-deg-bar { display: flex; height: 16px; margin: 12px 0 8px; border-radius: var(--hq-r-s); box-shadow: inset 0 0 0 1px var(--hq-line-strong); overflow: hidden; }
+.hq-deg-bar .is-done { background: var(--hq-ink); }
+.hq-deg-bar .is-now { background: repeating-linear-gradient(135deg, var(--hq-mute) 0 2px, transparent 2px 6px); }
+.hq-deg-honors { margin-top: 16px; }
+.hq-deg-honors .is-out > * { color: var(--hq-mute); font-weight: 400; }
+.hq-deg-honors .hq-kv-v { white-space: normal; text-align: right; }
+.hq-note-row { flex-wrap: wrap; }
+.hq-note-row .hq-h-link { margin-left: auto; }
+/* Phones: the menu sits inside the row, because there is no margin to hold it */
+.is-mobile .hq-block .hq-due .hq-more-btn { position: static; flex: none; margin-right: -8px; }

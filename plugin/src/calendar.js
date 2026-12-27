@@ -29,7 +29,8 @@ RENDER.month = function (el, plugin, res) {
   const today = HQCore.parseDate(todayStr()), sel = HQCore.parseDate(plugin.calDay) || today, first1 = new Date(sel.getFullYear(), sel.getMonth(), 1), last = new Date(sel.getFullYear(), sel.getMonth() + 1, 0);
   const ws = CFG.weekStart || 0, day = (y, n) => new Date(y.getFullYear(), y.getMonth(), y.getDate() + n);
   const start = day(first1, -((first1.getDay() - ws + 7) % 7)), end = day(last, (ws + 6 - last.getDay() + 7) % 7), selKey = HQCore.ymd(sel);
-  const map = monthItems(plugin, res, start, end, today);
+  const map = monthItems(plugin, res, start, end, today), hide = store.get('cal-hide-done') === 'yes';
+  if (hide) for (const [k, l] of map) map.set(k, l.filter((x) => !x.done));
   // Pick a day and redraw; `focus` puts the keyboard back on the control that was used
   const go = (d, focus) => { plugin.calDay = HQCore.ymd(d) === todayStr() ? null : HQCore.ymd(d); el.empty(); RENDER.month(el, plugin, res); const f = focus && el.querySelector(focus); if (f) f.focus(); };
   // Another month opens on today, or on its first day with something due
@@ -47,6 +48,9 @@ RENDER.month = function (el, plugin, res) {
   iconBtn(nav, 'chevron-left', 'Previous month', () => goMonth(-1, '.hq-mo-prev'), 'hq-mo-prev');
   const bt = nav.createEl('button', { cls: 'hq-textbtn hq-mo-now', text: 'Today' }); bt.disabled = selKey === todayStr(); bt.addEventListener('click', () => go(today, '.hq-mo-day.is-on'));
   iconBtn(nav, 'chevron-right', 'Next month', () => goMonth(1, '.hq-mo-next'), 'hq-mo-next');
+
+  const hd = nav.createEl('button', { cls: 'hq-link-btn hq-mo-hide', text: hide ? 'Show finished' : 'Hide finished' });
+  hd.addEventListener('click', () => { store.set('cal-hide-done', hide ? null : 'yes'); go(sel, '.hq-mo-hide'); });
 
   // One Tab stop for the month; arrow keys move between days, Page Up and Page Down between months
   const grid = left.createDiv({ cls: 'hq-mo-grid', attr: { role: 'grid', 'aria-label': `${name}. Arrow keys move between days.` } });

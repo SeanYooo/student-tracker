@@ -113,7 +113,7 @@ function taskMenu(plugin, t, m, o = {}) {
   menuItem(m, t.fm.date ? 'Change date…' : 'Add a date…', 'calendar', () => changeTaskDate(plugin, t));
   menuItem(m, isHigh(t) ? 'Remove high priority' : 'Mark high priority', 'flag', () => setFmUndoable(plugin, t.path, { priority: isHigh(t) ? null : 'High' }, isHigh(t) ? 'Priority cleared' : 'Marked high priority'));
   m.addSeparator();
-  if (graded && !scored && !o.inCourse) menuItem(m, estimateOf(t) ? 'Change estimate on Courses' : 'Estimate on Courses', 'sigma', () => { store.set('view-course', first(t.fm.course)); plugin.open('Academics/Courses.md'); });
+  if (graded && !scored && !o.inCourse) menuItem(m, estimateOf(t) ? 'Change my estimate' : 'Estimate my score', 'sigma', () => { store.set('view-course', first(t.fm.course)); plugin.open('Academics/Courses.md'); });
   menuItem(m, graded && !scored ? 'Edit or enter score…' : 'Edit…', 'pencil', () => new AssessmentModal(plugin, { rec: t }).open());
   if (!o.inCourse && first(t.fm.course)) menuItem(m, 'Open course', 'graduation-cap', () => { store.set('view-course', first(t.fm.course)); plugin.open('Academics/Courses.md'); });
   menuItem(m, 'Open note', 'file-text', () => plugin.open(t.path));

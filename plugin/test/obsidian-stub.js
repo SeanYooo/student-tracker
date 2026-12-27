@@ -129,6 +129,7 @@ class Plugin {
   addCommand() {} addRibbonIcon() {} addSettingTab() {} registerMarkdownCodeBlockProcessor() {} registerEvent() {} register() {} registerInterval() {} registerDomEvent() {}
 }
 class Modal { constructor(app) { this.app = app; this.contentEl = new El('div'); this.titleEl = new El('div'); this.modalEl = new El('div'); this.scope = { register() {} }; } open() { if (this.o && this.o.run) lastConfirm = this.o; } close() {} }
+class FuzzySuggestModal extends Modal { setPlaceholder() {} }
 class Component { constructor() { this.inputEl = new El('input'); } setValue() { return this; } getValue() { return ''; } onChange() { return this; } setPlaceholder() { return this; } addOption() { return this; } setButtonText() { return this; } onClick() { return this; } setCta() { return this; } setIcon() { return this; } setTooltip() { return this; } setDisabled() { return this; } }
 class Setting {
   constructor() {}
@@ -143,6 +144,6 @@ class PluginSettingTab { constructor(app, plugin) { this.app = app; this.plugin 
 
 module.exports = {
   El, Vault, TFile, attach, storage, get lastConfirm() { return lastConfirm; },
-  Plugin, Modal, Menu, Notice, Setting, MarkdownRenderChild, MarkdownView: class {}, PluginSettingTab,
+  Plugin, Modal, FuzzySuggestModal, Menu, Notice, Setting, MarkdownRenderChild, MarkdownView: class {}, PluginSettingTab,
   normalizePath: (p) => p.replace(/\/+/g, '/'), debounce: (f) => f, setIcon() {}, parseYaml: parseYamlBlock,
 };

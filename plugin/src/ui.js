@@ -163,7 +163,7 @@ function titleOf(t) {
   if (c && tt.toUpperCase().startsWith(c.toUpperCase() + ' ')) tt = tt.slice(c.length + 1);
   return tt;
 }
-// A course's standing in a list: its grade, or the percentage behind it when the cutoffs cannot name one yet
+// A course's standing in a list: its grade, or the percentage behind it when the minimums cannot name one yet
 const gradeNow = (f) => fmtGrade(f.final_grade) || (f.live_grade ? `${Math.round(parseFloat(f.live_grade) * 10) / 10}%` : '–');
 // Section heading in sentence case, with an optional quiet count and trailing link
 function head(parent, title, opt = {}) {

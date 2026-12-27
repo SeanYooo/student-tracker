@@ -10,10 +10,10 @@ const EST_PATH = 'Academics/Grade estimates.json';
 const WI = { data: {}, broken: false, saving: false, ver: 0, simRes: null, simVer: -1, sim: null, editing: null };
 
 async function whatIfLoad(plugin) {
-  const ad = plugin.app.vault.adapter;
+  const f = plugin.app.vault.getAbstractFileByPath(EST_PATH);
   try {
-    if (await ad.exists(EST_PATH)) {
-      const j = JSON.parse(await ad.read(EST_PATH));
+    if (f instanceof TFile) {
+      const j = JSON.parse(await plugin.app.vault.read(f));
       WI.data = (j && typeof j.estimates === 'object' && j.estimates) || {};
     } else WI.data = {};
     WI.broken = false;
@@ -25,15 +25,14 @@ async function whatIfLoad(plugin) {
   }
   WI.ver++;
 }
-async function whatIfInit(plugin) {
-  await whatIfLoad(plugin);
+function whatIfInit(plugin) {
   // Follow renames so an estimate stays with its assessment
   plugin.registerEvent(plugin.app.vault.on('rename', (f, old) => {
     if (WI.data[old]) { WI.data[f.path] = WI.data[old]; delete WI.data[old]; whatIfSave(plugin); }
   }));
   // Edited by hand (or synced): reload
-  plugin.registerEvent(plugin.app.vault.on('modify', (f) => {
-    if (f.path === EST_PATH && !WI.saving) whatIfLoad(plugin).then(() => rerender(plugin));
+  for (const ev of ['create', 'modify', 'delete']) plugin.registerEvent(plugin.app.vault.on(ev, (f) => {
+    if (plugin.records && f.path === EST_PATH && !WI.saving) whatIfLoad(plugin).then(() => rerender(plugin));
   }));
 }
 async function whatIfSave(plugin) {
@@ -41,7 +40,9 @@ async function whatIfSave(plugin) {
   WI.saving = true;
   try {
     const out = { about: 'Your own estimates for work not yet returned. Not grades: they are never copied into assessment notes, and an estimate is ignored once a real score is recorded.', estimates: WI.data };
-    await plugin.app.vault.adapter.write(EST_PATH, JSON.stringify(out, null, 2) + '\n');
+    const V = plugin.app.vault, f = V.getAbstractFileByPath(EST_PATH), text = JSON.stringify(out, null, 2) + '\n';
+    if (f instanceof TFile) await V.process(f, () => text);
+    else { if (!V.getAbstractFileByPath('Academics')) await V.createFolder('Academics'); await V.create(EST_PATH, text); }
   } finally { window.setTimeout(() => { WI.saving = false; }, 300); }
   WI.ver++;
 }
@@ -139,9 +140,9 @@ function estimateCell(plugin, row, pc, t, est, wait) {
 }
 
 // ---------- course workspace: projection with estimates, then the target calculator ----------
-// The engine's own rule (core.gradeFor): no grade when the cutoffs cannot decide it
+// The engine's own rule (core.gradeFor): no grade when the minimums cannot decide it
 function letterFromCutoffs(c, pct100) {
-  return fmtGrade(HQCore.gradeFor(pct100, c.fm, grading())) || `no ${gradeWord()} (cutoffs incomplete)`;
+  return fmtGrade(HQCore.gradeFor(pct100, c.fm, grading())) || `no ${gradeWord()} (minimums incomplete)`;
 }
 function estimateFigure(figs, plugin, res, c) {
   const ests = estimatesIn(plugin, c.path);
@@ -164,25 +165,33 @@ function targetMath(plugin, res, c, comps) {
   const ests = estimatesIn(plugin, c.path);
   const useEst = ests.length ? store.get('target-est:' + c.path) !== 'false' : false;
   const cf = (useEst ? simulate(plugin, res) : res).fields.get(c.path) || {};
-  // What is left: unscored items (estimates count as scored when switched on), and components with no items yet
-  let wsum = 0, remaining = 0; const left = [];
+  // What is left: unscored items (estimates count as scored when switched on), items still to be added, and parts with none yet
+  let wsum = 0; const left = [], shape = [];
   for (const g of comps) {
-    const w = Number(g.fm.weight) || 0; wsum += w;
-    const items = tasksOf(plugin, c.path).filter((t) => first(t.fm.component) === g.path);
-    if (!items.length) { if (w > 0) { remaining += w; left.push({ g, w, none: true }); } continue; }
-    for (const t of items) {
-      if (isScored(t) || (useEst && estimateOf(t))) continue;
-      const iw = w / items.length; remaining += iw; left.push({ g, t, w: iw });
-    }
+    const w = Number(g.fm.weight) || 0; wsum += w; if (!(w > 0)) continue;
+    const items = tasksOf(plugin, c.path).filter((t) => first(t.fm.component) === g.path), scores = [];
+    for (const t of items) { const e = isScored(t) ? null : useEst && estimateOf(t); if (isScored(t)) scores.push(Number(t.fm.raw_score) / Number(t.fm.total_score)); else if (e) scores.push(e.frac); }
+    const m = HQCore.componentMath(scores, items.length, g.fm), open = Math.max(m.slots, 1) - scores.length;
+    shape.push({ w, scores, slots: m.slots, open, fm: g.fm });
+    if (!m.slots) { left.push({ g, w, none: true }); continue; }
+    for (const t of items) if (!isScored(t) && !(useEst && estimateOf(t))) left.push({ g, t, w: w / m.counted });
+    if (m.slots > items.length) left.push({ g, w: w * Math.min(1, (m.slots - items.length) / m.counted), more: m.slots - items.length });
   }
-  const locked = Number(cf.grade_pct) || 0, done = remaining <= 1e-9;
-  // Engine rule: once everything is scored, projected = points earned ÷ total weight, and each item is capped at 100%
-  const rows = letters.map(([l, at]) => ({ l, cut: Number(at), r: done ? null : (Number(at) / 100 * wsum - locked) / remaining }));
+  // The course total if everything left averages x (0 to 1): the engine's own formula, with x filled in
+  const totalAt = (x) => shape.reduce((a, s) => a + s.w * HQCore.componentMath(s.scores.concat(Array(s.open).fill(x)), s.slots, s.fm).earned, 0);
+  const locked = totalAt(0), remaining = Math.max(0, totalAt(1) - locked), done = !left.length || remaining <= 1e-9, drops = shape.some((s) => Number(s.fm.drop_lowest) > 0);
+  // Without dropped scores the total rises evenly with x. With them, find x by halving.
+  const needed = (goal) => {
+    if (!drops || goal <= locked || goal > locked + remaining) return (goal - locked) / remaining;
+    let lo = 0, hi = 1; for (let i = 0; i < 50; i++) { const mid = (lo + hi) / 2; if (totalAt(mid) >= goal) hi = mid; else lo = mid; }
+    return hi;
+  };
+  const rows = letters.map(([l, at]) => ({ l, cut: Number(at), r: done ? null : needed(Number(at) / 100 * wsum) }));
   const key = 'target:' + c.path, saved = store.get(key), avg = Number(cf.live_pct) || 0;
   // Until you choose, aim for the grade above the projected one, if it can still be reached
   const reach = rows.filter((x) => x.r !== null && x.r <= 1 + 1e-9), up = reach.filter((x) => x.cut > avg * 100);
   const pick = rows.find((x) => x.l === saved) || (cf.live_grade && up[up.length - 1]) || reach[0] || rows[rows.length - 1] || null;
-  return { rows, pick, key, ests, useEst, wsum, remaining, left, locked, done, avg, hasAvg: !!cf.live_grade, best: wsum > 0 ? (locked + remaining) / wsum : 0 };
+  return { rows, pick, key, ests, useEst, wsum, totalAt, drops, remaining, left, locked, done, avg, hasAvg: !!cf.live_grade, best: wsum > 0 ? (locked + remaining) / wsum : 0 };
 }
 // One line that answers "what do I need?", with the full tool folded behind it
 function targetSection(ws, plugin, res, c, comps, T) {
@@ -190,11 +199,12 @@ function targetSection(ws, plugin, res, c, comps, T) {
   const { rows, pick: x, ests, useEst, wsum, remaining, left, locked, avg, hasAvg } = T;
   const p2 = (v) => `${Math.round(v * 10000) / 100}%`;
   const sec = ws.createDiv({ cls: 'hq-target' });
-  if (!rows.length) { sec.createDiv({ cls: 'hq-target-say', text: isPctGrading() ? 'Set a pass mark in Settings to see what passing needs.' : 'Add this course’s grade cutoffs in Edit course to see what each grade needs.' }); return; }
+  if (!(wsum > 0)) { sec.createDiv({ cls: 'hq-target-say', text: 'Add weights to see what each grade needs.' }); return; }
+  if (!rows.length) { sec.createDiv({ cls: 'hq-target-say', text: isPctGrading() ? 'Set a pass mark in Settings to see what passing needs.' : 'Add this course’s grade minimums in Edit course to see what each grade needs.' }); return; }
   if (T.done) {
     // Both sides are rounded, so only a real difference counts. Scores above their total can lift the course grade past the points in the bar; the grade is the one to quote
     const over = avg > (wsum > 0 ? locked / wsum : 0) + 1e-4, p = over ? avg * 100 : wsum > 0 ? locked / wsum * 100 : 0;
-    sec.createDiv({ cls: 'hq-target-say', text: `Everything is ${useEst ? 'scored or estimated' : 'scored'}: ${isPctGrading() ? p2(p / 100) : `${p2(p / 100)}, ${letterFromCutoffs(c, p)} by this course’s cutoffs`}.${over ? ' A score above its total adds to the grade, but not to the bar.' : ''}` });
+    sec.createDiv({ cls: 'hq-target-say', text: `Everything is ${useEst ? 'scored or estimated' : 'scored'}: ${isPctGrading() ? p2(p / 100) : `${p2(p / 100)}, ${letterFromCutoffs(c, p)} by this course’s minimums`}.${over ? ' A score above its total adds to the grade, but not to the bar.' : ''}` });
     estToggle(sec, plugin, c, ests, useEst); return;
   }
   const line = sec.createDiv({ cls: 'hq-target-line' });
@@ -213,6 +223,7 @@ function targetSection(ws, plugin, res, c, comps, T) {
   const more = sec.createEl('details', { cls: 'hq-target-more' }); more.createEl('summary', { text: 'What that means for each item' });
   const why = [];
   if (hasAvg) why.push(`Your average on ${useEst ? 'scored and estimated' : 'scored'} work so far is ${fracPct(avg)}. ${fracPct(remaining)} of the grade is still open.`);
+  if (T.drops) why.push('Dropped scores are already taken into account.');
   if (Math.abs(wsum - 1) > 1e-6) why.push(`Weights add up to ${Math.round(wsum * 100000) / 1000}%, so the target is ${x.cut}% of that total.`);
   if (why.length) more.createDiv({ cls: 'hq-quiet', text: why.join(' ') });
   // Per remaining item: the score that average means on each
@@ -220,9 +231,9 @@ function targetSection(ws, plugin, res, c, comps, T) {
     const list = more.createDiv({ cls: 'hq-target-items', attr: { role: 'list' } });
     for (const it of left) {
       const r = list.createDiv({ cls: 'hq-target-item', attr: { role: 'listitem' } }), nm = r.createSpan({ cls: 'hq-target-name' });
-      if (it.none) nm.setText(`${compShort(it.g)} (no items yet)`); else noteLink(plugin, nm, titleOf(it.t), it.t.path);
-      r.createSpan({ cls: 'hq-target-w', text: `${it.none ? '' : compShort(it.g) + ', '}${fracPct(it.w)}` });
-      const tot = !it.none && Number(it.t.fm.total_score) > 0 ? Number(it.t.fm.total_score) : null;
+      if (it.none) nm.setText(`${compShort(it.g)} (nothing added yet)`); else if (it.more) nm.setText(`${compShort(it.g)}, ${it.more} more to come`); else noteLink(plugin, nm, titleOf(it.t), it.t.path);
+      r.createSpan({ cls: 'hq-target-w', text: `${it.none || it.more ? '' : compShort(it.g) + ', '}${fracPct(it.w)}` });
+      const tot = it.t && Number(it.t.fm.total_score) > 0 ? Number(it.t.fm.total_score) : null;
       r.createSpan({ cls: 'hq-target-need', text: tot ? `${Math.ceil(x.r * tot * 10) / 10} / ${tot}` : fracPct(x.r) });
     }
   }
@@ -237,7 +248,7 @@ function targetSection(ws, plugin, res, c, comps, T) {
     const v = ti.value.trim(); store.set('target-try:' + c.path, v);
     const use = v === '' ? ti.placeholder : v;
     if (use === '' || !isFinite(Number(use))) { out.setText('type a percent'); return; }
-    const a = Math.max(0, Math.min(Number(use), 100)) / 100, p = (locked + a * remaining) / (wsum || 1) * 100;
+    const a = Math.max(0, Math.min(Number(use), 100)) / 100, p = T.totalAt(a) / (wsum || 1) * 100;
     out.setText(isPctGrading() ? p2(p / 100) : `${p2(p / 100)}, ${letterFromCutoffs(c, p)}`);
   };
   ti.addEventListener('input', show); show();

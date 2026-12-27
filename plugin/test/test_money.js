@@ -39,7 +39,7 @@ const coffee = [{ description: 'Coffee', amount: 4, date: day(-3) }, { descripti
 
 (async () => {
   // ---- what the lead figure says ----
-  let { P } = await setup(); eq('no date: free to spend, no guess', lead(P), ['1,000.00', 'free to spend', '']);
+  let { P } = await setup(); eq('no date: what is there, no guess', lead(P), ['1,000.00', 'in your accounts', '']);
   eq('no date: one link', find(home(P), 'BUTTON').map((b) => b.text()), ['Set your next allowance']);
   const at = day(10), dash = { next_allowance: at };
   ({ P } = await setup({ dash, bills: [{ bill: 'Phone', amount: 100, first_due: day(2) }] }));
@@ -50,11 +50,11 @@ const coffee = [{ description: 'Coffee', amount: 4, date: day(-3) }, { descripti
   ({ P } = await setup({ dash, start: 60, bills: [{ bill: 'Phone', amount: 100, first_due: day(2) }] })); eq('short', lead(P), ['40.00', `short until ${short(at)}`, '60.00 free, minus 100.00 in bills.']);
   ({ P } = await setup({ dash, start: 100, bills: [{ bill: 'Phone', amount: 100, first_due: day(2) }] })); eq('exactly zero', lead(P), ['0.00', `a day until ${short(at)}`, '100.00 free, all of it needed for bills.']);
   ({ P } = await setup({ dash, start: -20 })); eq('already negative', lead(P), ['20.00', `short until ${short(at)}`, '−20.00 free.']);
-  ({ P } = await setup({ dash: { next_allowance: day(-1) } })); eq('passed: no number per day', [lead(P)[0], lead(P)[1], T.moneyState(P, P.result).dated], ['1,000.00', 'free to spend', false]);
+  ({ P } = await setup({ dash: { next_allowance: day(-1) } })); eq('passed: no number per day', [lead(P)[0], lead(P)[1], T.moneyState(P, P.result).dated], ['1,000.00', 'in your accounts', false]);
   eq('passed: says so and offers the next', [/has arrived or passed/.test(lead(P)[2]), find(home(P), 'BUTTON')[0].text()], [true, 'Set the next date']);
   ({ P } = await setup({ dash: { next_allowance: day(-1), allowance_every: 'Weekly' } })); eq('weekly moves on by itself', lead(P)[1], `a day until ${short(day(6))}`);
-  ({ P } = await setup({ dash: { next_allowance: 'soon' } })); eq('a date that is not a date: no guess', lead(P)[1], 'free to spend');
-  ({ P } = await setup({ dash: null })); eq('no dashboard note', lead(P)[1], 'free to spend');
+  ({ P } = await setup({ dash: { next_allowance: 'soon' } })); eq('a date that is not a date: no guess', lead(P)[1], 'in your accounts');
+  ({ P } = await setup({ dash: null })); eq('no dashboard note', lead(P)[1], 'in your accounts');
   ({ P } = await setup({ dash, currency: 'PHP', start: 1234567.89 })); eq('large pesos', lead(P)[0], '₱123,456.78');
   // ---- a bill that was missed, and one paid late ----
   const late = { bill: 'Rent', amount: 100, first_due: day(-1) };

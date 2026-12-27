@@ -19,16 +19,17 @@ function parseDate(v) {
   if (!v) return null;
   if (v instanceof Date) return v;
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(v));
-  return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null;
+  if (!m) return null;
+  const d = new Date(+m[1], +m[2] - 1, +m[3]);
+  return d.getMonth() === +m[2] - 1 && d.getDate() === +m[3] ? d : null; // 31 February is no date, not 3 March
 }
 const pad = (n) => String(n).padStart(2, '0');
 const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const ym = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
 const startOfDay = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
-// Whole days, truncated toward zero (used where both dates are midnights)
-const daysBetween = (a, b) => Math.trunc((a - b) / DAY);
 // Calendar days from b's date to a's date, ignoring the time of day (and safe across DST changes)
 const dayDiff = (a, b) => Math.round((startOfDay(a) - startOfDay(b)) / DAY);
+const daysBetween = dayDiff;
 function addDays(d, n) { const r = new Date(d); r.setDate(r.getDate() + n); return r; }
 // Add months, clamping to the last day of the target month (Jan 31 + 1 month = Feb 28)
 function addMonths(d, n) {
@@ -98,24 +99,66 @@ const GRADING_PRESETS = {
 };
 // "Custom" starts as a copy of a preset; the user edits the rows in Settings.
 
-// A course's own cutoffs, typed as text: "A 93, B+ 87, B 81". Blank means the grading system's defaults.
-function parseCutoffs(text) {
-  const out = {};
-  for (const part of String(text || '').split(/[,;\n]/)) {
-    const m = /^\s*([^\s:=]+)\s*[:=]?\s*(-?\d+(?:\.\d+)?)\s*%?\s*$/.exec(part);
-    if (m) out[m[1]] = Number(m[2]);
+// A course's own minimums, typed as text: "A 93, B+ 87, B 81". Blank means the grading system's defaults.
+// With the grading system at hand, labels that contain spaces ("Upper Second 60") are read too.
+function readCutoffs(text, grading) {
+  const map = {}, problems = [], rows = grading ? grading.scale : [];
+  const same = (a, b) => a.toUpperCase() === b.toUpperCase() || (realNum(a) && realNum(b) && Number(a) === Number(b));
+  for (const raw of String(text || '').split(/[,;\n]/)) {
+    const part = raw.trim(); if (!part) continue;
+    const m = /^(.+?)\s*(?:[:=]\s*|\s)(-?\d+(?:\.\d+)?)\s*%?$/.exec(part);
+    if (!m) { problems.push(`"${part}" should look like "${rows.length ? rows[0].label : 'A'} 93".`); continue; }
+    const row = rows.find((r) => same(r.label, m[1].trim())), label = row ? row.label : m[1].trim();
+    if (map[label] !== undefined) problems.push(`"${label}" is listed twice.`);
+    map[label] = Number(m[2]);
+    if (grading && !row) problems.push(`"${label}" is not a grade on your scale.`);
+    else if (row && row === rows[rows.length - 1]) problems.push(`"${label}" is the failing grade, so it needs no minimum.`);
+  }
+  return { map, problems };
+}
+const parseCutoffs = (text, grading) => readCutoffs(text, grading).map;
+// Minimums must be between 0 and 100 and go down from the best grade to the lowest
+function orderProblems(rows, mins) {
+  const out = []; let last = null;
+  rows.forEach((r, i) => {
+    const m = mins[i]; if (m === null || m === undefined) return;
+    if (m < 0 || m > 100) out.push(`The minimum for ${r.label} should be between 0 and 100.`);
+    if (last && m >= last.m) out.push(`${r.label} (${m}) should be lower than ${last.label} (${last.m}).`);
+    last = { label: r.label, m };
+  });
+  return out;
+}
+// What is wrong with a course's own minimums, in words. Empty when they can be used.
+function cutoffProblems(text, grading) {
+  if (grading.kind === 'percentage' || isBlank(text)) return [];
+  const { map, problems } = readCutoffs(text, grading), rows = grading.scale.slice(0, -1);
+  return problems.concat(orderProblems(rows, rows.map((r) => (map[r.label] === undefined ? null : map[r.label]))));
+}
+// What is wrong with the grading scale itself: minimums or grade points out of order
+function scaleProblems(grading) {
+  if (grading.kind === 'percentage') return [];
+  const rows = grading.scale.filter((r) => r.label), out = orderProblems(rows.slice(0, -1), rows.slice(0, -1).map((r) => (realNum(r.min) ? Number(r.min) : null)));
+  for (let i = 1; i < rows.length; i++) {
+    const a = Number(rows[i - 1].points), b = Number(rows[i].points);
+    if (grading.higherIsBetter === false ? b < a : b > a) { out.push(`${rows[i].label} is worth more than ${rows[i - 1].label}, which is listed above it. List grades from best to worst.`); break; }
   }
   return out;
 }
 function formatCutoffs(map, grading) {
   return grading.scale.slice(0, -1).filter((r) => map[r.label] !== undefined).map((r) => `${r.label} ${map[r.label]}`).join(', ');
 }
-// The minimum percentage for each grade except the failing one: the course's own, else the defaults.
-// A course that lists its own cutoffs uses only those; a grade it leaves out has no known minimum.
+// The minimum percentage for each grade except the failing one. A course's own minimums come first.
+// A grade the course leaves out uses the default, but only where the default fits between the course's
+// own minimums: with "A 80" typed and a usual A- of 90, the A- is unknown, not 90.
 function cutoffsFor(courseFm, grading) {
-  const own = parseCutoffs(courseFm && courseFm.cutoffs);
-  const useOwn = Object.keys(own).length > 0;
-  return grading.scale.slice(0, -1).map((r) => (useOwn ? (own[r.label] !== undefined ? own[r.label] : null) : (isFinite(Number(r.min)) && r.min !== null && r.min !== '' ? Number(r.min) : null)));
+  const own = parseCutoffs(courseFm && courseFm.cutoffs, grading), rows = grading.scale.slice(0, -1);
+  const mine = rows.map((r) => (own[r.label] !== undefined ? own[r.label] : null));
+  return rows.map((r, i) => {
+    if (mine[i] !== null) return mine[i];
+    if (!realNum(r.min)) return null;
+    const d = Number(r.min), above = mine.slice(0, i).filter((x) => x !== null), below = mine.slice(i + 1).filter((x) => x !== null);
+    return above.every((x) => d < x) && below.every((x) => d > x) ? d : null;
+  });
 }
 // The grade a percentage earns, checked from the best grade down. A grade is only given when the
 // cutoffs prove it: reaching an unknown minimum first means it could be that grade or a lower one,
@@ -133,9 +176,43 @@ function gradeFor(pct100, courseFm, grading) {
   return rows[rows.length - 1].label;
 }
 const hasCutoffs = (courseFm, grading) => grading.kind === 'percentage' || (grading.scale.length > 1 && cutoffsFor(courseFm, grading)[0] !== null);
+// Marks a school gives that are not on its scale: { label, effect, points }.
+//   pending      not graded yet (INC): no average, no completed units
+//   credit       passed without a grade (P, S): completed units, no average
+//   nocredit     no units and no average (U, AUD)
+//   conditional  counts in the average at its points, but the units are not completed yet (a 4.00 in some GWA schools)
+const MARK_EFFECTS = ['pending', 'credit', 'nocredit', 'conditional'];
+// Marks that mean the same almost everywhere, used only when the school's settings do not say otherwise
+const COMMON_MARKS = { INC: 'pending', IP: 'pending', P: 'credit', S: 'credit', PASS: 'credit', CR: 'credit', U: 'nocredit', NC: 'nocredit', AUD: 'nocredit', NP: 'nocredit' };
+const sameLabel = (a, b) => a.toUpperCase() === b.toUpperCase() || (realNum(a) && realNum(b) && Number(a) === Number(b));
+function markFor(label, grading) {
+  const l = String(isBlank(label) ? '' : label).trim();
+  return l ? (grading.marks || []).find((m) => sameLabel(String(m.label), l)) || null : null;
+}
+// "INC pending, P credit, 4.00 conditional"
+function parseMarks(text) {
+  const marks = [], problems = [];
+  for (const raw of (Array.isArray(text) ? text : String(text || '').split(/[,;\n]/))) {
+    const part = String(raw).trim(); if (!part) continue;
+    const m = /^(\S+)\s*=?\s*(pending|credit|no ?credit|conditional)(?:\s+(-?\d+(?:\.\d+)?))?$/i.exec(part);
+    const effect = m && m[2].toLowerCase().replace(' ', '');
+    if (!m) { problems.push(`"${part}" should be a mark and one of: pending, credit, no credit, conditional.`); continue; }
+    if (marks.some((x) => sameLabel(x.label, m[1]))) { problems.push(`"${m[1]}" is listed twice.`); continue; }
+    const mark = { label: m[1], effect };
+    if (effect === 'conditional') {
+      mark.points = m[3] !== undefined ? Number(m[3]) : realNum(m[1]) ? Number(m[1]) : null;
+      if (mark.points === null) { problems.push(`Say what "${m[1]}" is worth, such as "${m[1]} conditional 4".`); continue; }
+    }
+    marks.push(mark);
+  }
+  return { marks, problems };
+}
+const formatMark = (m) => `${m.label} ${m.effect === 'nocredit' ? 'no credit' : m.effect}${m.effect === 'conditional' && Number(m.label) !== Number(m.points) ? ' ' + m.points : ''}`;
 // What an official or calculated grade is worth: { counts, points, dropped }
 function gradeValue(label, grading) {
   const l = String(label === null || label === undefined ? '' : label).trim();
+  const mark = markFor(l, grading);
+  if (mark) return mark.effect === 'conditional' ? { counts: true, points: Number(mark.points), dropped: false } : { counts: false, points: 0, dropped: false };
   if (!l) return { counts: false, points: 0, dropped: false };
   if ((grading.dropped || []).some((d) => String(d).toUpperCase() === l.toUpperCase())) return { counts: false, points: 0, dropped: true };
   if (grading.kind === 'percentage') { const n = Number(l.replace('%', '')); return isFinite(n) ? { counts: true, points: n, dropped: false } : { counts: false, points: 0, dropped: false }; }
@@ -145,15 +222,16 @@ function gradeValue(label, grading) {
 }
 function isFailing(label, grading) {
   const v = gradeValue(label, grading);
-  if (!v.counts) return false;
+  if (!v.counts || markFor(label, grading)) return false;
   if (grading.kind === 'percentage') return grading.passMark !== null && grading.passMark !== undefined && grading.passMark !== '' && v.points < num(grading.passMark);
   const last = grading.scale[grading.scale.length - 1];
   return !!last && v.points === last.points;
 }
 // Honors (optional): the best band the average reaches, and the nearest band not yet reached
-function honorsFor(avg, grading) {
+// Bands are for one term unless they say otherwise; scope 'degree' picks the ones for the whole degree.
+function honorsFor(avg, grading, scope) {
   const better = (a, b) => (grading.higherIsBetter ? a >= b : a <= b);
-  const bands = (grading.honors || []).filter((h) => h && h.name && h.threshold !== '' && h.threshold !== null && isFinite(Number(h.threshold)))
+  const bands = (grading.honors || []).filter((h) => h && h.name && (h.scope || 'term') === (scope || 'term') && h.threshold !== '' && h.threshold !== null && isFinite(Number(h.threshold)))
     .map((h) => ({ name: String(h.name), threshold: Number(h.threshold) }))
     .sort((a, b) => (grading.higherIsBetter ? b.threshold - a.threshold : a.threshold - b.threshold)); // best first
   if (avg === null || avg === undefined) return { name: '', next: null };
@@ -167,6 +245,22 @@ function honorsFor(avg, grading) {
 // =====================================================================
 // A score counts only when both numbers can be read. "88/100", "85%" or "abs" typed as the score is not a zero.
 const isScored = (f) => realNum(f.raw_score) && num(f.total_score) > 0;
+// One part of a course grade, as shares of 1. Items in a part weigh the same.
+//   scores   the scored items, 1 = 100%
+//   entered  how many items exist in the tracker, scored or not
+//   fm       expected_items: how many there will be in all; drop_lowest: how many of the lowest are left out
+// earned is what is safe even if everything left scores zero; best is what is possible if it all scores 100%.
+function componentMath(scores, entered, fm) {
+  const whole = (v) => (realNum(v) && Number(v) > 0 ? Math.floor(Number(v)) : 0);
+  const slots = Math.max(entered, scores.length, whole(fm && fm.expected_items)), drop = Math.min(whole(fm && fm.drop_lowest), Math.max(0, slots - 1));
+  if (!slots) return { slots: 0, counted: 0, avg: 0, earned: 0, best: 1 };
+  const down = scores.slice().sort((a, b) => b - a), counted = slots - drop, cap = (x) => Math.min(Math.max(x, 0), 1);
+  // At least one score always stays, so the first quiz back is not dropped as the lowest
+  const kept = down.slice(0, Math.max(down.length - drop, Math.min(1, down.length)));
+  const earned = sum(down.slice(0, counted), cap) / counted;
+  const best = sum(down.map(cap).concat(Array(slots - down.length).fill(1)).sort((a, b) => b - a).slice(0, counted), (x) => x) / counted;
+  return { slots, counted, avg: kept.length ? sum(kept, (x) => x) / kept.length : 0, earned, best };
+}
 function computeAcademics(R, now, out, cfg) {
   const grading = cfg.grading;
   const courses = Object.fromEntries(R.courses.map((r) => [r.path, r]));
@@ -188,11 +282,12 @@ function computeAcademics(R, now, out, cfg) {
     const tasks = Object.values(T).filter((x) => x.component === g.path);
     const taskCount = tasks.length, gradedCount = tasks.filter((x) => x.graded).length;
     const weight = num(g.fm.weight);
-    const avg = gradedCount > 0 ? sum(tasks, (x) => x.pctGraded) / gradedCount : 0; // average of scored items
+    const m = componentMath(tasks.filter((x) => x.graded).map((x) => x.pctGraded), taskCount, g.fm);
+    const avg = m.avg; // average of scored items, without the ones the course drops
     const weightedScore = gradedCount > 0 ? Math.min(avg * weight, weight) : 0; // what it adds to the projection
-    const actual = taskCount > 0 ? (weight / taskCount) * sum(tasks, (x) => x.capped) : 0; // points earned so far
+    const actual = m.earned * weight; // points earned so far
     const weightCounted = gradedCount > 0 ? weight : 0;
-    C[g.path] = { weight, taskCount, gradedCount, actual, weightedScore, weightCounted, course: first(g.fm.course) };
+    C[g.path] = { weight, taskCount, gradedCount, slots: m.slots, counted: m.counted, actual, best: m.best * weight, weightedScore, weightCounted, course: first(g.fm.course) };
     out.set(g.path, {
       task_count: taskCount, graded_count: gradedCount,
       avg_pct: round6(avg), avg_score: gradedCount > 0 ? pct2(avg) : '',
@@ -204,7 +299,7 @@ function computeAcademics(R, now, out, cfg) {
     const f = x.t.fm;
     const comp = x.component && C[x.component];
     const course = x.course && courses[x.course];
-    const compWeight = comp ? comp.weight : 0, compTasks = comp ? comp.taskCount : 0;
+    const compWeight = comp ? comp.weight : 0, compTasks = comp ? comp.counted : 0;
     let days = '', daysUntil = null;
     if (x.done) days = 'Done';
     else if (parseDate(f.date)) { // a date that cannot be read counts as no date
@@ -268,11 +363,13 @@ function computeAcademics(R, now, out, cfg) {
 // Work not scored yet, components with no items and weight not entered yet all count as open.
 function gradeParts(cmp) {
   const total = sum(cmp, (x) => x.weight);
-  if (!cmp.length) return { locked: null, open: null, lost: null, best: null, note: 'No grade components yet.' };
-  if (total > 1.000001) return { locked: null, open: null, lost: null, best: null, note: `Weights add up to ${pct2(total)}, more than 100%.` };
+  // How much of the grade the scores so far speak for
+  const scored = round6(sum(cmp, (x) => (x.counted ? x.weight * Math.min(1, x.gradedCount / x.counted) : 0)));
+  if (!cmp.length) return { locked: null, open: null, lost: null, best: null, scored: 0, note: 'No graded parts yet.' };
+  if (total > 1.000001) return { locked: null, open: null, lost: null, best: null, scored, note: `Weights add up to ${pct2(total)}, more than 100%.` };
   const locked = sum(cmp, (x) => x.actual);
-  const open = sum(cmp, (x) => (x.taskCount ? (x.weight * (x.taskCount - x.gradedCount)) / x.taskCount : x.weight)) + (1 - total);
-  return { locked: round6(locked), open: round6(open), lost: round6(Math.max(0, 1 - locked - open)), best: round6(locked + open), note: total < 0.999999 ? `${pct2(1 - total)} of the grade has no component yet.` : '' };
+  const open = sum(cmp, (x) => x.best - x.actual) + (1 - total);
+  return { locked: round6(locked), open: round6(open), lost: round6(Math.max(0, 1 - locked - open)), best: round6(locked + open), scored, note: total < 0.999999 ? `${pct2(1 - total)} of the grade has no weight yet.` : '' };
 }
 
 // =====================================================================
@@ -294,20 +391,21 @@ function budgetStatus(spent, limit) {
   return spent > num(limit) ? BUDGET.OVER : spent >= num(limit) * 0.8 ? BUDGET.NEAR : BUDGET.OK;
 }
 
+const TXN_TYPES = ['Expense', 'Income', 'Transfer', 'Refund', 'Savings Deposit', 'Savings Withdrawal'];
 let ADJUST_CATS = new Set();
 function txnDerived(t) {
   const f = t.fm, type = f.type, amt = num(f.amount);
   const isAdj = ADJUST_CATS.has((f.category || [])[0]);
   const has = (k) => (Array.isArray(f[k]) ? f[k].length > 0 : !isBlank(f[k]));
+  const d = parseDate(f.date);
   let fix;
-  if (!f.date || isBlank(type) || isBlank(f.amount)) fix = FIX.MISSING;
+  if (!d || !TXN_TYPES.includes(type) || isBlank(f.amount)) fix = FIX.MISSING;
   else if (!(amt > 0)) fix = FIX.NOT_POSITIVE;
   else if (type === 'Transfer') fix = !has('account') || !has('to_account') ? FIX.ACCOUNTS : JSON.stringify(f.account) === JSON.stringify(f.to_account) ? FIX.SAME : FIX.OK;
   else if (type === 'Savings Deposit' || type === 'Savings Withdrawal') fix = !has('account') || !has('savings_goal') ? FIX.GOAL : FIX.OK;
   else fix = !has('account') || !has('category') ? FIX.CATEGORY : FIX.OK;
   const ok = fix === FIX.OK;
   const v = ok ? amt : 0; // an invalid transaction moves no money
-  const d = parseDate(f.date);
   return {
     t, type, amt, date: d, fix,
     month: d ? ym(d) : '',
@@ -400,7 +498,7 @@ function computeFinance(R, now, out, cfg) {
       else if (past) needed = 'Past deadline';
       else needed = money(monthsTo > 0 ? rem / monthsTo : rem);
     }
-    const status = noTarget ? GOAL.NO_TARGET : saved >= target ? GOAL.REACHED : dl && past ? GOAL.PAST : GOAL.ACTIVE;
+    const status = noTarget ? GOAL.NO_TARGET : r2(saved) >= r2(target) ? GOAL.REACHED : dl && past ? GOAL.PAST : GOAL.ACTIVE;
     out.set(g.path, {
       deposits: r2(deposits), withdrawals: r2(withdrawals), current_saved: r2(saved),
       saved: money(saved), left_to_save: isBlank(g.fm.target) ? '' : money(rem),
@@ -479,7 +577,8 @@ function nextDue(d, f, now) {
     return addDays(d, Math.ceil(daysBetween(now, d) / step) * step);
   }
   const m = f === 'Monthly' ? 1 : f === 'Every 3 months' ? 3 : f === 'Every 6 months' ? 6 : 12;
-  const k = Math.ceil(monthsBetween(now, d) / m);
+  // Counted in calendar months, so clock changes and month lengths cannot shift the date
+  const k = Math.max(0, Math.floor(((now.getFullYear() - d.getFullYear()) * 12 + now.getMonth() - d.getMonth()) / m));
   const cand = addMonths(d, k * m);
   return daysBetween(cand, now) < 0 ? addMonths(d, (k + 1) * m) : cand;
 }
@@ -606,7 +705,7 @@ function missedDue(firstDue, frequency, payments, now) {
   if (!start || !len || dayDiff(today, start) <= 0) return null;
   const after = (d) => nextDue(start, frequency, addDays(d, 1));
   let last = nextDue(start, frequency, addDays(today, -len)), next = after(last);
-  while (dayDiff(next, today) < 0) { last = next; next = after(last); }
+  while (dayDiff(next, today) < 0) { const n = after(next); if (dayDiff(n, next) <= 0) break; last = next; next = n; }
   const half = dayDiff(next, last) / 2;
   if (dayDiff(last, today) >= 0 || dayDiff(today, last) > half) return null;
   return payments.some((p) => { const d = parseDate(p); return d && Math.abs(dayDiff(d, last)) <= half; }) ? null : ymd(last);
@@ -637,7 +736,14 @@ function repeatExpenses(transactions, now, o) {
 // noteFromSettings writes it, settingsFromNote reads it back strictly: anything
 // unclear is reported as a problem and nothing is guessed.
 // =====================================================================
-const NOTE_VERSION = 1;
+// Version 2 adds other_marks, degree honors, retakes and degree units, and fills a course's missing minimums from
+// the defaults. A device with an older plugin would work those grades out differently, so it is told to update.
+const NOTE_VERSION = 2;
+// Two scales an average can be carried between: same kind, same direction, same range
+const sameMeasure = (a, b) => { const m = (g) => (g.kind === 'percentage' ? 'pct' : JSON.stringify([g.higherIsBetter !== false, Math.min(...g.scale.map((r) => Number(r.points))), Math.max(...g.scale.map((r) => Number(r.points)))])); return m(a) === m(b); };
+const RETAKES = ['all', 'latest', 'best'];
+const degreeHonors = (g) => (g.honors || []).some((h) => h && h.name && h.scope === 'degree' && realNum(h.threshold)); // the note can only say "degree" next to a number
+const cleanDegree = (d) => { const o = {}; for (const k of ['required', 'priorUnits', 'priorAvgUnits', 'priorAverage']) if (d && realNum(d[k]) && Number(d[k]) >= 0) o[k] = Number(d[k]); return o; };
 const WEEKDAYS = ['Sunday', 'Monday'];
 const PRESET_KEYS = ['gpa4', 'gwa', 'percentage', 'qpi', 'custom'];
 const TERM_KEYS = ['semesters', 'trimesters', 'quarters', 'custom'];
@@ -648,18 +754,22 @@ const listOf = (v) => (Array.isArray(v) ? v : isBlank(v) ? [] : [v]).map((x) => 
 // The plugin stamps the check when it saves; a note edited by hand no longer matches, so the change is confirmed first.
 function gradingKey(s) {
   const g = s.grading;
+  const extra = []; // only added when used, so the check on an existing note stays the same
+  if ((g.marks || []).length) extra.push(['marks', g.marks.map((m) => [String(m.label), m.effect, m.effect === 'conditional' ? Number(m.points) : null])]);
+  if (degreeHonors(g)) extra.push(['degree', g.honors.filter((h) => h && h.name && h.scope === 'degree' && realNum(h.threshold)).map((h) => String(h.name))]);
   return JSON.stringify([s.gradingPreset, g.kind, g.averageName || '', g.higherIsBetter !== false, Number.isInteger(g.decimals) ? g.decimals : 2,
     g.kind === 'percentage' ? [] : (g.scale || []).filter((r) => r.label).map((r) => [r.label, Number(r.points) || 0, realNum(r.min) ? Number(r.min) : null]),
     g.dropped || [], (g.honors || []).filter((h) => h && h.name).map((h) => [String(h.name), realNum(h.threshold) ? Number(h.threshold) : null]),
-    g.kind === 'percentage' && realNum(g.passMark) ? Number(g.passMark) : null]);
+    g.kind === 'percentage' && realNum(g.passMark) ? Number(g.passMark) : null, ...extra]);
 }
 function gradingCheck(s) {
   let h = 5381; const t = gradingKey(s);
   for (let i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0;
   return 'v1-' + h.toString(36);
 }
+const DEGREE_KEYS = [['required', 'degree_units'], ['priorUnits', 'earlier_units'], ['priorAvgUnits', 'earlier_graded_units'], ['priorAverage', 'earlier_average']];
 function noteFromSettings(s) {
-  const g = s.grading, pct = g.kind === 'percentage';
+  const g = s.grading, pct = g.kind === 'percentage', deg = cleanDegree(s.degree), retakes = RETAKES.includes(s.retakes) ? s.retakes : 'all';
   const out = {
     tracker_settings: NOTE_VERSION, school: s.schoolName || null,
     grading_system: s.gradingPreset, grading_kind: g.kind, average_name: g.averageName || 'Average',
@@ -668,7 +778,10 @@ function noteFromSettings(s) {
   if (pct) out.pass_mark = realNum(g.passMark) ? Number(g.passMark) : null;
   else out.grade_scale = (g.scale || []).filter((r) => r.label).map((r) => `${r.label} = ${Number(r.points) || 0}${realNum(r.min) ? `, from ${Number(r.min)}` : ''}`);
   out.withdrawal_grades = (g.dropped || []).slice();
-  out.honors = (g.honors || []).filter((h) => h && h.name).map((h) => (realNum(h.threshold) ? `${h.name} = ${Number(h.threshold)}` : String(h.name)));
+  out.honors = (g.honors || []).filter((h) => h && h.name).map((h) => (realNum(h.threshold) ? `${h.name} = ${Number(h.threshold)}${h.scope === 'degree' ? ', degree' : ''}` : String(h.name)));
+  if ((g.marks || []).length) out.other_marks = g.marks.map(formatMark);
+  if (retakes !== 'all') out.retakes = retakes;
+  for (const [k, name] of DEGREE_KEYS) if (deg[k] !== undefined) out[name] = deg[k];
   Object.assign(out, {
     term_structure: s.termPreset, terms: s.termPeriods.slice(), term_name: s.termName, year_spans_two: s.yearSpans !== false,
     currency: s.currency || null, region: s.locale || null, week_starts_on: WEEKDAYS[s.weekStart] || WEEKDAYS[0], pasted_dates: s.datePaste === 'DMY' ? 'DMY' : 'MDY',
@@ -702,9 +815,12 @@ function settingsFromNote(fm) {
     if (g.scale.length < 2) no('"grade_scale" needs at least two grades.');
   }
   for (const line of listOf(fm.honors)) {
-    const m = /^(.+?)\s*=\s*(-?\d+(?:\.\d+)?)$/.exec(line);
-    if (m) g.honors.push({ name: m[1], threshold: Number(m[2]) }); else if (!line.includes('=')) g.honors.push({ name: line, threshold: null }); else no(`Honors line "${line}" should look like "Dean's list = 3.5".`);
+    const m = /^(.+?)\s*=\s*(-?\d+(?:\.\d+)?)(\s*,\s*degree)?$/i.exec(line);
+    if (m) g.honors.push(Object.assign({ name: m[1], threshold: Number(m[2]) }, m[3] ? { scope: 'degree' } : {})); else if (!line.includes('=')) g.honors.push({ name: line, threshold: null }); else no(`Honors line "${line}" should look like "Dean's list = 3.5".`);
   }
+  const marks = parseMarks(listOf(fm.other_marks)); marks.problems.forEach(no); if (marks.marks.length) g.marks = marks.marks;
+  const retakes = isBlank(fm.retakes) ? 'all' : oneOf('retakes', RETAKES), degree = {};
+  for (const [k, name] of DEGREE_KEYS) if (!isBlank(fm[name])) { if (realNum(fm[name]) && Number(fm[name]) >= 0) degree[k] = Number(fm[name]); else no(`"${name}" should be a number or blank.`); }
   const terms = listOf(fm.terms); if (!terms.length) no('"terms" needs at least one period.');
   const cur = isBlank(fm.currency) ? '' : String(fm.currency).trim().toUpperCase(); if (cur && !/^[A-Z]{3}$/.test(cur)) no('"currency" should be a three-letter code such as PHP, or blank.');
   const region = isBlank(fm.region) ? '' : String(fm.region).trim();
@@ -713,9 +829,10 @@ function settingsFromNote(fm) {
     schoolName: isBlank(fm.school) ? '' : String(fm.school), gradingPreset: fm.grading_system, grading: g,
     termPreset: oneOf('term_structure', TERM_KEYS), termPeriods: terms, termName: isBlank(fm.term_name) ? '{period} {year}' : String(fm.term_name), yearSpans: spans,
     currency: cur, locale: region, weekStart: Math.max(0, WEEKDAYS.indexOf(oneOf('week_starts_on', WEEKDAYS))), datePaste: oneOf('pasted_dates', ['MDY', 'DMY']), submissionTypes: listOf(fm.submission_types),
+    retakes, degree,
   };
   if (bad.length) return { settings: null, problems: bad, checked: false };
-  return { settings, problems: [], checked: fm.grading_check === gradingCheck(settings) };
+  return { settings, problems: [], checked: fm.grading_check === gradingCheck(settings), version: Number(fm.tracker_settings) };
 }
 // Do these settings agree with the grades already stored in the vault? Counts what agrees and what does not,
 // so settings from the wrong school are caught before they can change or blank a stored grade.
@@ -735,15 +852,211 @@ function gradesFit(R, grading, edited) {
   }
   return { agree, clash };
 }
+// Someone typed over a calculated grade in a note. Unlike settings from another school, that leaves every other stored
+// value of the course in agreement with these settings, so it can be told apart and simply worked out again.
+// Returns the names of the courses if every clash is one of these, otherwise null: then the settings are in question.
+function handEdits(R, grading, edited) {
+  if (!gradesFit(R, grading, edited).clash.length) return [];
+  const names = [];
+  for (const c of R.courses) {
+    if (!gradesFit({ courses: [c] }, grading, edited).clash.length) continue;
+    const f = c.fm, official = isBlank(f.official_grade) ? '' : String(f.official_grade).trim();
+    const calc = isBlank(f.calc_grade) ? '' : String(f.calc_grade), want = official || calc, v = gradeValue(want, grading);
+    if (f.status === 'Withdrawn' || !v.counts || !(num(f.graded_units) > 0)) return null;
+    if (!official && !(realNum(f.live_pct) && gradeFor(Number(f.live_pct) * 100, f, grading) === calc)) return null;
+    if (Math.abs(num(f.weighted_points) - v.points * num(f.graded_units)) > 0.006) return null;
+    const label = gradeValue(f.final_grade, grading), labelOk = label.counts && label.points === v.points, pointsOk = realNum(f.grade_points) && Math.abs(Number(f.grade_points) - v.points) < 0.005;
+    if (labelOk === pointsOk) return null;
+    names.push(f.course_code || c.path);
+  }
+  return names;
+}
 // Sync tools leave copies such as "Lunch (Conflicted copy MacBook 202612231030).md". Counting one would double its amount.
 const isConflictCopy = (path) => /\([^(]*conflicted copy\b.*\)(?: \d+)?\.[a-z0-9]+$/i.test(String(path)) || /\.sync-conflict-\d{8}-\d{6}/.test(String(path));
 
+// =====================================================================
+// SCHOOL PROFILES
+// How a school grades and names its terms, as a small text file a classmate can paste.
+// It is built from a fixed list of fields and never holds courses, scores, money or degree units.
+// =====================================================================
+const PROFILE_FORMAT = 'student-tracker-profile';
+function profileFromSettings(s) {
+  const g = s.grading, pct = g.kind === 'percentage', n = (v) => (realNum(v) ? Number(v) : null);
+  const grading = { kind: g.kind, averageName: g.averageName || 'Average', higherIsBetter: g.higherIsBetter !== false, decimals: Number.isInteger(g.decimals) ? g.decimals : 2 };
+  if (pct) grading.passMark = n(g.passMark);
+  else grading.scale = g.scale.filter((r) => r.label).map((r) => Object.assign({ label: String(r.label), points: Number(r.points) || 0 }, realNum(r.min) ? { min: Number(r.min) } : {}));
+  grading.dropped = (g.dropped || []).map(String);
+  grading.marks = (g.marks || []).map(formatMark);
+  grading.honors = (g.honors || []).filter((h) => h && h.name && realNum(h.threshold)).map((h) => ({ name: String(h.name), threshold: Number(h.threshold), scope: h.scope === 'degree' ? 'degree' : 'term' }));
+  return {
+    format: PROFILE_FORMAT, version: 1, school: s.schoolName || '', grading, retakes: RETAKES.includes(s.retakes) ? s.retakes : 'all',
+    terms: { structure: s.termPreset, periods: s.termPeriods.slice(), name: s.termName, yearSpans: s.yearSpans !== false },
+  };
+}
+// Reads a pasted profile. Returns { settings, problems }: settings holds only the fields a profile may change.
+// Everything is copied by name into fresh objects, then checked by the same strict reader the settings note uses.
+function settingsFromProfile(text, base) {
+  const no = (...t) => ({ settings: null, problems: t });
+  if (String(text || '').length > 20000) return no('This is too long to be a school profile.');
+  let p; try { p = JSON.parse(String(text).trim().replace(/^```\w*\s*|\s*```$/g, '')); } catch (e) { return no('This is not a school profile. Copy the whole text, from the first { to the last }.'); }
+  if (!p || typeof p !== 'object' || p.format !== PROFILE_FORMAT) return no('This is not a school profile.');
+  if (!realNum(p.version) || Number(p.version) > 1) return no('This profile was made by a newer version of Student Tracker. Update the plugin first.');
+  const bad = [], obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {}), arr = (v) => (Array.isArray(v) ? v : []);
+  const word = (v, max, what) => { const t = typeof v === 'string' || typeof v === 'number' ? String(v).replace(/\s+/g, ' ').trim() : ''; if (t.length > max) bad.push(`${what} is too long.`); return t; };
+  const gi = obj(p.grading), ti = obj(p.terms), pct = gi.kind === 'percentage';
+  const g = { name: 'Custom', kind: gi.kind, averageName: word(gi.averageName, 20, 'The name of the average') || 'Average', higherIsBetter: gi.higherIsBetter !== false, decimals: gi.decimals === undefined ? 2 : gi.decimals, scale: [], dropped: arr(gi.dropped).slice(0, 20).map((x) => word(x, 20, 'A withdrawal grade')).filter(Boolean), honors: [], passMark: null };
+  if (!pct) {
+    if (arr(gi.scale).length < 2 || arr(gi.scale).length > 40) bad.push('The grading scale needs 2 to 40 grades.');
+    for (const r0 of arr(gi.scale).slice(0, 40)) {
+      const r = obj(r0), label = word(r.label, 20, 'A grade');
+      if (!label || /[,;:=\n]/.test(label)) { bad.push('Every grade needs a name without commas, colons or equal signs.'); continue; }
+      if (!realNum(r.points)) { bad.push(`"${label}" needs a number for its points.`); continue; }
+      if (g.scale.some((x) => sameLabel(x.label, label))) bad.push(`"${label}" is listed twice.`);
+      g.scale.push(Object.assign({ label, points: Number(r.points) }, realNum(r.min) ? { min: Number(r.min) } : {}));
+    }
+    if (g.scale.length) delete g.scale[g.scale.length - 1].min;
+    bad.push(...scaleProblems(g));
+  } else if (realNum(gi.passMark)) { g.passMark = Number(gi.passMark); if (g.passMark < 0 || g.passMark > 100) bad.push('The pass mark should be between 0 and 100.'); }
+  const marks = parseMarks(arr(gi.marks).slice(0, 20).map((x) => word(x, 40, 'A mark'))); bad.push(...marks.problems); if (marks.marks.length) g.marks = marks.marks;
+  for (const m of marks.marks) if (g.scale.some((r) => sameLabel(r.label, m.label)) || g.dropped.some((d) => sameLabel(d, m.label))) bad.push(`"${m.label}" is listed as two different things.`);
+  for (const h0 of arr(gi.honors).slice(0, 12)) {
+    const h = obj(h0), name = word(h.name, 40, 'An honors name');
+    if (!name || /[=\n]/.test(name) || !realNum(h.threshold)) { bad.push('Every honors line needs a name and a number.'); continue; }
+    g.honors.push(Object.assign({ name, threshold: Number(h.threshold) }, h.scope === 'degree' ? { scope: 'degree' } : {}));
+  }
+  const periods = arr(ti.periods).slice(0, 8).map((x) => word(x, 40, 'A term name')).filter(Boolean);
+  const settings = {
+    schoolName: word(p.school, 80, 'The school name'), gradingPreset: 'custom', grading: g, retakes: p.retakes === undefined ? 'all' : p.retakes,
+    termPreset: TERM_KEYS.includes(ti.structure) ? ti.structure : 'custom', termPeriods: periods, termName: word(ti.name, 60, 'The term pattern') || '{period} {year}', yearSpans: ti.yearSpans !== false,
+  };
+  if (!RETAKES.includes(settings.retakes)) bad.push('"retakes" should be all, latest or best.');
+  if (!periods.length) bad.push('The profile needs at least one term name.');
+  if (bad.length) return no(...new Set(bad));
+  const full = Object.assign({}, base, settings), back = settingsFromNote(noteFromSettings(full));
+  if (!back.settings) return no(...back.problems);
+  if (gradingKey(back.settings) !== gradingKey(full)) return no('This profile has a grade or honors name the tracker cannot store.');
+  return { settings, problems: [] };
+}
+// What a different grading scale would do to grades already typed in: which would stop counting
+function gradesLost(R, grading) {
+  const lost = [];
+  for (const c of R.courses) {
+    const f = c.fm; if (isBlank(f.official_grade)) continue;
+    const l = String(f.official_grade).trim(), v = gradeValue(l, grading);
+    if (!v.counts && !v.dropped && !markFor(l, grading) && !COMMON_MARKS[l.toUpperCase()]) lost.push({ path: c.path, name: f.course_code || c.path, grade: l });
+  }
+  return lost;
+}
+
+// =====================================================================
+// SYLLABUS LINE
+// =====================================================================
+// "Quizzes 20, Midterm 30, Finals 50" or "20% Quizzes; 30% Midterm". The weight is the last number, so "Exam 1 20" is Exam 1.
+function parseWeights(text) {
+  const parts = [], problems = [];
+  for (const raw of String(text || '').split(/[,;\n]/)) {
+    const part = raw.replace(/^[\s\-*•]+/, '').trim(); if (!part) continue;
+    const lead = /^(\d+(?:\.\d+)?)\s*%\s*(?:for\s+|of\s+)?(\D.*)$/i.exec(part), tail = /^(.*?[^\s:=(\-–])\s*(?:[:=(\-–]\s*|\s)(\d+(?:\.\d+)?)\s*%?\s*\)?$/.exec(part);
+    const name = lead ? lead[2].trim() : tail ? tail[1].trim() : '', weight = Number(lead ? lead[1] : tail ? tail[2] : NaN);
+    if (!name || !isFinite(weight)) { problems.push(`"${part}" needs a name and a number, such as "Quizzes 20".`); continue; }
+    if (!(weight > 0)) { problems.push(`"${name}" needs a weight above zero.`); continue; }
+    if (parts.some((p) => p.name.toLowerCase() === name.toLowerCase())) { problems.push(`"${name}" is listed twice.`); continue; }
+    parts.push({ name, weight });
+  }
+  const total = round6(sum(parts, (p) => p.weight));
+  if (total > 100) problems.push(`These add up to ${r2(total)}%, more than 100%.`);
+  return { parts, total, problems };
+}
+
+// =====================================================================
+// DEGREE PROGRESS
+// =====================================================================
+// Where the whole degree stands. Pure: nothing here is written into notes.
+//   courses, terms   records; terms in order, earliest first
+//   derived          Map(path -> calculated values), as computeAll returns it
+//   degree           { required, priorUnits, priorAvgUnits, priorAverage }
+//   retakes          'all' (every attempt counts), 'latest' or 'best'
+// "Recorded" is a course that is over: it has an official grade, or it or its term is Completed or Archived.
+// Everything else only shows in `projected`, which is always a separate figure.
+function degreeProgress(o) {
+  const grading = o.grading, deg = cleanDegree(o.degree), policy = RETAKES.includes(o.retakes) ? o.retakes : 'all', high = grading.higherIsBetter !== false;
+  const order = new Map(o.terms.map((t, i) => [t.path, i])), over = (s) => s === 'Completed' || s === 'Archived';
+  const missing = [], attempts = [];
+  for (const c of o.courses) {
+    const f = c.fm, d = (o.derived && o.derived.get(c.path)) || {}, tp = (Array.isArray(f.term) ? f.term : [])[0], term = o.terms.find((t) => t.path === tp);
+    const official = isBlank(f.official_grade) ? '' : String(f.official_grade).trim(), recorded = !!official || over(f.status) || !!(term && over(term.fm.status));
+    const label = official || d.final_grade || '', v = gradeValue(label, grading), name = f.course_code || c.path.split('/').pop().replace(/\.md$/, '');
+    if (f.status === 'Withdrawn' || v.dropped) continue;
+    if (!realNum(f.units)) { missing.push({ path: c.path, name, why: 'units' }); continue; }
+    const units = Number(f.units); if (!(units > 0)) continue; // zero units is deliberate: some courses carry none
+    const mark = markFor(label, grading), effect = mark ? mark.effect : !v.counts ? COMMON_MARKS[label.toUpperCase()] || '' : '';
+    if (recorded && !v.counts && !effect) { missing.push({ path: c.path, name, why: label ? 'grade-unknown' : 'grade', grade: label }); continue; }
+    if (!recorded && !v.counts) continue;
+    attempts.push({ path: c.path, name, units, recorded, counts: v.counts, points: v.points, at: order.has(tp) ? order.get(tp) : -1, term: tp || null,
+      passed: v.counts ? effect !== 'conditional' && !isFailing(label, grading) : effect === 'credit',
+      key: String(f.course_code || '').toUpperCase().replace(/[\s-]+/g, ''), again: f.retake === true });
+  }
+  attempts.sort((a, b) => a.at - b.at || (a.path < b.path ? -1 : 1));
+  // A later course with the same code is a retake if it says so, or if the earlier one was not passed.
+  // Two passes of one code are two courses: PE and special topics repeat theirs.
+  const groups = [];
+  for (const a of attempts) {
+    const g = a.key ? groups.filter((x) => x.key === a.key).pop() : null;
+    if (g && (a.again || !g.list.some((x) => x.passed))) g.list.push(a); else groups.push({ key: a.key, list: [a] });
+  }
+  const priorAvg = deg.priorAverage !== undefined ? deg.priorAverage : null, priorUnits = deg.priorUnits || 0, priorA = priorAvg === null ? 0 : deg.priorAvgUnits !== undefined ? deg.priorAvgUnits : priorUnits;
+  const tally = (keep) => {
+    let A = priorA, Q = (priorAvg || 0) * priorA, E = priorUnits;
+    for (const g of groups) {
+      const list = g.list.filter(keep), avg = list.filter((x) => x.counts); if (!list.length) continue;
+      const use = policy === 'all' || avg.length < 2 ? avg : policy === 'latest' ? avg.slice(-1) : [avg.reduce((a, b) => ((high ? b.points > a.points : b.points < a.points) ? b : a))];
+      for (const x of use) { A += x.units; Q += x.units * x.points; }
+      const done = list.filter((x) => x.passed).pop(); if (done) E += done.units;
+    }
+    return { units: A, points: Q, completed: E, average: A > 0 ? Q / A : null };
+  };
+  // Where a retake replaces the old grade, finishing the degree means a failed course no longer counts
+  const unpassed = new Set(policy === 'all' ? [] : groups.filter((g) => !g.list.some((x) => x.recorded && x.passed)).flatMap((g) => g.list));
+  const kept = tally((x) => x.recorded && !unpassed.has(x));
+  const now = tally((x) => x.recorded), then = tally(() => true), inProgress = attempts.filter((x) => !x.recorded);
+  const trend = [];
+  if (priorAvg !== null && priorA > 0) trend.push({ path: null, average: priorAvg, soFar: priorAvg, units: priorA });
+  o.terms.forEach((t, i) => {
+    const here = attempts.filter((x) => x.at === i && x.recorded && x.counts); if (!here.length) return;
+    const u = sum(here, (x) => x.units);
+    trend.push({ path: t.path, average: sum(here, (x) => x.units * x.points) / u, soFar: tally((x) => x.recorded && x.at <= i).average, units: u });
+  });
+  const required = deg.required > 0 ? deg.required : null, remaining = required === null ? null : Math.max(0, required - now.completed);
+  const partial = priorUnits > 0 && priorAvg === null; // units from before, but no average for them
+  const pts = grading.kind === 'percentage' ? [100, 0] : grading.scale.map((r) => Number(r.points)), best = high ? Math.max(...pts) : Math.min(...pts), worst = high ? Math.min(...pts) : Math.max(...pts);
+  const honors = [];
+  if (required !== null && !partial && now.average !== null) {
+    const bands = (grading.honors || []).filter((h) => h && h.name && h.scope === 'degree' && realNum(h.threshold)).sort((a, b) => (high ? b.threshold - a.threshold : a.threshold - b.threshold));
+    for (const h of bands) {
+      const T = Number(h.threshold), ok = (a, b) => (high ? a >= b - 1e-9 : a <= b + 1e-9);
+      if (remaining === 0) { honors.push({ name: String(h.name), threshold: T, state: ok(now.average, T) ? 'met' : 'missed', need: null }); continue; }
+      const x = (T * (kept.units + remaining) - kept.points) / remaining;
+      const state = !ok(best, x) ? 'out' : ok(worst, x) ? 'safe' : 'reach';
+      honors.push({ name: String(h.name), threshold: T, state, need: state === 'reach' ? (high ? Math.ceil(x * 100 - 1e-6) : Math.floor(x * 100 + 1e-6)) / 100 : null });
+    }
+  }
+  return {
+    average: now.average, averageUnits: now.units, completed: now.completed, required, remaining, partial, honors, trend, missing,
+    projected: inProgress.length && then.average !== null ? { average: then.average, units: sum(inProgress, (x) => x.units) } : null,
+    assumesRetake: kept.units !== now.units,
+    retakes: groups.filter((g) => g.list.length > 1).length, noPassMark: grading.kind === 'percentage' && !realNum(grading.passMark) && attempts.some((x) => x.recorded && x.counts),
+    recorded: attempts.filter((x) => x.recorded).length,
+  };
+}
+
 const HQCore = {
+  MARK_EFFECTS, COMMON_MARKS, RETAKES, sameMeasure, markFor, parseMarks, formatMark, cutoffProblems, scaleProblems, componentMath, cleanDegree,
+  PROFILE_FORMAT, profileFromSettings, settingsFromProfile, gradesLost, parseWeights, degreeProgress,
   DAY_NAMES, clockText, formatMeeting, parseMeetings, classesOn, nextClass, absenceInfo, ALLOWANCE_EVERY, dailyMoney, missedDue, lastLogged, repeatExpenses,
-  isScored, NOTE_VERSION, noteFromSettings, settingsFromNote, gradingKey, gradingCheck, gradesFit, isConflictCopy,
+  isScored, NOTE_VERSION, noteFromSettings, settingsFromNote, gradingKey, gradingCheck, gradesFit, handEdits, isConflictCopy,
   computeAll, defaultConfig, GRADING_PRESETS, parseCutoffs, formatCutoffs, cutoffsFor, gradeFor, gradeValue, hasCutoffs, isFailing, honorsFor,
   parseDate, ymd, ym, daysBetween, dayDiff, addMonths, monthsBetween, nextDue, txnDerived, plainMoney,
-  BUDGET, GOAL, BILL, FIX, VOLATILE, budgetStatus,
+  BUDGET, GOAL, BILL, FIX, VOLATILE, budgetStatus, TXN_TYPES,
 };
 if (typeof module !== 'undefined') module.exports = HQCore;
 return module.exports; })();
@@ -753,7 +1066,7 @@ return module.exports; })();
  * settings, formatting and first-run setup live in settings.js.
  */
 'use strict';
-const { Plugin, Modal, Menu, Notice, Setting, MarkdownRenderChild, MarkdownView, TFile, normalizePath, debounce, setIcon, parseYaml } = require('obsidian');
+const { Plugin, Modal, FuzzySuggestModal, Menu, Notice, Setting, MarkdownRenderChild, MarkdownView, TFile, normalizePath, debounce, setIcon, parseYaml } = require('obsidian');
 
 const DB = {
   tasks: 'Academics/Data/Tasks', courses: 'Academics/Data/Courses', components: 'Academics/Data/Grade Components',
@@ -772,7 +1085,7 @@ const RELATIONS = {
   tasks: ['course', 'component'], courses: ['term'], components: ['course'],
   transactions: ['category', 'account', 'to_account', 'savings_goal'], bills: ['pay_from', 'budget_category'],
 };
-const TXN_TYPES = ['Expense', 'Income', 'Transfer', 'Refund', 'Savings Deposit', 'Savings Withdrawal'];
+const TXN_TYPES = HQCore.TXN_TYPES;
 
 function linkTarget(v) {
   if (typeof v !== 'string') return null;
@@ -796,7 +1109,7 @@ module.exports = class StudentTrackerPlugin extends Plugin {
     this.share = { state: 'starting', problems: [], pending: null, text: null };
     this.conflicts = [];
     this.MenuClass = Menu; // for the test scripts, which check menu contents without showing them
-    await whatIfInit(this);
+    whatIfInit(this);
 
     this.registerMarkdownCodeBlockProcessor('tracker', (src, el, ctx) => {
       const [kind, ...rest] = src.trim().split('\n');
@@ -844,12 +1157,16 @@ module.exports = class StudentTrackerPlugin extends Plugin {
       fab();
       toReading(this.app.workspace.getActiveFile());
       calendarMenus(this);
+      await whatIfLoad(this);
       this.records = this.collect();
       const relevant = (f) => f && f.path && (Object.values(DB).some((d) => f.path.startsWith(d + '/')) || f.path === DASHBOARD || f.path === pagePath(this, 'Inbox.md'));
       const shared = (f) => { if (f && f.path === SHARED_PATH) shareChanged(this); };
       for (const ev of ['create', 'modify', 'delete']) this.registerEvent(this.app.vault.on(ev, shared));
       this.registerEvent(this.app.vault.on('rename', (f, old) => { if (old === SHARED_PATH || (f && f.path === SHARED_PATH)) shareChanged(this); }));
       this.registerEvent(this.app.metadataCache.on('changed', (f) => { if (!relevant(f)) return; if (this.writing) this.missed = true; else this.queue(); }));
+      // Your own notes change nothing in the figures; only the list on Courses is drawn again
+      const redrawNotes = debounce(() => { for (const v of this.views) if (v.kind === 'acad-manager') v.render(); }, 500, true);
+      this.registerEvent(this.app.metadataCache.on('resolve', (f) => { if (f && f.path && isOwnNote(f.path)) redrawNotes(); }));
       this.registerEvent(this.app.vault.on('delete', (f) => { if (relevant(f)) this.queue(); }));
       this.registerEvent(this.app.vault.on('rename', (f, old) => { if (relevant(f) || Object.values(DB).some((d) => old.startsWith(d + '/'))) this.queue(); }));
       // Date-dependent values (Days Left, Next Due, This Month...) roll over at midnight.
@@ -967,6 +1284,7 @@ module.exports = class StudentTrackerPlugin extends Plugin {
     while (this.app.vault.getAbstractFileByPath(p)) p = normalizePath(`${dir}/${fileSafe(base)} (${i++}).md`);
     const yaml = ['---', ...lines.map(([k, v]) => (v === null || v === undefined || v === '' ? `${k}:` : `${k}: ${yamlValue(v)}`)), '---', ''].join('\n');
     const f = await this.app.vault.create(p, yaml);
+    if (this.madeNow) this.madeNow.push(p); // setup takes these back if it stops halfway
     return f;
   }
   linkTo(rec, label) { return `[[${rec.path.replace(/\.md$/, '')}|${label}]]`; }
@@ -1123,7 +1441,7 @@ function navItem(plugin, parent, label, path, active, cls) {
 // What the Add button offers, most likely first
 function addChoices(section) {
   const more = { Courses: ['assessment', 'course'], Money: ['income', 'transfer', 'bill', 'goal', 'account', 'category'] }[section] || [];
-  return section === 'Money' ? ['expense', ...more, 'task'] : section === 'Courses' ? [...more, 'task', 'expense'] : section === 'Home' ? ['task', 'expense', 'assessment', 'income'] : ['task', 'expense', ...more];
+  return section === 'Money' ? ['expense', ...more, 'task'] : section === 'Courses' ? [...more, 'task', 'expense'] : section === 'Home' ? ['task', 'expense', 'income'] : ['task', 'expense', ...more];
 }
 // Phone: one Add button above Obsidian's toolbar. It belongs to the pane, not to a section,
 // because Obsidian takes sections off the page while they are scrolled out of view.
@@ -1157,17 +1475,13 @@ function tuckAdd(e) {
   if (y < 24 || end) f.removeClass('is-away'); else if (Math.abs(y - was) < 6) return; else f.toggleClass('is-away', y > was);
   f.dataset.hqY = String(y);
 }
-function openCalendar(plugin) {
-  const cmds = Object.values(plugin.app.commands.commands || {});
-  const c = cmds.find((x) => /full-calendar/i.test(x.id) && /open.*(calendar)?$/i.test(x.name) && !/sidebar/i.test(x.name)) || cmds.find((x) => /full-calendar/i.test(x.id) && /open/i.test(x.name));
-  if (c) plugin.app.commands.executeCommandById(c.id); else plugin.open('Academics/Calendar.md');
-}
+function openCalendar(plugin) { plugin.open('Academics/Calendar.md'); }
 const ACTIONS = {
   task: ['Add task', 'plus', (p) => new TaskModal(p).open()],
   transaction: ['Add transaction', 'plus', (p) => new TransactionModal(p).open()],
   bill: ['Add bill', 'plus', (p) => new BillModal(p).open()],
   goal: ['Add goal', 'plus', (p) => new GoalModal(p).open()],
-  calendar: ['Reschedule', 'calendar-days', (p) => openCalendar(p)], // opens Full Calendar, where tasks can be dragged to new dates
+  calendar: ['Reschedule', 'calendar-days', (p) => openCalendar(p)],
   expense: ['Add expense', 'plus', (p) => new PrefilledTxnModal(p, { type: 'Expense', date: todayStr() }, 'Add expense').open()],
   income: ['Add income', 'plus', (p) => new PrefilledTxnModal(p, { type: 'Income', date: todayStr() }, 'Add income').open()],
   transfer: ['Move between accounts', 'arrow-right-left', (p) => new PrefilledTxnModal(p, { type: 'Transfer', date: todayStr() }, 'Transfer').open()],
@@ -1258,7 +1572,8 @@ const RENDER = {
     let subtitle = opts.subtitle && !OLD_SUBTITLES.has(opts.subtitle.trim()) ? fill(opts.subtitle) : '';
     if (/\{status\}/.test(opts.title || '') && !subtitle && !blind) subtitle = homeHeadline(plugin, res).sub;
     if (path === 'Finance/Finance Overview.md' && title === 'Finance') title = 'Money';
-    if (path === 'Academics/Academics.md' && title === 'Academics') title = 'Compare courses';
+    if (path === 'Academics/Academics.md' && title === 'Academics') { title = 'Progress'; subtitle = ''; }
+    if (path === 'Review.md' && title === 'Review') title = 'Needs a look';
     if (path === 'Academics/Courses.md' && title === 'Courses' && !blind) { const h = coursesHeadline(plugin, res); title = h.title; subtitle = subtitle || h.sub; }
     txt.createEl('h1', { cls: 'hq-title', text: title });
     if (subtitle && subtitle !== title) txt.createDiv({ cls: 'hq-subtitle', text: subtitle });
@@ -1285,9 +1600,9 @@ const RENDER = {
 // =====================================================================
 function options(records, key) { return records.map((r) => [r, r.fm[key] || r.path.split('/').pop().replace(/\.md$/, '')]).sort((a, b) => String(a[1]).localeCompare(String(b[1]))); }
 const PAGES = {
- "Academics/Academics.md": "---\ncssclasses: [hq-page, hq-acad, wide]\n---\n```tracker\nheader\ntitle: Academics\nsubtitle: {term}\nactions: task\n```\n\n```tracker\nacad-strip\n```\n\n```tracker\nacad-overview\ndays: 14\n```\n\n> [!summary]- Work by month\n> ```tracker\n> acad-trend\n> ```\n\n> [!summary]- All records as tables\n> ![[Tasks.base#Do next: overdue and next 7 days]]\n> ![[Courses.base#All Courses]]\n> ![[Terms.base#All Terms]]\n> ![[Grade Components.base#All Components]]\n",
+ "Academics/Academics.md": "---\ncssclasses: [hq-page, hq-acad, wide]\n---\n```tracker\nheader\ntitle: Academics\nsubtitle: {term}\n```\n\n```tracker\nacad-strip\n```\n\n```tracker\nacad-overview\ndays: 14\n```\n\n> [!summary]- Work by month\n> ```tracker\n> acad-trend\n> ```\n\n> [!summary]- All records as tables\n> ![[Tasks.base#Do next: overdue and next 7 days]]\n> ![[Courses.base#All Courses]]\n> ![[Terms.base#All Terms]]\n> ![[Grade Components.base#All Components]]\n",
  "Academics/Calendar.md": "---\ncssclasses: [hq-page, hq-acad, wide]\n---\n```tracker\nheader\ntitle: Calendar\nsubtitle: Class work, exams, bills and to-dos\nactions: task\n```\n\n```tracker\nmonth\n```\n",
- "Academics/Courses.md": "---\ncssclasses: [hq-page, hq-acad, wide]\n---\n```tracker\nheader\ntitle: Courses\nsubtitle: Terms, courses, grading and assessments\nactions: course\n```\n\n```tracker\nacad-manager\n```\n\n> [!summary]- Every course, component and term as a table\n> ![[Courses.base#Courses]]\n> ![[Grade Components.base#All Components]]\n> ![[Terms.base#All Terms]]\n",
+ "Academics/Courses.md": "---\ncssclasses: [hq-page, hq-acad, wide]\n---\n```tracker\nheader\ntitle: Courses\nsubtitle: Terms, courses, grading and assessments\nactions: course\n```\n\n```tracker\nacad-manager\n```\n\n> [!summary]- Every course, part of a grade and term as a table\n> ![[Courses.base#Courses]]\n> ![[Grade Components.base#All Components]]\n> ![[Terms.base#All Terms]]\n",
  "Academics/Data/Courses.base": "filters:\n  and:\n    - file.inFolder(\"Academics/Data/Courses\")\n    - file.ext == \"md\"\nproperties:\n  file.name:\n    displayName: Course Code\n  note.term:\n    displayName: Term\n  note.units:\n    displayName: Units\n  note.final_grade:\n    displayName: Final Grade\n  note.official_grade:\n    displayName: Official Grade\n  note.calc_grade:\n    displayName: Calculated Grade\n  note.live_grade:\n    displayName: Projected Grade (live)\n  note.course_grade:\n    displayName: Earned So Far\n  note.weighted_so_far:\n    displayName: Weighted So Far\n  note.weighted_points:\n    displayName: Weighted Points\n  note.completed:\n    displayName: Completed\n  note.pending:\n    displayName: Pending\n  note.instructor:\n    displayName: Instructor\n  note.section:\n    displayName: Section\n  note.room:\n    displayName: Room\n  note.grade_points:\n    displayName: Grade Points\n  note.live_pct:\n    displayName: Live %\nviews:\n  - type: table\n    name: Courses\n    order:\n      - file.name\n      - final_grade\n      - live_grade\n      - weighted_so_far\n      - units\n      - completed\n      - pending\n      - official_grade\n      - instructor\n    columnSize:\n      file.name: 190\n      note.weighted_so_far: 160\n      note.instructor: 220\n  - type: table\n    name: All Courses\n    order:\n      - file.name\n      - term\n      - units\n      - live_grade\n      - course_grade\n      - final_grade\n      - official_grade\n      - weighted_points\n      - completed\n      - pending\n    sort:\n      - property: file.name\n        direction: ASC\n    summaries:\n      units: Sum\n      weighted_points: Sum\n    columnSize:\n      file.name: 190\n  - type: table\n    name: By grade points\n    filters:\n      and:\n        - note.units\n    order:\n      - file.name\n      - final_grade\n      - live_grade\n      - weighted_so_far\n      - pending\n      - completed\n    sort:\n      - property: grade_points\n        direction: ASC\n      - property: live_pct\n        direction: ASC\n    columnSize:\n      file.name: 190\n  - type: table\n    name: This term\n    filters:\n      and:\n        - note.term == this\n    order:\n      - file.name\n      - units\n      - final_grade\n      - official_grade\n      - live_grade\n      - weighted_points\n    sort:\n      - property: file.name\n        direction: ASC\n    summaries:\n      units: Sum\n      weighted_points: Sum\n    columnSize:\n      file.name: 190\n",
  "Academics/Data/Grade Components.base": "filters:\n  and:\n    - 'file.inFolder(\"Academics/Data/Grade Components\")'\n    - 'file.ext == \"md\"'\nformulas:\n  weight_pct: 'if(note.weight, (note.weight * 100).round(2) + \"%\", \"\")'\nproperties:\n  file.name:\n    displayName: 'Component'\n  note.course:\n    displayName: 'Course'\n  note.weight:\n    displayName: 'Weight'\n  note.task_count:\n    displayName: 'Task Count'\n  note.graded_count:\n    displayName: 'Graded Count'\n  note.avg_score:\n    displayName: 'Avg Score'\n  note.weighted_pts:\n    displayName: 'Weighted Pts'\n  note.actual_pts:\n    displayName: 'Actual Pts'\n  formula.weight_pct:\n    displayName: 'Weight'\nviews:\n  - type: table\n    name: 'All Components'\n    groupBy:\n      property: note.course\n      direction: ASC\n    order:\n      - file.name\n      - note.course\n      - formula.weight_pct\n      - note.task_count\n      - note.graded_count\n      - note.avg_score\n      - note.weighted_pts\n      - note.actual_pts\n    columnSize:\n      file.name: 190\n      note.course: 130\n    summaries:\n      note.weight: Sum\n  - type: table\n    name: 'This course'\n    filters:\n      and:\n        - 'note.course == this'\n    order:\n      - file.name\n      - formula.weight_pct\n      - note.weight\n      - note.task_count\n      - note.graded_count\n      - note.avg_score\n      - note.weighted_pts\n      - note.actual_pts\n    columnSize:\n      file.name: 190\n    summaries:\n      note.weight: Sum\n",
  "Academics/Data/Tasks.base": "filters:\n  and:\n    - 'file.inFolder(\"Academics/Data/Tasks\")'\n    - 'file.ext == \"md\"'\nformulas:\n  days_left: 'if(note.done == true, \"Done\", if(!note.date, \"No date\", if(((number(note.date) - number(today())) / 86400000).round() < 0, \"Overdue\", if(((number(note.date) - number(today())) / 86400000).round() == 0, \"Due today\", if(((number(note.date) - number(today())) / 86400000).round() == 1, \"Due tomorrow\", ((number(note.date) - number(today())) / 86400000).round() + \" days\")))))'\n  task: 'file.asLink(note.title)'\nproperties:\n  formula.task:\n    displayName: 'Task'\n  note.title:\n    displayName: 'Task (title)'\n  note.date:\n    displayName: 'Date'\n  note.course:\n    displayName: 'Course'\n  note.component:\n    displayName: 'Component'\n  note.submission:\n    displayName: 'Submission'\n  note.done:\n    displayName: 'Done'\n  note.raw_score:\n    displayName: 'Raw Score'\n  note.total_score:\n    displayName: 'Total Score'\n  note.percentage:\n    displayName: 'Percentage'\n  note.task_grade:\n    displayName: 'Task Grade'\n  note.weighting:\n    displayName: 'Weighting'\n  note.actual:\n    displayName: 'Actual'\n  formula.days_left:\n    displayName: 'Days Left'\nviews:\n  - type: table\n    name: 'Do next: overdue and next 7 days'\n    filters:\n      and:\n        - 'note.done != true'\n        - 'note.date'\n        - 'note.date <= today() + \"7d\"'\n    order:\n      - note.done\n      - formula.task\n      - note.date\n      - note.course\n      - formula.days_left\n    columnSize:\n      formula.task: 300\n      note.date: 130\n      note.course: 130\n      formula.days_left: 110\n    sort:\n      - property: note.date\n        direction: ASC\n  - type: table\n    name: 'All Tasks'\n    order:\n      - formula.task\n      - note.course\n      - note.component\n      - note.date\n      - note.done\n      - note.raw_score\n      - note.total_score\n      - note.percentage\n      - note.task_grade\n      - note.weighting\n      - note.actual\n      - formula.days_left\n    columnSize:\n      formula.task: 300\n      note.course: 130\n      note.component: 220\n      note.date: 130\n      formula.days_left: 110\n    sort:\n      - property: note.date\n        direction: ASC\n  - type: table\n    name: 'All tasks, newest first'\n    order:\n      - formula.task\n      - note.date\n      - note.course\n      - note.component\n      - note.submission\n      - note.done\n      - note.raw_score\n      - note.total_score\n      - note.task_grade\n    columnSize:\n      formula.task: 300\n      note.date: 130\n      note.course: 130\n      note.component: 220\n      note.submission: 140\n    sort:\n      - property: note.date\n        direction: DESC\n  - type: table\n    name: 'Open tasks by course'\n    filters:\n      and:\n        - 'note.done != true'\n    groupBy:\n      property: note.course\n      direction: ASC\n    order:\n      - note.done\n      - formula.task\n      - note.date\n      - note.component\n      - formula.days_left\n    columnSize:\n      formula.task: 300\n      note.date: 130\n      note.component: 220\n      formula.days_left: 110\n    sort:\n      - property: note.date\n        direction: ASC\n  - type: table\n    name: 'Completed tasks'\n    filters:\n      and:\n        - 'note.done == true'\n    order:\n      - formula.task\n      - note.course\n      - note.component\n      - note.date\n      - note.raw_score\n      - note.total_score\n      - note.percentage\n      - note.task_grade\n      - note.actual\n    columnSize:\n      formula.task: 300\n      note.course: 130\n      note.component: 220\n      note.date: 130\n    sort:\n      - property: note.date\n        direction: DESC\n  - type: table\n    name: 'This course'\n    filters:\n      and:\n        - 'note.course == this'\n    order:\n      - note.done\n      - formula.task\n      - note.date\n      - note.component\n      - note.raw_score\n      - note.total_score\n      - note.percentage\n      - note.task_grade\n      - note.weighting\n      - note.actual\n      - formula.days_left\n    columnSize:\n      formula.task: 300\n      note.date: 130\n      note.component: 220\n      formula.days_left: 110\n    sort:\n      - property: note.date\n        direction: ASC\n  - type: table\n    name: 'This component'\n    filters:\n      and:\n        - 'note.component == this'\n    order:\n      - note.done\n      - formula.task\n      - note.date\n      - note.raw_score\n      - note.total_score\n      - note.percentage\n      - note.task_grade\n      - note.actual\n    columnSize:\n      formula.task: 300\n      note.date: 130\n    sort:\n      - property: note.date\n        direction: ASC\n",
@@ -1306,7 +1621,7 @@ const PAGES = {
  "Finance/Reports.md": "---\ncssclasses: [hq-page, hq-fin, wide]\n---\n```tracker\nheader\ntitle: Reports\nsubtitle: Month by month: what came in, what went out, and where it went\n```\n\n```tracker\nreport-summary\n```\n\n```tracker\ncategory-trend\n```\n\n```tracker\ncashflow-chart\n```\n\n```tracker\ncashflow\n```\n",
  "Finance/Savings Goals.md": "---\ncssclasses: [hq-page, hq-fin, wide]\n---\n```tracker\nheader\ntitle: Savings goals\nsubtitle: Money set aside stays in its account but is not free to spend\nactions: goal, transaction\n```\n\n```tracker\ngoals\n```\n",
  "Finance/Transactions.md": "---\ncssclasses: [hq-page, hq-fin, wide]\n---\n```tracker\nheader\ntitle: Transactions\nsubtitle: Search, filter, or click one to edit\nactions: transaction\n```\n\n```tracker\ntxn-history\n```\n\n> [!summary]- Every transaction as a table\n> ![[Transactions.base#All transactions]]\n",
- "Guide.md": "---\ncssclasses: [hq-page]\n---\n```tracker\nheader\ntitle: Guide\n```\n\n## Getting started\n1. Setup opens by itself in a new vault and asks for your grading system, terms and currency. Change them later in **Settings → Student Tracker**.\n2. On **Courses**, use **Add course** for each class, with its grade components and weights from the syllabus. Setup makes your current term; use **New term** when the next one starts.\n3. Add assessments under each component. Type scores in place as they come back.\n4. **Money → Accounts → Add account** for each place your money is, and **Money → Budget → Add category** for what you spend on.\n\nTo look around first, run **Student Tracker: Load sample data** from the command palette. **Remove sample data** moves only the sample notes to the trash.\n\n## How grades are worked out\n- **Locked in, still open, lost:** the grade bar on a course. Locked in is what your scores have secured, still open is what unscored work can add, and lost can't come back. A blank score never counts as zero, and neither does one that isn't a plain number, such as `88/100`. Review lists those. Tables call locked in \"Earned So Far\".\n- **Projected:** your average on scored work, weighted by component and scaled to 100%. It assumes the rest goes the same way.\n- **Official:** the grade your school records. It replaces the calculated one.\n- **Cutoffs:** each course can list the minimum percentage for each grade (Edit course). Courses without their own cutoffs use the defaults in Settings. No grade is calculated where the cutoffs can't decide it; nothing is assumed.\n- **Term average** (GPA, GWA, QPI or whatever you call it): grade points × units, divided by graded units. Withdrawals leave a course out entirely. Other non-grades, such as incomplete, count as units without a grade.\n- **Honors** are optional. Add bands in Settings; a term with no graded units has no average and no honors.\n- **Estimates** for work not yet returned live in `Academics/Grade estimates.json`. They're never copied into your notes, and they're ignored once a real score is recorded.\n\n## Classes and absences\n- Add class times in **Edit course**. Your week then shows on Courses, and today's classes on Home, including on holidays. Absences show on the course after that.\n- **Mark absent** adds today to a course, and **Another date** adds any other day. The limit is the one you type; nothing is assumed about your school's rule.\n\n## Money\n- **Balance:** starting balance + income + refunds − expenses + transfers in − transfers out, plus or minus balance adjustments.\n- **Free to spend:** balance minus money set aside in savings goals. Money owed to you is kept apart.\n- **Transfers** between your own accounts are never income or spending.\n- **Balance adjustments** (a category of kind Adjustment) correct an account to match its app. They're never income, spending or budget.\n- **Check balance** on Accounts compares an account with what your bank or e-wallet app shows. It changes no balance. Don't store passwords, PINs or card numbers in this vault.\n- **Bills** roll their next due date forward from the first due date and how often they repeat. **Mark paid** logs a normal expense. A repeating bill you missed shows as overdue until halfway to the next one, then the tracker assumes you settled it and stops counting it.\n- **A day until your next allowance:** free to spend, minus unpaid bills due before that date, divided by the days left, counting today. Without a date there is no daily figure.\n- **Budget** has its own daily figure: what is left of this month's limits, divided by the days left in the month.\n\n## Dates and the calendar\n- To type a to-do in the Inbox yourself, start a line with `- [ ]`. For a date, end it with `due` and the date, such as `due 2030-03-10`.\n- Items with a date show on the Calendar: class work, exams, to-dos from the Inbox with a due date, and each bill at its next due date.\n- Days left and due status are worked out when a page is shown and aren't saved. A few saved figures do move with the date, such as a bill's next due date and this month's spending.\n- Pasting assessment rows reads dates as set in Settings; `2030-03-04` always works.\n\n## More than one device\nYour grading system, terms and currency are kept in `Student Tracker settings.md`, so every device works out the same grades. You don't need to edit it. If it is deleted, can't be read, doesn't match your grades, or has its grading part edited by hand, the tracker stops updating calculated grades and balances and tells you what to do. What you type is still saved. Keep the plugin at the same version on every device.\n\n## Your data\nEvery record is a Markdown note with properties in `Academics/Data` and `Finance/Data`. The plugin writes calculated properties (grades, balances) and updates them when their inputs change; edit the inputs, not those. **Export all data as CSV** writes one file per table to `System/Exports`.\n",
+ "Guide.md": "---\ncssclasses: [hq-page]\n---\n```tracker\nheader\ntitle: Guide\n```\n\n## Getting started\n1. Setup asks how your school grades, then for one course. Add what makes up the grade and one score, and you see where you stand.\n2. On **Courses**, use **Add course** for the rest. Setup makes your current term; use **New term** when the next one starts.\n3. Type scores as they come back. Work you have finished but have no score for is listed under **Waiting for a score**.\n4. For money, start with **Money → Accounts → Add account**, then **Money → Budget → Add category** for what you spend on.\n\nTo look around first, run **Student Tracker: Load sample data** from the command palette. **Remove sample data** moves only the sample notes to the trash.\n\n## How grades are worked out\n- **Earned, still open, missed:** the grade bar on a course. Earned is what your scores have secured, still open is what unscored work can add, and missed can't come back. A blank score never counts as zero, and neither does one that isn't a plain number, such as `88/100`.\n- **So far:** your average on scored work, weighted and scaled to 100%. It assumes the rest goes the same way, so early in a term it can move a lot.\n- **Parts of the grade:** quizzes, exams and so on, each with a weight. Items in a part count equally. Under **Edit weights**, **Total items** is how many there will be in all, and **Drop lowest** leaves out the lowest scores, as your syllabus says.\n- **Grade minimums:** the lowest percentage for each grade. Type the ones in your syllabus in **Edit course**. Courses without their own use the usual minimums in Settings. No grade is shown where the minimums can't decide it.\n- **Official:** the grade your school records. It replaces the calculated one. When a term ends, **Enter final grades** takes them all in one form.\n- **Term average** (GPA, GWA, QPI or whatever you call it): grade points × units, divided by graded units. Withdrawals leave a course out entirely.\n- **Marks that aren't grades:** incomplete, pass, credit and audit already work. Add your school's own in **Settings → Other marks**.\n- **Estimates** for work not yet returned live in `Academics/Grade estimates.json`. They're never copied into your notes, and they're ignored once a real score is recorded.\n\n## Your degree\n**Progress** is linked from Courses once you have two courses or a finished one. It shows your overall average and how much of your degree is done.\n- Press **Edit** there to add what your degree requires and what you finished before you started tracking, from your transcript.\n- A course counts in the overall average once it has an official grade, or once it or its term is completed. Without an official grade, the calculated one is used. The line under it says what it becomes if this term's grades stay as they are.\n- Retaking a course? Turn on **This is a retake** in **Edit course**, which appears when another course has the same code, and say in **Edit** which attempts your school counts.\n- Honors come from the numbers you add in Settings, for one term or the whole degree. They go by average alone; your school may have other rules.\n- All of it is unofficial. Your registrar's record is the one that counts.\n\n## Notes for a course\nAny note that links to a course is listed on it, the ones you haven't reviewed first. Use **New note** or **Link a note**. **Mark reviewed** writes the date in the note's `reviewed` property.\n\n## Sharing your school's setup\n**Settings → Copy my school's setup** copies your grading scale, honors and term names as text. A classmate pastes it under **Use a school setup**. It never holds courses, grades or money.\n\n## Classes and absences\n- Add class times in **Edit course**. Your week then shows on Courses, and today's classes on Home, including on holidays. Absences show on the course after that.\n- **Mark absent** adds today to a course, and **Another date** adds any other day. The limit is the one you type; nothing is assumed about your school's rule.\n\n## Money\n- **Balance:** starting balance + income + refunds − expenses + transfers in − transfers out, plus or minus balance adjustments.\n- **Not set aside:** balance minus the money in savings goals. Money owed to you is kept apart.\n- **Transfers** between your own accounts are never income or spending.\n- **Balance adjustments** (a category of kind Adjustment) correct an account to match its app. They're never income, spending or budget.\n- **Check balance** on Accounts compares an account with what your bank or e-wallet app shows. It changes no balance. Don't store passwords, PINs or card numbers in this vault.\n- **Bills** roll their next due date forward from the first due date and how often they repeat. **Mark paid** logs a normal expense. A repeating bill you missed shows as overdue until halfway to the next one, then the tracker assumes you settled it and stops counting it.\n- **A day until your next allowance:** the money not set aside, minus unpaid bills due before that date, divided by the days left, counting today. Without a date there is no daily figure.\n- **Budget** has its own daily figure: what is left of this month's limits, divided by the days left in the month.\n\n## Dates and the calendar\n- To type a to-do in the Inbox yourself, start a line with `- [ ]`. For a date, end it with `due` and the date, such as `due 2030-03-10`.\n- Items with a date show on the Calendar: class work, exams, to-dos from the Inbox with a due date, and each bill at its next due date.\n- Days left and due status are worked out when a page is shown and aren't saved. A few saved figures do move with the date, such as a bill's next due date and this month's spending.\n- Pasting scores reads dates as set in Settings; `2030-03-04` always works.\n\n## More than one device\nYour grading system, terms and currency are kept in `Student Tracker settings.md`, so every device works out the same grades. You don't need to edit it. If it is deleted, can't be read, doesn't match your grades, or has its grading part edited by hand, the tracker stops updating calculated grades and balances and tells you what to do. What you type is still saved. Keep the plugin at the same version on every device.\n\n## Your data\nEvery record is a Markdown note with properties in `Academics/Data` and `Finance/Data`. The plugin writes calculated properties (grades, balances) and updates them when their inputs change; edit the inputs, not those. **Export all data as CSV** writes one file per table to `System/Exports`.\n",
  "Home.md": "---\ncssclasses: [hq-page, wide, hq-home-page]\n---\n```tracker\nheader\ntitle: {status}\nactions: expense, task\nbuttons: split\n```\n\n```tracker\nhome\n```\n",
  "Inbox.md": "---\ncssclasses: [hq-page, hq-editable]\n---\n```tracker\nheader\ntitle: Inbox\nsubtitle: Personal to-dos. Graded work goes in Add task\nactions: task\n```\nAdd to-dos on Tasks and they show up here. The Guide says how to type them yourself.\n\n\n",
  "Review.md": "---\ncssclasses: [hq-page, wide]\n---\n```tracker\nheader\ntitle: Review\nsubtitle: Things that need a decision\n```\n\n```tracker\nreview\n```\n"
@@ -1389,6 +1704,8 @@ async function shareSave(P, approved) {
   if (!CFG.locale) CFG.locale = systemRegion(); // a blank region means something different on each device
   const block = yamlBlock(HQCore.noteFromSettings(CFG)), back = HQCore.settingsFromNote(parseYaml(FM_RE.exec(block)[1]));
   if (!back.settings) throw new SettingsError(back.problems);
+  // A note that reads back differently would look edited by hand on every device
+  if (!back.checked) throw new SettingsError(['These settings could not be written down exactly. Check the names and numbers under Grading.']);
   const f = P.app.vault.getAbstractFileByPath(SHARED_PATH);
   const put = (old) => { const t = block + (FM_RE.test(old) ? old.replace(FM_RE, '') : old); P.share.text = t; return t; };
   if (f instanceof TFile) await P.app.vault.process(f, put);
@@ -1407,8 +1724,12 @@ async function shareJudge(P, got) {
   await whenIndexed(P);
   const fit = HQCore.gradesFit(P.collect(), got.settings.grading);
   const mine = CFG.rescale && CFG.rescale === HQCore.gradingKey(got.settings); // chosen here, and still being applied
-  if (fit.clash.length && !mine) return hold('clash', fit.clash);
+  // The same settings this device last used, and one grade typed over by hand: not a question about settings
+  const typedOver = fit.clash.length && P.goodSettings && HQCore.gradingKey(P.goodSettings) === HQCore.gradingKey(got.settings) && CFG.noteSeen && healed(P, P.collect(), got.settings.grading);
+  if (fit.clash.length && !mine && !typedOver) return hold('clash', fit.clash);
   await shareAdopt(P, got.settings);
+  // Saved by an older version: write it in the new form before any grade that version could not work out
+  if (got.version < HQCore.NOTE_VERSION) await shareSave(P);
 }
 async function shareStart(P) {
   keepGood(P);
@@ -1437,12 +1758,18 @@ function shareChanged(P) {
   }).catch((e) => { console.error('Student Tracker: settings note', e); P.share.state = 'broken'; P.share.problems = ['The note could not be opened.']; });
   return P.shareQ;
 }
+// A calculated grade typed over in a note is worked out again, and the person is told where to type it instead
+function healed(P, R, scale) {
+  const names = HQCore.handEdits(R, scale, P.cutsEdited); if (!names || !names.length) return false;
+  new Notice(`${names.join(', ')}: the final grade in the note is calculated, so it was worked out again. To set a grade yourself, use Official grade in Edit course.`, 10000);
+  return true;
+}
 // A clash can settle itself: another device changed the scale, and its new grades have now synced too
 // Stored grades that do not fit the settings in use were worked out somewhere else, such as on a device whose new
 // settings have not arrived yet. Hold, and keep the settings in use ready in case the grades come back.
 function shareGuard(P) {
   if (CFG.rescale) return;
-  const fit = HQCore.gradesFit(P.records, CFG.grading, P.cutsEdited); if (!fit.clash.length) return;
+  const fit = HQCore.gradesFit(P.records, CFG.grading, P.cutsEdited); if (!fit.clash.length || healed(P, P.records, CFG.grading)) return;
   Object.assign(P.share, { state: 'clash', problems: fit.clash, pending: HQCore.settingsFromNote(HQCore.noteFromSettings(CFG)).settings });
 }
 async function shareRecheck(P) {
@@ -1455,12 +1782,12 @@ const SHARE_TEXT = {
   broken: ['The settings note cannot be read', 'Your grades are safe and stay as they are until this is fixed.'],
   newer: ['Update Student Tracker on this device', 'Another device saved the settings with a newer version. Your grades are safe and stay as they are here until you update.'],
   edited: ['The grading settings were edited by hand', 'Your grades have not been recalculated. Was this change on purpose?'],
-  clash: ['Your settings do not match your stored grades', 'Two devices may have used different settings, or a course lost its cutoffs. Nothing has been changed. Choose which settings are right. Grades that do not fit them will be worked out again or left blank.'],
+  clash: ['Your settings do not match your stored grades', 'Two devices may have used different settings, or a course lost its grade minimums. Nothing has been changed. Choose which settings are right. Grades that do not fit them will be worked out again or left blank.'],
 };
 // Records were added before setup was done, and no grade is stored yet: this is a new student, not a second device
 const setupSkipped = (P) => P.share.state === 'unknown' && !CFG.onboarded && !P.records.courses.some((c) => !blank(c.fm.final_grade) || !blank(c.fm.calc_grade));
 function shareBanner(el, P, after) {
-  const s = P.share, fresh = setupSkipped(P), t = fresh ? ['Finish setup to see your courses', 'Choose your grading system, so your grades can be worked out. What you have added is saved.'] : SHARE_TEXT[s.state]; if (!t) return;
+  const s = P.share, fresh = setupSkipped(P), t = fresh ? ['Finish setup to see your courses', 'Say how your school grades, so your grades can be worked out. What you have added is saved.'] : SHARE_TEXT[s.state]; if (!t) return;
   const b = el.createDiv({ cls: 'hq-hold', attr: { role: 'alert' } });
   b.createEl('strong', { text: t[0] }); b.createEl('p', { text: t[1] });
   if (s.state === 'newer') return; // nothing here may write the note
@@ -1562,6 +1889,8 @@ const DEFAULT_SETTINGS = {
   weekStart: 0, // 0 Sunday, 1 Monday
   datePaste: 'MDY', // how pasted dates like 03/04/2030 are read: MDY or DMY
   submissionTypes: ['In person', 'Online'],
+  retakes: 'all', // repeated courses in the overall average: all, latest or best
+  degree: {}, // required, priorUnits, priorAvgUnits, priorAverage: all optional
   onboarded: false,
   setupLater: false, // this device only: setup was put off
   rescale: null, // this device only: the grading a person chose here, while stored grades are being moved to it
@@ -1586,6 +1915,9 @@ function normalizeSettings(raw) {
   const seen = new Set(); s.grading.scale = s.grading.scale.filter((r) => { const k = String((r && r.label) || '').toUpperCase(); if (!k) return true; if (seen.has(k)) return false; seen.add(k); return true; });
   if (!Array.isArray(s.termPeriods) || !s.termPeriods.length) s.termPeriods = TERM_PRESETS.semesters.periods.slice();
   if (!Array.isArray(s.submissionTypes)) s.submissionTypes = [];
+  if (!Array.isArray(s.grading.marks)) delete s.grading.marks;
+  if (!HQCore.RETAKES.includes(s.retakes)) s.retakes = 'all';
+  s.degree = HQCore.cleanDegree(s.degree);
   if (!s.dismissed || typeof s.dismissed !== 'object') s.dismissed = {};
   return s;
 }
@@ -1629,6 +1961,11 @@ const amountLabel = (name) => (currencySymbol() ? `${name} (${currencySymbol()})
 // ---------- grading ----------
 const grading = () => CFG.grading;
 const avgName = () => CFG.grading.averageName || 'Average';
+// Schools with a GWA or QPI say units; most others say credits. The notes call it units either way.
+// An average from before tracking means nothing on another scale, so it goes; the units stay and Progress asks again
+function dropOldAverage(was) { const d = CFG.degree || {}; if (d.priorAverage !== undefined && !HQCore.sameMeasure(was, CFG.grading)) { delete d.priorAverage; delete d.priorAvgUnits; new Notice('Your earlier average was on the old scale, so it was cleared. Add it again on Progress.', 8000); } }
+const unitWord = () => (/^(gwa|qpi)$/i.test(avgName()) ? 'unit' : 'credit');
+const units = (n) => plural(n, unitWord());
 const isFail = (g) => HQCore.isFailing(g, CFG.grading);
 const isPctGrading = () => CFG.grading.kind === 'percentage';
 // "letter" only when the scale's grades are letters; numeric scales (1.00 to 5.00) and percentages say "grade"
@@ -1642,8 +1979,8 @@ const fmtAvg = (v) => (v === null || v === undefined ? '–' : Number(v).toFixed
 
 // ---------- terms ----------
 const schoolYearText = (y) => (CFG.yearSpans ? `${y}–${Number(y) + 1}` : String(y));
-function termNameFor(year, idx) {
-  const y = Number(year), y2 = y + 1, p = CFG.termPeriods[idx] || '';
+function termNameFor(year, idx, periods) {
+  const y = Number(year), y2 = y + 1, p = (periods || CFG.termPeriods)[idx] || '';
   return String(CFG.termName || '{period} {year}')
     .replace(/\{period\}/g, p).replace(/\{n\}/g, String(idx + 1))
     .replace(/\{year\}/g, schoolYearText(y)).replace(/\{start\}/g, String(y)).replace(/\{end\}/g, String(y2))
@@ -1702,14 +2039,17 @@ class TrackerSettingTab extends PluginSettingTab {
     if (shareHeld(P)) { shareBanner(c, P, () => this.display()); return; }
     c.createDiv({ cls: 'setting-item-description', text: `These settings are kept in the note "${SHARED_PATH}", so every device that syncs this vault uses the same ones.` });
 
-    new Setting(c).setName('School').setDesc('Shown on Home. Optional.').addText((t) => t.setPlaceholder('School name').setValue(CFG.schoolName).onChange(async (v) => { CFG.schoolName = v.trim(); await this.save(); }));
+    new Setting(c).setName('School').setDesc('Optional.').addText((t) => t.setPlaceholder('School name').setValue(CFG.schoolName).onChange(async (v) => { CFG.schoolName = v.trim(); await this.save(); }));
+
+    new Setting(c).setName('School setup').setDesc('Your grading scale, honors lines and term names in one piece. Copy yours for a classmate, or use one someone shared. Courses, grades and money are never part of it.')
+      .addButton((b) => b.setButtonText('Copy my school’s setup').onClick(() => copyProfile(P))).addButton((b) => b.setButtonText('Use a school setup…').onClick(() => new ProfileModal(P, () => this.display()).open()));
 
     // ---- grading ----
     new Setting(c).setName('Grading').setHeading();
-    new Setting(c).setName('Grading system').setDesc('Changing it replaces the grade scale below. Course cutoffs that use other grade names stop matching.')
+    new Setting(c).setName('Grading system').setDesc('Changing it replaces the grade scale below. Minimums typed on a course stop matching if they use other grade names.')
       .addDropdown((d) => { for (const [k, l] of GRADING_CHOICES) d.addOption(k, l); d.setValue(CFG.gradingPreset).onChange(async (k) => {
         // Honors bands carry over only when the new scale runs the same way (thresholds mean the same thing)
-        if (k !== 'custom') { const old = CFG.grading; CFG.grading = deepCopy(HQCore.GRADING_PRESETS[k]); if ((old.honors || []).length && old.higherIsBetter === CFG.grading.higherIsBetter && old.kind === CFG.grading.kind) CFG.grading.honors = old.honors; }
+        if (k !== 'custom') { const old = CFG.grading; CFG.grading = deepCopy(HQCore.GRADING_PRESETS[k]); if ((old.honors || []).length && old.higherIsBetter === CFG.grading.higherIsBetter && old.kind === CFG.grading.kind) CFG.grading.honors = old.honors; dropOldAverage(old); }
         else CFG.grading.name = 'Custom';
         CFG.gradingPreset = k; await this.save(true);
       }); });
@@ -1718,13 +2058,14 @@ class TrackerSettingTab extends PluginSettingTab {
     if (g.kind !== 'percentage') {
       new Setting(c).setName('Higher is better').setDesc('Off for scales where 1.00 is the best grade.').addToggle((t) => t.setValue(g.higherIsBetter !== false).onChange(async (v) => { g.higherIsBetter = v; CFG.gradingPreset = 'custom'; await this.save(); }));
       const box = c.createDiv({ cls: 'hq-set-scale' });
-      box.createDiv({ cls: 'setting-item-description', text: 'Grades from best to worst. Points are what each grade is worth in the average. Default minimum is the lowest percentage for that grade when a course has no cutoffs of its own; leave it blank if it differs by course. The last row is the failing grade.' });
+      box.createDiv({ cls: 'setting-item-description', text: 'Grades from best to worst. Points are what each grade is worth in the average. Usual minimum is the lowest percentage for that grade when a course does not say otherwise; leave it blank if it differs by course. The last row is the failing grade.' });
+      const wrong = box.createDiv({ cls: 'hq-warn-text', attr: { role: 'status' } }), check = () => wrong.setText(HQCore.scaleProblems(g).slice(0, 2).join(' ')); check();
       const tbl = box.createEl('table', { cls: 'hq-set-table' });
-      const hr = tbl.createEl('thead').createEl('tr'); for (const h of ['Grade', 'Points', 'Default minimum %', '']) hr.createEl('th', { text: h });
+      const hr = tbl.createEl('thead').createEl('tr'); for (const h of ['Grade', 'Points', 'Usual minimum %', '']) hr.createEl('th', { text: h });
       const body = tbl.createEl('tbody');
       g.scale.forEach((row, i) => {
         const tr = body.createEl('tr');
-        const inp = (val, type, on, ph) => { const x = tr.createEl('td').createEl('input', { type, attr: { placeholder: ph || '' } }); x.value = val === undefined || val === null ? '' : String(val); x.addEventListener('change', async () => { on(x.value); CFG.gradingPreset = 'custom'; await this.save(); }); return x; };
+        const inp = (val, type, on, ph) => { const x = tr.createEl('td').createEl('input', { type, attr: { placeholder: ph || '' } }); x.value = val === undefined || val === null ? '' : String(val); x.addEventListener('change', async () => { on(x.value); check(); CFG.gradingPreset = 'custom'; await this.save(); }); return x; };
         inp(row.label, 'text', (v) => { row.label = v.trim(); });
         inp(row.points, 'number', (v) => { row.points = Number(v) || 0; });
         if (i < g.scale.length - 1) inp(row.min, 'number', (v) => { row.min = v.trim() === '' ? undefined : Number(v); }, 'blank');
@@ -1737,22 +2078,28 @@ class TrackerSettingTab extends PluginSettingTab {
     } else {
       new Setting(c).setName('Pass mark').setDesc('Lowest passing percentage, if your school has one. Used only to mark failing courses.').addText((t) => { t.inputEl.type = 'number'; t.setValue(g.passMark === null || g.passMark === undefined ? '' : String(g.passMark)).onChange(async (v) => { g.passMark = v.trim() === '' ? null : Number(v); await this.save(); }); });
     }
-    new Setting(c).setName('Withdrawal grades').setDesc('Official grades that leave a course out of the average and the term\'s units, separated by commas.').addText((t) => t.setValue((g.dropped || []).join(', ')).onChange(async (v) => { g.dropped = v.split(',').map((x) => x.trim()).filter(Boolean); await this.save(); }));
+    new Setting(c).setName('Withdrawal grades').setDesc('Official grades that leave a course out of the average and the term\'s ' + unitWord() + 's, separated by commas.').addText((t) => t.setValue((g.dropped || []).join(', ')).onChange(async (v) => { g.dropped = v.split(',').map((x) => x.trim()).filter(Boolean); await this.save(); }));
+    const mk = new Setting(c).setName('Other marks').addText((t) => t.setPlaceholder('INC pending, P credit').setValue((g.marks || []).map(HQCore.formatMark).join(', ')).onChange(async (v) => { const got = HQCore.parseMarks(v); if (got.problems.length) { mk.setDesc(`Not saved yet. ${got.problems[0]}`); return; } mk.setDesc(mkDesc); if (got.marks.length) g.marks = got.marks; else delete g.marks; await this.save(); }));
+    const mkDesc = `Marks that are not on the scale, each with one word. Pending: not graded yet. Credit: finished, but not in the ${g.averageName || 'average'}. No credit: neither. Conditional: counts for now, but the course is not finished. INC, P, S, U and AUD already work.`; mk.setDesc(mkDesc);
     new Setting(c).setName('Decimal places').addDropdown((d) => { for (const n of [0, 1, 2, 3]) d.addOption(String(n), String(n)); d.setValue(String(Number.isInteger(g.decimals) ? g.decimals : 2)).onChange(async (v) => { g.decimals = Number(v); await this.save(); }); });
 
     // ---- honors (optional) ----
-    new Setting(c).setName('Honors').setDesc(`Optional. Each band is reached when the term ${g.averageName || 'average'} is ${g.higherIsBetter === false ? 'at or below' : 'at or above'} its threshold.`).setHeading();
+    new Setting(c).setName('Honors').setDesc(`Optional. Each one is reached when the ${g.averageName || 'average'} is ${g.higherIsBetter === false ? 'at or below' : 'at or above'} its number, for one term or for the whole degree. Copy the numbers from your student handbook.`).setHeading();
     (g.honors || []).forEach((h, i) => {
       new Setting(c).addText((t) => t.setPlaceholder('Name').setValue(h.name || '').onChange(async (v) => { h.name = v.trim(); await this.save(); }))
-        .addText((t) => { t.inputEl.type = 'number'; t.inputEl.step = 'any'; t.setPlaceholder('Threshold').setValue(h.threshold === undefined || h.threshold === null ? '' : String(h.threshold)).onChange(async (v) => { h.threshold = v.trim() === '' ? null : Number(v); await this.save(); }); })
+        .addText((t) => { t.inputEl.type = 'number'; t.inputEl.step = 'any'; t.setPlaceholder('Number').setValue(h.threshold === undefined || h.threshold === null ? '' : String(h.threshold)).onChange(async (v) => { h.threshold = v.trim() === '' ? null : Number(v); await this.save(); }); })
+        .addDropdown((d) => { d.addOption('term', 'One term'); d.addOption('degree', 'Whole degree'); d.setValue(h.scope === 'degree' ? 'degree' : 'term').onChange(async (v) => { if (v === 'degree') h.scope = 'degree'; else delete h.scope; await this.save(); }); })
         .addExtraButton((b) => b.setIcon('x').setTooltip('Remove').onClick(async () => { g.honors.splice(i, 1); await this.save(true); }));
     });
-    new Setting(c).addButton((b) => b.setButtonText('Add an honors band').onClick(async () => { g.honors = g.honors || []; g.honors.push({ name: '', threshold: null }); await this.save(true); }));
+    new Setting(c).addButton((b) => b.setButtonText('Add honors').onClick(async () => { g.honors = g.honors || []; g.honors.push({ name: '', threshold: null }); await this.save(true); }));
+
+    // ---- degree ----
+    new Setting(c).setName('Your degree').setDesc(`${unitWord() === 'unit' ? 'Units' : 'Credits'} to graduate, what you finished before, and how retakes count. Shown on Progress.`).addButton((b) => b.setButtonText('Edit').onClick(() => new DegreeModal(P, () => this.display()).open()));
 
     // ---- terms ----
     new Setting(c).setName('Terms').setHeading();
-    new Setting(c).setName('Term structure').addDropdown((d) => { for (const [k, v] of Object.entries(TERM_PRESETS)) d.addOption(k, v.label); d.setValue(CFG.termPreset).onChange(async (k) => { CFG.termPreset = k; if (TERM_PRESETS[k].periods) CFG.termPeriods = TERM_PRESETS[k].periods.slice(); await this.save(true); }); });
-    new Setting(c).setName('Periods in a school year').setDesc('In order, separated by commas.').addText((t) => t.setValue(CFG.termPeriods.join(', ')).onChange(async (v) => { const l = v.split(',').map((x) => x.trim()).filter(Boolean); if (l.length) { CFG.termPeriods = l; CFG.termPreset = 'custom'; await this.save(); } }));
+    new Setting(c).setName('Terms in a school year').addDropdown((d) => { for (const [k, v] of Object.entries(TERM_PRESETS)) d.addOption(k, v.label); d.setValue(CFG.termPreset).onChange(async (k) => { CFG.termPreset = k; if (TERM_PRESETS[k].periods) CFG.termPeriods = TERM_PRESETS[k].periods.slice(); await this.save(true); }); });
+    new Setting(c).setName('Their names').setDesc('In order, separated by commas.').addText((t) => t.setValue(CFG.termPeriods.join(', ')).onChange(async (v) => { const l = v.split(',').map((x) => x.trim()).filter(Boolean); if (l.length) { CFG.termPeriods = l; CFG.termPreset = 'custom'; await this.save(); } }));
     new Setting(c).setName('School year spans two calendar years').setDesc('On: 2027–2028. Off: 2027.').addToggle((t) => t.setValue(CFG.yearSpans).onChange(async (v) => { CFG.yearSpans = v; await this.save(true); }));
     const nameSet = new Setting(c).setName('Term names').addText((t) => t.setValue(CFG.termName).onChange(async (v) => { CFG.termName = v || '{period} {year}'; nameSet.setDesc(nameDesc()); await this.save(); }));
     const nameDesc = () => `Use {period}, {n} (its number), {year}, {start}, {end}, {yy}, {yy2}. Example: ${termNameFor(new Date().getFullYear(), 0)}`;
@@ -1782,124 +2129,172 @@ class TrackerSettingTab extends PluginSettingTab {
 }
 
 // =====================================================================
-// First run: grading, terms, money, then the first records
+// First run, in two steps: how the school grades, then one course. The first
+// score typed there already gives a grade. Money sets itself up on its own page.
 // =====================================================================
+const SYSTEMS = [['gpa4', 'GPA', 'A to F, where A is 4.0'], ['gwa', 'GWA', '1.00 to 5.00, where 1.00 is best'], ['qpi', 'QPI', 'A, B+, B, C+… where A is 4.0'], ['percentage', 'Percentage', '0 to 100']];
+// A usual pattern for letter grades, offered and never assumed
+const USUAL_MINIMUMS = { A: 93, 'A-': 90, 'B+': 87, B: 83, 'B-': 80, 'C+': 77, C: 73, 'C-': 70, 'D+': 67, D: 63, 'D-': 60 };
 class SetupModal extends Modal {
   constructor(plugin) {
     super(plugin.app); this.plugin = plugin; this.step = 0;
-    const y = new Date().getFullYear(), m = new Date().getMonth();
-    const t = ((activeTermRec(plugin) || {}).rec || { fm: {} }).fm;
-    this.v = { start: String(t.start || ''), end: String(t.end || ''), school: CFG.schoolName, preset: CFG.onboarded || CFG.noteSeen ? CFG.gradingPreset : '', termPreset: CFG.termPreset, periods: CFG.termPeriods.join(', '), year: String(m < 6 ? y - 1 : y), period: '0', currency: CFG.currency, account: '', balance: '', category: '', limit: '', course: '', title: '', units: '' };
+    const y = new Date().getFullYear(), m = new Date().getMonth(), t = ((activeTermRec(plugin) || {}).rec || { fm: {} }).fm;
+    this.v = {
+      preset: CFG.onboarded || CFG.noteSeen ? CFG.gradingPreset : '', usual: false, profile: null, pasting: false,
+      termPreset: CFG.termPreset, periods: CFG.termPeriods.join(', '), year: String(m < 6 ? y - 1 : y), period: '', start: String(t.start || ''), end: String(t.end || ''), termOpen: false,
+      course: '', units: '', syllabus: '', part: '', raw: '', total: '',
+    };
   }
   onOpen() { this.modalEl.addClass('hq-modal'); this.modalEl.addClass('hq-setup'); this.draw(); }
   onClose() { this.contentEl.empty(); }
+  // Setup run again, or on a second device: the courses are already there, so only the first step is needed
+  short() { return this.plugin.records.courses.length > 0; }
   draw() {
-    const c = this.contentEl, v = this.v, P = this.plugin; c.empty();
-    const steps = ['Grading', 'Terms', 'Money', 'First course'];
-    this.titleEl.setText(`Set up (${this.step + 1} of ${steps.length}): ${steps[this.step]}`);
-    const text = (name, key, o = {}) => new Setting(c).setName(name).setDesc(o.desc || '').addText((x) => { if (o.type) x.inputEl.type = o.type; x.setPlaceholder(o.ph || '').setValue(v[key]).onChange((s) => (v[key] = s)); });
-    if (this.step === 0) {
-      text('School', 'school', { ph: 'Optional' });
-      new Setting(c).setName('Grading system').setDesc('You can adjust the scale, add cutoffs and honors later in Settings.').addDropdown((d) => { if (!v.preset) d.addOption('', 'Choose one'); for (const [k, l] of GRADING_CHOICES.filter(([k]) => k !== 'custom' || v.preset === 'custom')) d.addOption(k, l); d.setValue(v.preset).onChange((s) => (v.preset = s)); });
-      c.createDiv({ cls: 'hq-form-hint', text: 'Grade cutoffs are not filled in for you, because they differ by school and course. Add them per course from its syllabus, or as defaults in Settings.' });
-      const s = c.createDiv({ cls: 'hq-setup-alt' });
-      s.appendText('Just looking around? ');
-      const b = s.createEl('button', { cls: 'hq-link-btn', text: 'Load sample data instead' });
-      b.addEventListener('click', async () => { v.preset = v.preset || CFG.gradingPreset; if (!(await this.applyBasics())) return; CFG.onboarded = true; await P.saveSettings(); this.close(); await loadSample(P); offerPages(P, false, 'Home.md'); });
-    } else if (this.step === 1) {
-      new Setting(c).setName('Term structure').addDropdown((d) => { for (const [k, x] of Object.entries(TERM_PRESETS)) d.addOption(k, x.label); d.setValue(v.termPreset).onChange((s) => { v.termPreset = s; if (TERM_PRESETS[s].periods) v.periods = TERM_PRESETS[s].periods.join(', '); this.draw(); }); });
-      if (v.termPreset === 'custom') text('Periods', 'periods', { desc: 'In order, separated by commas' });
-      const periods = v.periods.split(',').map((x) => x.trim()).filter(Boolean);
-      c.createDiv({ cls: 'hq-form-hint', text: 'Your current term:' });
-      text('School year starts in', 'year', { type: 'number', desc: 'The calendar year the school year begins' });
-      new Setting(c).setName('Period').addDropdown((d) => { periods.forEach((p, i) => d.addOption(String(i), p)); d.setValue(v.period).onChange((s) => (v.period = s)); });
-      text('Classes start', 'start', { type: 'date', desc: 'Optional. With both dates, Home shows your whole term.' });
-      text('Classes end', 'end', { type: 'date' });
-    } else if (this.step === 2) {
-      text('Currency', 'currency', { ph: 'e.g. USD, EUR, PHP', desc: 'Three-letter code. Leave blank for plain numbers.' });
-      text('First account', 'account', { ph: 'e.g. Wallet or Bank', desc: 'Optional. More accounts can be added on the Accounts page.' });
-      text('Its balance today', 'balance', { type: 'number', ph: '0' });
-      text('First spending category', 'category', { ph: 'e.g. Food', desc: 'Optional.' });
-      text('Monthly limit for it', 'limit', { type: 'number', ph: 'no limit' });
-    } else {
-      text('Course code', 'course', { ph: 'e.g. CS 101', desc: 'Optional. Add the rest on the Courses page, with grade components from each syllabus.' });
-      text('Course title', 'title', { ph: 'e.g. Introduction to Programming' });
-      text('Units or credits', 'units', { type: 'number', ph: 'e.g. 3' });
-    }
+    const c = this.contentEl, P = this.plugin; c.empty();
+    this.titleEl.setText(this.step === 0 ? 'How does your school grade?' : 'Add one course');
+    if (!this.short()) c.createDiv({ cls: 'hq-form-hint hq-setup-at', text: `Step ${this.step + 1} of 2` });
+    if (this.step === 0) this.drawSystem(c); else this.drawCourse(c);
     const foot = c.createDiv({ cls: 'hq-form-foot' }); formMsg(this, foot);
-    if (this.step > 0) foot.createEl('button', { text: 'Back' }).addEventListener('click', () => { this.step--; this.draw(); });
-    else foot.createEl('button', { text: 'Later' }).addEventListener('click', async () => { CFG.setupLater = true; await P.saveData(P.hqData); this.close(); new Notice('You can run setup any time from Settings, Student Tracker.'); });
-    const next = foot.createEl('button', { cls: 'mod-cta', text: this.step === steps.length - 1 ? 'Finish' : 'Next' });
-    next.addEventListener('click', async () => { next.disabled = true; try { await this.next(); } catch (e) { console.error(e); this.msg.setText('Could not save: ' + e.message); } finally { next.disabled = false; } });
+    const button = (text, run, main) => { const b = foot.createEl('button', { text, cls: main ? 'mod-cta' : '' }); b.addEventListener('click', async () => { b.disabled = true; try { await run(); } catch (e) { console.error(e); this.msg.setText('Could not save: ' + e.message); } finally { b.disabled = false; } }); return b; };
+    if (this.step === 0) {
+      button('Later', async () => { CFG.setupLater = true; await P.saveData(P.hqData); this.close(); new Notice('You can run setup any time from Settings, Student Tracker.'); });
+      button(this.short() ? 'Save' : 'Next', () => this.next(), true);
+    } else {
+      button('Back', () => { this.step = 0; this.draw(); });
+      button('Skip for now', () => this.finish(true));
+      button('See my course', () => this.next(), true);
+    }
   }
+  drawSystem(c) {
+    const v = this.v, P = this.plugin;
+    if (v.pasting) {
+      profilePicker(c, (got) => { v.profile = got; });
+      c.createEl('button', { cls: 'hq-link-btn', text: 'Back to the list' }).addEventListener('click', () => { v.pasting = false; v.profile = null; this.draw(); });
+      return;
+    }
+    const list = c.createDiv({ cls: 'hq-choices', attr: { role: 'radiogroup', 'aria-label': 'Grading system' } }), all = SYSTEMS.concat(v.preset === 'custom' ? [['custom', 'Your own scale', 'As set in Settings']] : []);
+    const btns = all.map(([k, name, what], i) => {
+      const b = list.createEl('button', { cls: 'hq-choice', attr: { type: 'button', role: 'radio', 'aria-checked': String(v.preset === k), tabindex: v.preset === k || (!v.preset && i === 0) ? '0' : '-1' } });
+      b.createEl('b', { text: name }); b.createSpan({ text: what });
+      b.addEventListener('click', () => { v.preset = k; this.draw(); const on = this.contentEl.querySelector('.hq-choice[aria-checked=true]'); if (on) on.focus(); });
+      return b;
+    });
+    list.addEventListener('keydown', (e) => { const n = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key], at = btns.indexOf(document.activeElement); if (!n || at < 0) return; e.preventDefault(); btns[(at + n + btns.length) % btns.length].click(); });
+    if (v.preset === 'gpa4') new Setting(c).setName('Use common minimums for now').setDesc('A from 93, A- 90, B+ 87, B 83, and so on. Schools differ, so replace them with the ones in your syllabus. Off: you see percentages until you add minimums.').addToggle((t) => t.setValue(v.usual).onChange((b) => { v.usual = b; }));
+    const alt = c.createDiv({ cls: 'hq-setup-alt' });
+    alt.createEl('button', { cls: 'hq-link-btn', text: 'Find or paste a school setup' }).addEventListener('click', () => { v.pasting = true; this.draw(); });
+    if (this.short()) return;
+    alt.createEl('button', { cls: 'hq-link-btn', text: 'Look around with sample data' }).addEventListener('click', async () => { v.preset = v.preset || CFG.gradingPreset; if (!(await this.applyBasics())) return; CFG.onboarded = true; await P.saveSettings(); this.close(); await loadSample(P); offerPages(P, false, 'Home.md'); });
+  }
+  drawCourse(c) {
+    const v = this.v, P = this.plugin, periods = this.periods(), field = (name, key, o = {}) => new Setting(c).setName(name).setDesc(o.desc || '').addText((x) => { if (o.type) x.inputEl.type = o.type; x.setPlaceholder(o.ph || '').setValue(v[key]).onChange((s) => { v[key] = s; live(); }); if (o.wide) x.inputEl.addClass('hq-wide-in'); if (o.focus) window.setTimeout(() => x.inputEl.focus(), 30); });
+    let live = () => {};
+    field('Course', 'course', { ph: 'e.g. CS 101', focus: true });
+    field(unitWord() === 'unit' ? 'Units' : 'Credits', 'units', { type: 'number', ph: 'e.g. 3', desc: `Needed for your ${avgName()}` });
+    if (!P.records.terms.length) {
+      const y = Number(v.year), years = [y - 1, y, y + 1];
+      const row = new Setting(c).setName('Current term').addDropdown((d) => { d.addOption('', 'Choose'); for (const yy of years) periods.forEach((p, i) => d.addOption(`${yy}:${i}`, termNameFor(yy, i, periods))); d.setValue(v.period === '' ? '' : `${v.year}:${v.period}`).onChange((s) => { if (s) [v.year, v.period] = s.split(':'); else v.period = ''; }); });
+      if (!v.termOpen) row.addExtraButton((b) => b.setIcon('settings-2').setTooltip('Different terms, or add dates').onClick(() => { v.termOpen = true; this.draw(); }));
+      else {
+        new Setting(c).setName('Terms in a school year').addDropdown((d) => { for (const [k, x] of Object.entries(TERM_PRESETS)) d.addOption(k, x.label); d.setValue(v.termPreset).onChange((s) => { v.termPreset = s; v.period = ''; if (TERM_PRESETS[s].periods) v.periods = TERM_PRESETS[s].periods.join(', '); this.draw(); }); });
+        if (v.termPreset === 'custom') new Setting(c).setName('Their names').setDesc('In order, separated by commas').addText((x) => { x.setValue(v.periods).onChange((s) => { v.periods = s; v.period = ''; }); x.inputEl.addEventListener('change', () => this.draw()); });
+        field('Classes start', 'start', { type: 'date', desc: 'Optional. With both dates, Home shows your whole term.' }); field('Classes end', 'end', { type: 'date' });
+      }
+    }
+    field('What makes up the grade', 'syllabus', { ph: 'Quizzes 20, Midterm 30, Finals 50', desc: 'From your syllabus. Optional.', wide: true });
+    const pv = c.createDiv({ cls: 'hq-form-hint', attr: { role: 'status' } }), sc = c.createDiv({ cls: 'hq-setup-score' });
+    let drawn = null;
+    live = () => {
+      const w = HQCore.parseWeights(v.syllabus), names = w.parts.map((p) => p.name); pv.empty();
+      if (v.syllabus.trim()) pv.createDiv({ cls: w.problems.length ? 'hq-warn-text' : '', text: w.problems[0] || `${w.parts.map((p) => `${p.name} ${p.weight}%`).join(', ')}. ${w.total === 100 ? 'Adds up to 100%.' : `Adds up to ${w.total}% so far. You can add the rest later.`}` });
+      if (names.join('|') !== drawn) {
+        drawn = names.join('|'); sc.empty(); if (!names.includes(v.part)) v.part = names[0] || '';
+        if (names.length) {
+          new Setting(sc).setName('Got a score back?').setDesc('Optional').addDropdown((d) => { for (const n of names) d.addOption(n, n); d.setValue(v.part).onChange((s) => { v.part = s; live(); }); })
+            .addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = 'any'; x.inputEl.setAttr('aria-label', 'Score'); x.setPlaceholder('18').setValue(v.raw).onChange((s) => { v.raw = s; live(); }); })
+            .addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = 'any'; x.inputEl.setAttr('aria-label', 'Out of'); x.setPlaceholder('of 20').setValue(v.total).onChange((s) => { v.total = s; live(); }); });
+          this.result = sc.createDiv({ cls: 'hq-setup-result', attr: { role: 'status' } });
+        }
+      }
+      if (this.result && names.length) {
+        const r = numOrNull(v.raw), t = numOrNull(v.total), p = w.parts.find((x) => x.name === v.part);
+        if (r === null || !(t > 0) || !p) { this.result.setText(''); return; }
+        const pc = r / t * 100, g = isPctGrading() ? '' : HQCore.gradeFor(pc, { cutoffs: null }, grading());
+        this.result.setText(`${g ? `${g}, ` : ''}${Math.round(pc * 100) / 100}% so far, from ${p.weight}% of the grade.${/s$/i.test(p.name) ? ` This counts ${p.name} as finished; you can say how many there will be later.` : ''}`);
+      }
+    };
+    live();
+  }
+  periods() { return this.v.periods.split(',').map((x) => x.trim()).filter(Boolean); }
   async applyBasics() {
-    const v = this.v;
+    const v = this.v, P = this.plugin, own = v.profile && v.profile.settings;
+    if (v.pasting && !own) { this.msg.setText('Pick a school or paste a setup first.'); return false; }
     // Never assumed: the wrong system would give wrong averages
-    if (!v.preset) { this.msg.setText('Choose the grading system your school uses.'); return false; }
+    if (!v.preset && !own) { this.msg.setText('Choose the grading system your school uses.'); return false; }
+    const same = !own && v.preset === CFG.gradingPreset, pick = own ? own.grading : same ? deepCopy(CFG.grading) : deepCopy(HQCore.GRADING_PRESETS[v.preset]);
+    if (!own && v.preset === 'gpa4' && v.usual) for (const r of pick.scale) if (blank(r.min) && USUAL_MINIMUMS[r.label] !== undefined) r.min = USUAL_MINIMUMS[r.label];
     // Grades already stored here must match the chosen scale; the first press explains, a second press goes ahead
-    const pick = v.preset === CFG.gradingPreset ? CFG.grading : HQCore.GRADING_PRESETS[v.preset];
-    const fit = pick ? HQCore.gradesFit(this.plugin.collect(), pick) : { clash: [] };
-    if (fit.clash.length && this.sure !== v.preset) {
-      this.sure = v.preset;
+    const fit = HQCore.gradesFit(P.collect(), pick), key = own ? 'profile' : v.preset;
+    if (fit.clash.length && this.sure !== key) {
+      this.sure = key;
       this.msg.setText(`The grades stored in this vault do not match this system (${fit.clash.slice(0, 3).join(', ')}). Pick the one your other device uses, or press again to use this one and recalculate every grade.`);
       return false;
     }
-    CFG.schoolName = v.school.trim();
-    if (HQCore.GRADING_PRESETS[v.preset] && v.preset !== CFG.gradingPreset) { CFG.gradingPreset = v.preset; CFG.grading = deepCopy(HQCore.GRADING_PRESETS[v.preset]); }
-    await this.plugin.saveSettings(fit.clash.length > 0 || 'chosen'); // replacing grades only after the second press
+    const was = CFG.grading;
+    if (own) { Object.assign(CFG, deepCopy(own)); v.preset = 'custom'; v.termPreset = CFG.termPreset; v.periods = CFG.termPeriods.join(', '); }
+    else { CFG.gradingPreset = v.preset; CFG.grading = pick; }
+    dropOldAverage(was);
+    await P.saveSettings(fit.clash.length > 0 || 'chosen'); // replacing grades only after the second press
     return true;
   }
-  // Create a first record, or correct the one this setup made when someone comes back a step
-  async put(key, dir, list, name, patch, create) {
-    if (!name) return;
-    const P = this.plugin, made = (this.made = this.made || {}), f = made[key] && fileOf(P, made[key]);
-    if (!f) { if (!list.some((r) => String(r.fm[key] || '').toLowerCase() === name.toLowerCase())) made[key] = (await create()).path; return; }
-    await setFm(P, f.path, Object.assign({ [key]: name }, patch));
-    const want = normalizePath(`${dir}/${fileSafe(name)}.md`);
-    if (want !== f.path && !P.app.vault.getAbstractFileByPath(want)) { await P.app.fileManager.renameFile(f, want); made[key] = want; }
-  }
   async next() {
-    const v = this.v, P = this.plugin;
-    if (this.step === 0) { if (!(await this.applyBasics())) return; this.step++; this.draw(); return; }
-    if (this.step === 1) {
-      const periods = v.periods.split(',').map((x) => x.trim()).filter(Boolean);
-      const y = Number(v.year);
-      if (!periods.length) { this.msg.setText('List at least one period.'); return; }
-      if (!(y > 1900 && y < 2200)) { this.msg.setText('Enter the year as four digits.'); return; }
-      if (v.start && v.end && v.end <= v.start) { this.msg.setText('Classes must end after they start.'); return; }
-      CFG.termPreset = v.termPreset; CFG.termPeriods = periods; await P.saveSettings();
-      const idx = Math.min(Number(v.period) || 0, periods.length - 1), dates = { start: v.start || null, end: v.end || null };
-      const made = this.madeTerm && fileOf(P, this.madeTerm);
-      if (made) { // came back a step: correct the term this setup made
-        const name = termNameFor(y, idx), want = normalizePath(`${DB.terms}/${fileSafe(name)}.md`);
-        await setFm(P, made.path, Object.assign({ term: name, year: y, school_year: schoolYearText(y), period: periods[idx] || '' }, dates));
-        if (want !== made.path && !P.app.vault.getAbstractFileByPath(want)) { await P.app.fileManager.renameFile(made, want); this.madeTerm = want; }
-      } else if (!P.records.terms.length) this.madeTerm = (await createTerm(P, y, idx, true, dates)).path;
-      else if (activeTermRec(P) && (v.start || v.end)) await setFm(P, activeTermRec(P).path, Object.assign({}, v.start ? { start: v.start } : {}, v.end ? { end: v.end } : {}));
-      this.step++; this.draw(); return;
+    if (this.step > 0) return this.finish(false);
+    if (!(await this.applyBasics())) return;
+    this.v.pasting = false; this.v.profile = null;
+    if (this.short()) { CFG.onboarded = true; await this.plugin.saveSettings(); this.close(); new Notice('Saved'); return; }
+    this.step = 1; this.draw();
+  }
+  // Everything is checked before the first note is made
+  async finish(skip) {
+    const v = this.v, P = this.plugin, periods = this.periods(), y = Number(v.year), code = skip ? '' : v.course.trim().replace(/\s+/g, ' ');
+    const no = (t) => { this.msg.setText(t); };
+    if (!skip && !code) return no('Type the course code, or choose Skip for now.');
+    if (!periods.length) return no('List at least one term.');
+    // Never guessed: a wrong term would file the course under the wrong year
+    const needTerm = !P.records.terms.length;
+    if (!skip && needTerm && v.period === '') return no('Choose your current term.');
+    if (v.start && v.end && v.end <= v.start) return no('Classes must end after they start.');
+    const w = HQCore.parseWeights(v.syllabus), un = numOrNull(v.units), raw = numOrNull(v.raw), tot = numOrNull(v.total);
+    if (!skip) {
+      if (v.units.trim() !== '' && !(un >= 0)) return no(`${unitWord() === 'unit' ? 'Units' : 'Credits'} must be a number.`);
+      if (w.problems.length) return no(w.problems[0]);
+      if ((raw !== null || tot !== null) && !(raw >= 0 && tot > 0)) return no('A score needs both numbers, such as 18 out of 20.');
     }
-    if (this.step === 2) {
-      if (!validCurrency(v.currency.trim().toUpperCase())) { this.msg.setText('Currency is a three-letter code such as PHP or USD. Leave it blank for plain numbers.'); return; }
-      CFG.currency = v.currency.trim().toUpperCase(); FMT_CACHE.clear(); await P.saveSettings();
-      await this.put('account', DB.accounts, P.records.accounts, v.account.trim(), { starting_balance: numOrNull(v.balance) || 0 }, () => createAccount(P, { name: v.account.trim(), kind: 'Liquid', start: numOrNull(v.balance) || 0 }));
-      await this.put('category', DB.categories, P.records.categories, v.category.trim(), { monthly_limit: numOrNull(v.limit) }, () => createCategory(P, { name: v.category.trim(), kind: 'Expense', limit: numOrNull(v.limit) }));
-      this.step++; this.draw(); return;
+    CFG.termPreset = v.termPreset; CFG.termPeriods = periods; CFG.onboarded = true; await P.saveSettings();
+    const idx = Math.min(Number(v.period) || 0, periods.length - 1); let term = null;
+    P.madeNow = [];
+    try {
+    if (needTerm && v.period !== '') term = (await createTerm(P, y, idx, true, { start: v.start || null, end: v.end || null })).path;
+    if (code) {
+      // A record can take a moment to be read in, so the term made here is linked by its own path
+      const t = term ? { path: term, code: termNameFor(y, idx) } : activeTermRec(P);
+      const f = await P.createRecord(DB.courses, code, [['course_code', code], ['course_title', null], ['term', lk(t.path, t.code)], ['units', un], ['status', 'In progress'], ['official_grade', null], ['cutoffs', null]]);
+      await appendBody(P, f, COURSE_BODY);
+      for (const p of w.parts) {
+        const g = await createComponent(P, f.path, code, p.name, p.weight / 100);
+        if (raw !== null && p.name === v.part) await P.createRecord(DB.tasks, `${code} ${p.name}`, [['title', p.name.replace(/(z)zes$|s$/i, '$1')], ['date', null], ['course', lk(f.path, code)], ['component', lk(g.path, `${code} · ${p.name}`)], ['submission', null], ['done', true], ['raw_score', raw], ['total_score', tot], ['allDay', true]]);
+      }
+      store.set('view-term', null); store.set('view-course', f.path);
     }
-    if (v.course.trim()) {
-      await P.recompute();
-      const term = activeTermRec(P);
-      if (!term) { this.msg.setText('Create a term first (Back).'); return; }
-      const f = await P.createRecord(DB.courses, v.course.trim(), [['course_code', v.course.trim()], ['course_title', v.title.trim() || null], ['term', lk(term.path, term.code)], ['units', numOrNull(v.units)], ['status', 'In progress'], ['official_grade', null], ['cutoffs', null]]);
-      await appendBody(P, f, '\n## Grade components\n\n![[Grade Components.base#This course]]\n\n## Tasks\n\n![[Tasks.base#This course]]\n\n## Notes\n');
-      store.set('view-course', f.path);
-    }
-    CFG.onboarded = true; await P.saveSettings();
+    } catch (e) {
+      // Stopped halfway: take back what this press made, so the next one starts clean with whatever was changed
+      await trash(P, P.madeNow).catch(() => {}); throw e;
+    } finally { P.madeNow = null; }
     this.close();
-    new Notice('All set. Add grade components on the Courses page.');
-    const go = v.course.trim() ? 'Academics/Courses.md' : 'Home.md';
-    offerPages(P, false, go); // opens the page at once when none are missing
+    offerPages(P, false, code ? 'Academics/Courses.md' : 'Home.md'); // opens the page at once when none are missing
   }
 }
+const COURSE_BODY = '\n## Grade components\n\n![[Grade Components.base#This course]]\n\n## Tasks\n\n![[Tasks.base#This course]]\n\n## Notes\n';
 
 // ---------- shared creators (setup, forms and sample data use the same shapes) ----------
 async function createTerm(P, year, idx, active, extra = {}) {
@@ -1917,13 +2312,15 @@ async function createCategory(P, o) {
 }
 
 class AccountModal extends Modal {
-  constructor(plugin, rec) { super(plugin.app); this.plugin = plugin; this.rec = rec || null; const f = rec ? rec.fm : {}; this.v = { name: f.account || '', kind: f.kind || 'Liquid', start: blank(f.starting_balance) ? '' : String(f.starting_balance) }; }
+  constructor(plugin, rec) { super(plugin.app); this.plugin = plugin; this.rec = rec || null; const f = rec ? rec.fm : {}; this.v = { name: f.account || '', kind: f.kind || 'Liquid', start: blank(f.starting_balance) ? '' : String(f.starting_balance), currency: CFG.currency }; this.askCurrency = !rec && !CFG.currency && !plugin.records.accounts.length; }
   onOpen() { modalBase(this, this.rec ? 'Edit account' : 'Add account'); this.draw(); }
   draw() {
     const c = this.contentEl, v = this.v; c.empty();
     new Setting(c).setName('Name').addText((x) => { x.setPlaceholder('e.g. Wallet, Bank, Card').setValue(v.name).onChange((s) => (v.name = s)); window.setTimeout(() => x.inputEl.focus(), 30); });
     new Setting(c).setName('Kind').setDesc('Money owed to you is kept apart from what you can spend.').addDropdown((d) => { d.addOption('Liquid', 'Money I have'); d.addOption('Receivable', 'Money owed to me'); d.setValue(v.kind).onChange((s) => (v.kind = s)); });
     new Setting(c).setName(amountLabel('Starting balance')).setDesc('The balance before the first transaction you record here.').addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = '0.01'; x.setValue(v.start).onChange((s) => (v.start = s)); });
+    // The first account is where money starts, so this is when the currency is worth asking for
+    if (this.askCurrency) new Setting(c).setName('Currency').setDesc('Three letters, such as USD, EUR or PHP. Blank shows plain numbers.').addText((x) => x.setPlaceholder('Optional').setValue(v.currency).onChange((s) => (v.currency = s)));
     formFoot(this, c, this.rec ? 'Save' : 'Add account');
   }
   save(again) { return guardedSave(this, again); }
@@ -1933,6 +2330,9 @@ class AccountModal extends Modal {
     const start = v.start.trim() === '' ? 0 : numOrNull(v.start); if (start === null) { this.msg.setText('The starting balance must be a number.'); return; }
     if (this.rec) { await setFm(P, this.rec.path, { account: name, kind: v.kind, starting_balance: start }); toast(`Saved ${name}`); this.close(); return; }
     if (P.records.accounts.some((a) => String(a.fm.account || '').toLowerCase() === name.toLowerCase())) { this.msg.setText(`There is already an account called ${name}.`); return; }
+    const cur = String(v.currency || '').trim().toUpperCase();
+    if (this.askCurrency && !validCurrency(cur)) { this.msg.setText('Currency is a three-letter code such as PHP or USD. Leave it blank for plain numbers.'); return; }
+    if (this.askCurrency && cur) { CFG.currency = cur; await P.saveSettings(); }
     await createAccount(P, { name, kind: v.kind, start }); toast(`Added ${name}`); this.close();
   }
 }
@@ -1980,8 +2380,13 @@ async function loadSample(P) {
   // A term around today, so the dates on every page look alive
   const term = await createTerm(P, y, 0, !P.records.terms.some((t) => t.fm.status === 'Active'), { start: day(-60), end: day(45), lines: SAMPLE });
   const termLink = lk(term.path, termNameFor(y, 0));
-  // Sample cutoffs for letter scales: an even spread, written on each sample course only (never a default)
-  const g = grading();
+  // A finished term before it, so overall progress has something to show
+  const g = grading(), li = Math.min(1, CFG.termPeriods.length - 1), last = await createTerm(P, y - 1, li, false, { start: day(-250), end: day(-130), lines: SAMPLE });
+  await setFm(P, last.path, { status: 'Completed' });
+  const past = (i, pct) => (g.kind === 'percentage' ? String(pct) : g.scale[Math.min(i, g.scale.length - 2)].label);
+  for (const [code, title, un, og] of [['SAMPLE 91', 'Discrete Mathematics', 3, past(2, 86)], ['SAMPLE 92', 'World History', 3, past(1, 91)], ['SAMPLE 93', 'Physics I', 4, past(3, 81)]])
+    await P.createRecord(DB.courses, code, [['course_code', code], ['course_title', title], ['term', lk(last.path, termNameFor(y - 1, li))], ['units', un], ['status', 'Completed'], ['official_grade', og], ['cutoffs', null], ...SAMPLE]);
+  // Sample minimums for letter scales: an even spread, written on each sample course only (never a default)
   const cut = g.kind === 'percentage' ? null : g.scale.slice(0, -1).map((r, i, a) => `${r.label} ${Math.round(95 - i * (40 / Math.max(1, a.length - 1)))}`).join(', ');
   const courses = [
     { code: 'SAMPLE 101', title: 'Introduction to Programming', units: 3, times: ['Tue 09:30-11:00, A102', 'Thu 09:30-11:00, A102'], limit: 6, absent: [-28, -7], comps: [['Exercises', 0.3, [[18, 20, -40], [17, 20, -26], [19, 20, -12], [null, 20, 3]]], ['Midterm exam', 0.3, [[71, 100, -20]]], ['Final project', 0.4, [[null, 100, 20]]]] },
@@ -2040,6 +2445,107 @@ function registerSettings(plugin) {
   plugin.addCommand({ id: 'remove-sample-data', name: 'Remove sample data', callback: () => clearSample(plugin) });
   plugin.addCommand({ id: 'add-account', name: 'Add account', callback: () => new AccountModal(plugin).open() });
   plugin.addCommand({ id: 'add-category', name: 'Add category', callback: () => new CategoryModal(plugin).open() });
+}
+// =====================================================================
+// School profiles: how a school grades, as text a classmate can paste.
+//
+// The three below come from pages the schools publish (see `source`). To add
+// one, use "Copy my school's setup" in Settings, link where the grades are
+// published, and leave out anything the page does not say: a blank minimum
+// is safe, a guessed one is not. test_grading.js reads every profile here.
+// =====================================================================
+const profileOf = (school, grading, terms) => ({ format: HQCore.PROFILE_FORMAT, version: 1, school, grading, retakes: 'all', terms });
+const steps = (list) => list.map((l) => ({ label: l, points: Number(l) }));
+const SCHOOL_PROFILES = [
+  {
+    id: 'up-diliman', label: 'University of the Philippines Diliman', source: 'https://our.upd.edu.ph/files/acadinfo/GRADES.pdf',
+    note: '1.00 to 5.00, with 4.00 as conditional and INC as not graded yet. Percent minimums are left blank because each course sets its own.',
+    profile: profileOf('UP Diliman', {
+      kind: 'letter', averageName: 'GWA', higherIsBetter: false, decimals: 2,
+      scale: steps(['1.00', '1.25', '1.50', '1.75', '2.00', '2.25', '2.50', '2.75', '3.00', '5.00']),
+      dropped: ['W', 'DRP'], marks: ['4.00 conditional', 'INC pending', 'P credit', 'F no credit', 'S credit', 'U no credit'], honors: [],
+    }, { structure: 'semesters', periods: TERM_PRESETS.semesters.periods, name: '{period} {year}', yearSpans: true }),
+  },
+  {
+    id: 'uk-honours', label: 'United Kingdom, honours degree (first, 2:1, 2:2, third)', source: 'https://www.ucl.ac.uk/study/current-students/certificates-and-results/uk-honours-degree-system-undergraduates',
+    note: 'Percentage marks with 40 to pass, and degree classes at 70, 60, 50 and 40. Universities weigh years differently, so treat the class as a guide.',
+    profile: profileOf('', {
+      kind: 'percentage', averageName: 'Average', decimals: 1, passMark: 40, dropped: ['W'], marks: [],
+      honors: [['First', 70], ['Upper second (2:1)', 60], ['Lower second (2:2)', 50], ['Third', 40]].map(([name, threshold]) => ({ name, threshold, scope: 'degree' })),
+    }, { structure: 'trimesters', periods: TERM_PRESETS.trimesters.periods, name: '{period} {year}', yearSpans: true }),
+  },
+  {
+    id: 'germany', label: 'Germany (1.0 to 5.0)', source: 'https://www.bcp.fu-berlin.de/studium-lehre/verwaltung/pruefungsausschuesse/chemie_beschluesse/pruefungen/notenskala.html',
+    note: '1.0 is best and 4.0 passes. Percent minimums are left blank because they differ by exam.',
+    profile: profileOf('', {
+      kind: 'letter', averageName: 'Average', higherIsBetter: false, decimals: 1,
+      scale: steps(['1.0', '1.3', '1.7', '2.0', '2.3', '2.7', '3.0', '3.3', '3.7', '4.0', '5.0']), dropped: ['W'], marks: [], honors: [],
+    }, { structure: 'custom', periods: ['Winter Semester', 'Summer Semester'], name: '{period} {year}', yearSpans: true }),
+  },
+];
+const profileText = (p) => JSON.stringify(p, null, 2);
+
+// A box to pick or paste a profile, with what it would change. `on` gets { settings } or null as the text changes.
+function profilePicker(parent, on, start = '') {
+  const v = { text: start }, box = parent.createDiv({ cls: 'hq-profile' });
+  const pick = new Setting(box).setName('School').addDropdown((d) => { d.addOption('', 'Paste one instead'); for (const p of SCHOOL_PROFILES) d.addOption(p.id, p.label); d.setValue('').onChange((id) => { const p = SCHOOL_PROFILES.find((x) => x.id === id); v.text = p ? profileText(p.profile) : ''; ta.value = v.text; pick.setDesc(p ? createFragment((f) => { f.appendText(p.note + ' '); f.createEl('a', { text: 'Source', href: p.source }); }) : ''); ta.toggleClass('hq-gone', !!p); show(); }); });
+  const ta = box.createEl('textarea', { cls: 'hq-paste', attr: { rows: '5', placeholder: 'Paste the school setup a classmate copied from their Settings', 'aria-label': 'School setup to paste' } });
+  const out = box.createDiv({ cls: 'hq-form-hint', attr: { role: 'status' } });
+  const show = () => {
+    if (!v.text.trim()) { out.setText(''); on(null, []); return; }
+    const got = HQCore.settingsFromProfile(v.text, CFG); out.empty();
+    if (!got.settings) { out.createDiv({ cls: 'hq-warn-text', text: got.problems.slice(0, 3).join(' ') }); on(null, got.problems); return; }
+    const s = got.settings, g = s.grading;
+    out.createDiv({ text: [g.kind === 'percentage' ? `Percentage${g.passMark === null ? '' : `, ${g.passMark} to pass`}` : `${g.scale.length} grades, ${g.scale[0].label} (best) to ${g.scale[g.scale.length - 1].label}`, `average called ${g.averageName}`, (g.honors || []).length ? plural(g.honors.length, 'honors line') : null].filter(Boolean).join('; ') + '.' });
+    out.createDiv({ text: `Terms: ${s.termPeriods.join(', ')}.` });
+    on(got, []);
+  };
+  ta.addEventListener('input', () => { v.text = ta.value; show(); });
+  return box;
+}
+
+// Bring a school's setup in. Nothing changes until the last button, and the old setup is saved first.
+class ProfileModal extends Modal {
+  constructor(plugin, after) { super(plugin.app); this.plugin = plugin; this.after = after; this.got = null; }
+  onOpen() {
+    const c = this.contentEl; modalBase(this, 'Use a school setup');
+    c.createDiv({ cls: 'hq-form-hint', text: 'A school setup holds a grading scale, honors lines and term names. It never holds courses, grades or money.' });
+    profilePicker(c, (got) => { this.got = got; this.effect(); });
+    this.fx = c.createDiv({ cls: 'hq-form-hint' });
+    formFoot(this, c, 'Use this setup');
+  }
+  onClose() { this.contentEl.empty(); }
+  effect() {
+    this.fx.empty(); if (!this.got) return;
+    const R = this.plugin.collect(), g = this.got.settings.grading, lost = HQCore.gradesLost(R, g), own = R.courses.filter((c) => HQCore.cutoffProblems(c.fm.cutoffs, g).length);
+    this.fx.createDiv({ text: R.courses.length ? `Recalculates ${plural(R.courses.length, 'course')}. Scores and official grades you typed stay as they are.` : 'You have no courses yet, so nothing is recalculated.' });
+    if (lost.length) this.fx.createDiv({ cls: 'hq-warn-text', text: `Not on this scale, so ${lost.length === 1 ? 'it stops' : 'they stop'} counting: ${lost.slice(0, 5).map((x) => `${x.name} (${x.grade})`).join(', ')}${lost.length > 5 ? ` and ${lost.length - 5} more` : ''}.` });
+    if ((CFG.degree || {}).priorAverage !== undefined && !HQCore.sameMeasure(CFG.grading, g)) this.fx.createDiv({ cls: 'hq-warn-text', text: `Your earlier ${avgName()} of ${CFG.degree.priorAverage} is on the old scale, so it is cleared. Type it again on Progress.` });
+    if (own.length) this.fx.createDiv({ cls: 'hq-warn-text', text: `Grade minimums that will need retyping: ${own.slice(0, 5).map((c) => c.fm.course_code || baseName(c.path)).join(', ')}${own.length > 5 ? ` and ${own.length - 5} more` : ''}.` });
+  }
+  save() { return guardedSave(this); }
+  async _save() {
+    const P = this.plugin;
+    if (!this.got) { this.msg.setText('Pick a school or paste a setup first.'); return; }
+    if (shareHeld(P)) { this.msg.setText('Your settings need a decision first. Open Home to see it.'); return; }
+    let kept = null; if (P.records.courses.length) kept = await saveProfileFile(P);
+    const was = CFG.grading; Object.assign(CFG, deepCopy(this.got.settings)); dropOldAverage(was);
+    await P.saveSettings(true);
+    new Notice(`School setup changed.${kept ? ` Your old one is in ${kept}.` : ''}`, 8000); this.close(); if (this.after) this.after();
+  }
+}
+async function saveProfileFile(P) {
+  const dir = 'System/Exports'; let folder = '';
+  for (const part of dir.split('/')) { folder = folder ? `${folder}/${part}` : part; if (!P.app.vault.getAbstractFileByPath(folder)) await P.app.vault.createFolder(folder); }
+  const base = `${dir}/School setup ${todayStr()}`; let p = `${base}.md`, i = 2;
+  while (P.app.vault.getAbstractFileByPath(p)) p = `${base} (${i++}).md`;
+  await P.app.vault.create(p, `To use this setup again: Settings, Student Tracker, Use a school setup, and paste the text below.\n\n\`\`\`json\n${profileText(HQCore.profileFromSettings(CFG))}\n\`\`\`\n`);
+  return p;
+}
+async function copyProfile(P) {
+  const text = profileText(HQCore.profileFromSettings(CFG));
+  try { await navigator.clipboard.writeText(text); new Notice('Copied. A classmate can paste it in Settings, Use a school setup. It holds no courses, grades or money.', 6000); }
+  catch (e) { new Notice(`Saved to ${await saveProfileFile(P)}`, 6000); }
 }
 // =====================================================================
 // Shared interface pieces: links, headings, rows, inline cells, dialogs.
@@ -2206,7 +2712,7 @@ function titleOf(t) {
   if (c && tt.toUpperCase().startsWith(c.toUpperCase() + ' ')) tt = tt.slice(c.length + 1);
   return tt;
 }
-// A course's standing in a list: its grade, or the percentage behind it when the cutoffs cannot name one yet
+// A course's standing in a list: its grade, or the percentage behind it when the minimums cannot name one yet
 const gradeNow = (f) => fmtGrade(f.final_grade) || (f.live_grade ? `${Math.round(parseFloat(f.live_grade) * 10) / 10}%` : '–');
 // Section heading in sentence case, with an optional quiet count and trailing link
 function head(parent, title, opt = {}) {
@@ -2487,7 +2993,7 @@ class TermModal extends Modal {
       // Suggest the period after the latest one on record
       let start = new Date().getFullYear(), idx = 0;
       if (last && last.start) { start = last.start; idx = last.idx + 1; if (last.idx === 99 || idx >= CFG.termPeriods.length) { idx = 0; start = last.start + 1; } }
-      this.v = { start, key: String(idx), active: !activeTermRec(plugin), start_date: '', end_date: '' };
+      this.v = { start, key: String(idx), active: termOver(plugin), start_date: '', end_date: '' };
     }
   }
   onOpen() { modalBase(this, this.rec ? `Term ${this.rec.fm.term}` : 'New term'); this.draw(); }
@@ -2496,12 +3002,12 @@ class TermModal extends Modal {
     if (this.rec) {
       const t = termInfo(this.plugin, this.rec);
       c.createDiv({ cls: 'hq-form-hint', text: [t.period, t.year].filter(Boolean).join(' · ') });
-      new Setting(c).setName('Status').setDesc('Home and Courses follow the active term. Archived terms keep every record and grade.').addDropdown((d) => { TERM_STATUS.forEach((s) => d.addOption(s, s)); d.setValue(v.status).onChange((s) => (v.status = s)); });
+      new Setting(c).setName('Status').setDesc('Home and Courses follow the term marked Active. Archived terms keep every record and grade.').addDropdown((d) => { TERM_STATUS.forEach((s) => d.addOption(s, s)); d.setValue(v.status).onChange((s) => (v.status = s)); });
     } else {
       if (this.hint) c.createDiv({ cls: 'hq-form-hint', text: this.hint });
       new Setting(c).setName('School year').setDesc(CFG.yearSpans ? `The year it starts, e.g. ${new Date().getFullYear()}` : 'The year').addText((x) => { x.inputEl.type = 'number'; x.setValue(String(v.start)).onChange((s) => { v.start = s; this.preview(); }); window.setTimeout(() => x.inputEl.focus(), 30); });
       new Setting(c).setName('Period').addDropdown((d) => { CFG.termPeriods.forEach((p, i) => d.addOption(String(i), p)); if (CFG.termPeriods.length > 1) d.addOption('year', 'Every period in that school year'); d.setValue(v.key).onChange((s) => { v.key = s; this.preview(); }); });
-      new Setting(c).setName('Make it the active term').setDesc('Home, Overview and new tasks follow the active term. The current one becomes Completed.').addToggle((t) => t.setValue(v.active).onChange((b) => (v.active = b)));
+      new Setting(c).setName('Make this my current term').setDesc('Home and new tasks follow the current term. The one before it is marked completed.').addToggle((t) => t.setValue(v.active).onChange((b) => (v.active = b)));
       this.pv = c.createDiv({ cls: 'hq-form-hint hq-preview' }); this.preview();
     }
     new Setting(c).setName('Classes start').addText((x) => { x.inputEl.type = 'date'; x.setValue(v.start_date).onChange((s) => (v.start_date = s)); });
@@ -2547,6 +3053,8 @@ class TermModal extends Modal {
     this.close();
   }
 }
+// No current term, or its last day has passed: the next one made is probably the current one
+function termOver(plugin) { const a = activeTermRec(plugin), end = a && HQCore.parseDate(a.rec.fm.end); return !a || !!(end && end < HQCore.parseDate(todayStr())) || a.status === 'Completed' || a.status === 'Archived'; }
 async function demoteActive(plugin, keepPath) {
   for (const t of plugin.records.terms) if (t.path !== keepPath && t.fm.status === 'Active') await setFm(plugin, t.path, { status: 'Completed' });
   // A term with no status that is currently the implicit active one gets an explicit status too
@@ -2572,9 +3080,9 @@ class CourseModal extends Modal {
       course_code: f.course_code || '', course_title: f.course_title || '', units: blank(f.units) ? '' : String(f.units),
       term: this.rec ? courseTerm(this.rec) : o.term || viewedTermPath(plugin), status: f.status || 'In progress', official_grade: blank(f.official_grade) ? '' : String(f.official_grade),
       section: f.section || '', room: f.room || '', schedule: f.schedule || '', instructor: f.instructor || '', contact: f.contact || '', consultation: f.consultation || '', meeting_space: f.meeting_space || '', syllabus: f.syllabus || '',
-      cut: HQCore.parseCutoffs(f.cutoffs),
+      cut: HQCore.parseCutoffs(f.cutoffs, grading()), retake: f.retake === true,
       times, absence_limit: blank(f.absence_limit) ? '' : String(f.absence_limit),
-      comps: [{ name: '', weight: '' }], copyFrom: '',
+      comps: [{ name: '', weight: '' }], copyFrom: '', line: '',
     };
   }
   onOpen() { modalBase(this, this.rec ? `Edit ${this.rec.fm.course_code}` : 'Add course'); this.modalEl.addClass('hq-modal-wide'); this.draw(); }
@@ -2585,7 +3093,7 @@ class CourseModal extends Modal {
     const text = (parent, name, key, o = {}) => new Setting(parent).setName(name).setDesc(o.desc || '').addText((x) => { if (o.type) x.inputEl.type = o.type; x.setPlaceholder(o.ph || '').setValue(v[key]).onChange((s) => (v[key] = s)); if (o.focus && firstDraw) window.setTimeout(() => x.inputEl.focus(), 30); });
     text(c, 'Course code', 'course_code', { ph: 'e.g. CS 101', focus: !this.rec });
     text(c, 'Course title', 'course_title', { ph: 'e.g. Introduction to Programming' });
-    text(c, 'Units or credits', 'units', { type: 'number', ph: 'e.g. 3' });
+    text(c, unitWord() === 'unit' ? 'Units' : 'Credits', 'units', { type: 'number', ph: 'e.g. 3', desc: `Needed for your ${avgName()}. Type 0 if the course has none.` });
     new Setting(c).setName('Term').addDropdown((d) => { for (const t of sortedTerms(P).reverse()) d.addOption(t.path, String(t.code).includes(t.period) ? t.code : `${t.code}, ${t.period}`); d.setValue(v.term || '').onChange((s) => (v.term = s)); });
     new Setting(c).setName('Status').addDropdown((d) => { COURSE_STATUS.forEach((s) => d.addOption(s, s)); d.setValue(v.status).onChange((s) => (v.status = s)); });
 
@@ -2598,14 +3106,14 @@ class CourseModal extends Modal {
 
     const g = c.createEl('details', { cls: 'hq-form-sec' }); g.open = !!this.rec;
     const gs = grading();
-    g.createEl('summary', { text: isPctGrading() ? 'Official grade' : 'Grade cutoffs and official grade' });
+    g.createEl('summary', { text: isPctGrading() ? 'Official grade' : 'Grade minimums and official grade' });
     if (!isPctGrading()) {
       const defs = HQCore.cutoffsFor({}, gs);
-      g.createDiv({ cls: 'hq-form-hint', text: `Minimum percentage for each grade, from the syllabus. Blank boxes use the defaults from Settings${defs[0] === null ? ', which are not set' : ''}. No grade is calculated where the cutoffs cannot decide it.` });
+      g.createDiv({ cls: 'hq-form-hint', text: `The lowest percentage for each grade, from the syllabus. ${defs[0] === null ? 'Boxes you leave blank stay unknown, and no grade is shown where that matters.' : 'Blank boxes use your usual minimums where they fit.'}` });
       const cut = g.createDiv({ cls: 'hq-cutoffs' });
       gs.scale.slice(0, -1).forEach((r, i) => {
         const w = cut.createEl('label', { cls: 'hq-cut' }); w.createSpan({ text: r.label });
-        const inp = w.createEl('input', { type: 'number', attr: { step: 'any', 'aria-label': `${r.label} cutoff`, placeholder: defs[i] === null ? '' : String(defs[i]) } });
+        const inp = w.createEl('input', { type: 'number', attr: { step: 'any', 'aria-label': `Lowest percentage for ${r.label}`, placeholder: defs[i] === null ? '' : String(defs[i]) } });
         inp.value = v.cut[r.label] === undefined ? '' : String(v.cut[r.label]);
         if (this.focus === 'cutoffs' && firstDraw && !inp.value && defs[i] === null && !cut.dataset.hqAsk) { cut.dataset.hqAsk = '1'; window.setTimeout(() => { inp.scrollIntoView({ block: 'center' }); inp.focus(); }, 30); }
         inp.addEventListener('input', () => { if (inp.value.trim() === '') delete v.cut[r.label]; else v.cut[r.label] = Number(inp.value); });
@@ -2613,8 +3121,12 @@ class CourseModal extends Modal {
     }
     new Setting(g).setName('Official grade').setDesc('The final grade your school records. It replaces the calculated one.').addText((x) => x.setPlaceholder(isPctGrading() ? 'e.g. 91' : gs.scale.slice(0, 3).map((r) => r.label).join(', ') + '…').setValue(v.official_grade).onChange((s) => (v.official_grade = s.trim())));
 
+    // Offered only when it can matter: another course has this code, or it was already marked
+    const again = v.retake || P.records.courses.some((r) => r !== this.rec && courseKey(r.fm.course_code) && courseKey(r.fm.course_code) === courseKey(v.course_code));
+    if (again) new Setting(g).setName('This is a retake').setDesc(`You took ${v.course_code || 'this course'} before. Settings decides which attempts count in your overall ${avgName()}.`).addToggle((t) => t.setValue(v.retake).onChange((b) => { v.retake = b; }));
+
     if (!this.rec) this.drawComponents(c);
-    else c.createDiv({ cls: 'hq-form-hint', text: 'Grade components and assessments are edited in the course\'s grading table.' });
+    else c.createDiv({ cls: 'hq-form-hint', text: 'Change the parts of the grade and their weights on the course itself, with Edit weights.' });
     formFoot(this, c, this.rec ? 'Save course' : 'Add course', this.rec ? { del: () => deleteCourse(P, this.rec, () => this.close()), delLabel: 'Delete course' } : {});
   }
   // Class times and the absence limit
@@ -2659,27 +3171,31 @@ class CourseModal extends Modal {
   drawComponents(c) {
     const v = this.v, P = this.plugin;
     const sec = c.createEl('details', { cls: 'hq-form-sec' }); sec.open = true;
-    sec.createEl('summary', { text: 'Grade components' });
+    sec.createEl('summary', { text: 'What makes up the grade' });
     const others = P.records.courses.filter((r) => compsOf(P, r.path).length);
-    if (others.length) new Setting(sec).setName('Start from').setDesc('Copy components from a course').addDropdown((d) => {
+    if (others.length) new Setting(sec).setName('Start from').setDesc('Copy the parts of another course').addDropdown((d) => {
       d.addOption('', 'Blank');
       for (const r of others.sort((a, b) => String(a.fm.course_code).localeCompare(String(b.fm.course_code)))) d.addOption(r.path, `${r.fm.course_code} · ${(termInfo(P, P.records.terms.find((t) => t.path === courseTerm(r)) || { fm: {}, path: '' }).code) || ''}`);
       d.setValue(v.copyFrom).onChange((s) => { v.copyFrom = s; if (s) v.comps = compsOf(P, s).map((g) => ({ name: compShort(g), weight: pctText(g.fm.weight) })); this.draw(); });
     });
+    // The quickest way in: one line, as syllabi write it
+    const paste = new Setting(sec).setName('Type or paste them').setDesc('For example: Quizzes 20, Midterm 30, Finals 50').addText((x) => { x.inputEl.addClass('hq-wide-in'); x.setValue(v.line).onChange((s) => (v.line = s));
+      const fill = () => { const w = HQCore.parseWeights(v.line); if (!v.line.trim()) return; if (w.problems.length) { paste.setDesc(w.problems[0]); return; } v.comps = w.parts.map((p) => ({ name: p.name, weight: String(p.weight) })); v.line = ''; this.draw(); };
+      x.inputEl.addEventListener('change', fill); });
     const box = sec.createDiv({ cls: 'hq-comp-rows' });
-    const head = box.createDiv({ cls: 'hq-comp-row is-head' }); head.createSpan({ text: 'Component' }); head.createSpan({ text: 'Weight %' }); head.createSpan();
+    const head = box.createDiv({ cls: 'hq-comp-row is-head' }); head.createSpan({ text: 'Part' }); head.createSpan({ text: 'Weight %' }); head.createSpan();
     const total = sec.createDiv({ cls: 'hq-form-hint' });
-    const sumUp = () => { const s = v.comps.reduce((a, x) => a + (Number(x.weight) || 0), 0); total.setText('Each item in a component counts equally. ' + (v.comps.some((x) => x.name.trim()) ? `Weights add up to ${Math.round(s * 1000) / 1000}%` + (Math.abs(s - 100) > 0.001 ? ', not 100%. That is fine while the syllabus is incomplete.' : '.') : 'Add the components from the syllabus, e.g. Quizzes 20, Midterms 25, Finals 30. You can also add them later.')); };
+    const sumUp = () => { const s = v.comps.reduce((a, x) => a + (Number(x.weight) || 0), 0); total.setText('Items in the same part count equally. ' + (v.comps.some((x) => x.name.trim()) ? `Weights add up to ${Math.round(s * 1000) / 1000}%` + (Math.abs(s - 100) > 0.001 ? ', not 100%. That is fine while the syllabus is incomplete.' : '.') : 'You can also add these later.')); };
     v.comps.forEach((row, idx) => {
       const r = box.createDiv({ cls: 'hq-comp-row' });
-      const n = r.createEl('input', { type: 'text', attr: { placeholder: 'e.g. Quizzes', 'aria-label': 'Component name' } }); n.value = row.name;
+      const n = r.createEl('input', { type: 'text', attr: { placeholder: 'e.g. Quizzes', 'aria-label': 'Part of the grade' } }); n.value = row.name;
       n.addEventListener('input', () => { row.name = n.value; sumUp(); });
       const w = r.createEl('input', { type: 'number', attr: { step: 'any', placeholder: '20', 'aria-label': 'Weight percent' } }); w.value = row.weight;
       w.addEventListener('input', () => { row.weight = w.value; sumUp(); });
       w.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && idx === v.comps.length - 1) { e.preventDefault(); e.stopPropagation(); v.comps.push({ name: '', weight: '' }); this.draw(); window.setTimeout(() => { const ins = this.contentEl.querySelectorAll('.hq-comp-row input[type=text]'); ins[ins.length - 1].focus(); }, 0); } });
-      iconBtn(r, 'x', 'Remove component', () => { v.comps.splice(idx, 1); if (!v.comps.length) v.comps.push({ name: '', weight: '' }); this.draw(); });
+      iconBtn(r, 'x', 'Remove this part', () => { v.comps.splice(idx, 1); if (!v.comps.length) v.comps.push({ name: '', weight: '' }); this.draw(); });
     });
-    const add = sec.createEl('button', { cls: 'hq-link-btn', text: 'Add component' });
+    const add = sec.createEl('button', { cls: 'hq-link-btn', text: 'Add another part' });
     add.addEventListener('click', () => { v.comps.push({ name: '', weight: '' }); this.draw(); window.setTimeout(() => { const ins = this.contentEl.querySelectorAll('.hq-comp-row input[type=text]'); if (ins.length) ins[ins.length - 1].focus(); }, 0); });
     sumUp();
   }
@@ -2688,7 +3204,7 @@ class CourseModal extends Modal {
     const P = this.plugin, v = this.v, R = P.records;
     const code = v.course_code.trim().replace(/\s+/g, ' ');
     if (!code) { this.msg.setText('Enter the course code.'); return; }
-    if (v.units !== '' && !(Number(v.units) >= 0)) { this.msg.setText('Units must be a number.'); return; }
+    if (v.units !== '' && !(Number(v.units) >= 0)) { this.msg.setText(`${unitWord() === 'unit' ? 'Units' : 'Credits'} must be a number.`); return; }
     if (!v.term) { this.msg.setText('Pick a term. Create one first if the list is empty.'); return; }
     const termRec = R.terms.find((t) => t.path === v.term);
     const clash = R.courses.find((r) => r !== this.rec && courseTerm(r) === v.term && String(r.fm.course_code).toUpperCase() === code.toUpperCase());
@@ -2696,17 +3212,22 @@ class CourseModal extends Modal {
     const comps = this.rec ? [] : v.comps.filter((x) => x.name.trim());
     for (const x of comps) if (x.weight !== '' && !(Number(x.weight) >= 0)) { this.msg.setText(`Weight for ${x.name} must be a number.`); return; }
     const names = comps.map((x) => x.name.trim().toUpperCase());
-    if (new Set(names).size !== names.length) { this.msg.setText('Two components have the same name.'); return; }
+    if (new Set(names).size !== names.length) { this.msg.setText('Two parts have the same name.'); return; }
     const times = this.timeLines(); if (times.error) { this.msg.setText(times.error); return; }
     if (v.absence_limit !== '' && !(Number(v.absence_limit) >= 0)) { this.msg.setText('The absence limit must be a number.'); return; }
     const order = (k) => { const i = grading().scale.findIndex((r) => r.label === k); return i < 0 ? 999 : i; };
     const cutText = Object.keys(v.cut).filter((k) => isFinite(v.cut[k])).sort((a, b) => order(a) - order(b)).map((k) => `${k} ${v.cut[k]}`).join(', ');
+    // Minimums that contradict each other would give a wrong grade without a word, so they are not saved
+    const cutBad = HQCore.cutoffProblems(cutText, grading()); if (cutBad.length) { this.msg.setText(cutBad[0]); return; }
+    const og = v.official_grade, val = HQCore.gradeValue(og, grading());
+    if (og && !val.counts && !val.dropped && !knownMark(og) && this.sureOf !== og) { this.sureOf = og; this.msg.setText(`"${og}" is not on your grading scale, so it will not count in your ${avgName()}. Fix it, or save again to keep it.`); return; }
     const fields = [
       ['course_code', code], ['course_title', v.course_title.trim() || null], ['term', lk(termRec.path, termRec.fm.term)], ['units', numOrNull(v.units)], ['status', v.status], ['official_grade', v.official_grade || null], ['cutoffs', cutText || null],
       ['section', v.section.trim() || null], ['room', v.room.trim() || null], ['instructor', v.instructor.trim() || null], ['contact', v.contact.trim() || null], ['consultation', v.consultation.trim() || null],
       ['schedule', v.schedule.trim() || null], ['syllabus', v.syllabus.trim() || null], ['meeting_space', v.meeting_space.trim() || null],
     ];
     // Only written when used, so courses without them keep the properties they have
+    if (v.retake || (this.rec && 'retake' in this.rec.fm)) fields.push(['retake', v.retake || null]);
     if (times.lines.length || (this.rec && 'class_times' in this.rec.fm)) fields.push(['class_times', times.lines.length ? times.lines : null]);
     if (v.absence_limit !== '' || (this.rec && 'absence_limit' in this.rec.fm)) fields.push(['absence_limit', numOrNull(v.absence_limit)]);
     if (this.rec) {
@@ -2720,12 +3241,15 @@ class CourseModal extends Modal {
     // New course file: the code, or "code (term)" if another term already uses that name
     const name = fileOf(P, `${DB.courses}/${fileSafe(code)}.md`) ? `${code} (${termRec.fm.term})` : code;
     const f = await P.createRecord(DB.courses, name, fields);
-    await appendBody(P, f, '\n## Grade components\n\n![[Grade Components.base#This course]]\n\n## Tasks\n\n![[Tasks.base#This course]]\n\n## Notes\n');
+    await appendBody(P, f, COURSE_BODY);
     for (const x of comps) await createComponent(P, f.path, code, x.name.trim(), x.weight === '' ? null : Number(x.weight) / 100);
     store.set('view-term', termRec.path); store.set('view-course', f.path);
-    new Notice(`Added ${code}${comps.length ? ` with ${comps.length} components` : ''}`); this.close();
+    new Notice(`Added ${code}${comps.length ? ` with ${plural(comps.length, 'part')}` : ''}`); this.close();
   }
 }
+const courseKey = (code) => String(code || '').toUpperCase().replace(/[\s-]+/g, '');
+// INC, P, W and the marks listed in Settings: not a number, but not a mistake
+const knownMark = (g) => !!(HQCore.markFor(g, grading()) || HQCore.COMMON_MARKS[String(g).trim().toUpperCase()]);
 async function createComponent(P, coursePath, code, name, weight) {
   const label = `${code} · ${name}`;
   const f = await P.createRecord(DB.components, label, [['component', label], ['course', lk(coursePath, code)], ['weight', weight === null || isNaN(weight) ? null : Math.round(weight * 1e6) / 1e6]]);
@@ -2753,7 +3277,7 @@ async function renameComponent(P, g, name) {
   if (!name || name === compShort(g)) return;
   const course = P.records.courses.find((c) => c.path === first(g.fm.course));
   const code = course ? course.fm.course_code : '';
-  if (compsOf(P, first(g.fm.course)).some((x) => x !== g && compShort(x).toUpperCase() === name.toUpperCase())) { new Notice(`${code} already has a component called ${name}.`); rerender(P); return; }
+  if (compsOf(P, first(g.fm.course)).some((x) => x !== g && compShort(x).toUpperCase() === name.toUpperCase())) { new Notice(`${code} already has a part called ${name}.`); rerender(P); return; }
   const label = code ? `${code} · ${name}` : name;
   let path = g.path; const file = fileOf(P, g.path), tasks = P.records.tasks.filter((x) => first(x.fm.component) === g.path);
   const np = normalizePath(`${DB.components}/${fileSafe(label)}.md`);
@@ -2766,7 +3290,7 @@ function deleteCourse(P, rec, after) {
   const tasks = tasksOf(P, rec.path);
   new ConfirmModal(P, {
     title: `Delete ${rec.fm.course_code}?`, danger: true, confirm: `Delete course${comps.length + tasks.length ? ` and ${comps.length + tasks.length} linked notes` : ''}`,
-    body: [`This moves the course note, its ${comps.length} grade components and ${tasks.length} assessments to the trash. Its grade drops out of the term ${avgName()}.`, 'If the term is over, keep the course and archive the term instead.'],
+    body: [`This moves the course note, its ${plural(comps.length, 'part')} and ${plural(tasks.length, 'score')} to the trash. Its grade drops out of the term ${avgName()}.`, 'If the term is over, keep the course and archive the term instead.'],
     list: tasks.map((t) => t.fm.title || baseName(t.path)),
     note: 'Recoverable from the trash',
     run: async () => { const n = await trash(P, [...tasks.map((t) => t.path), ...comps.map((g) => g.path), rec.path]); store.set('view-course', null); new Notice(`Moved ${n} notes to the trash`); if (after) after(); },
@@ -2810,11 +3334,11 @@ function addCourse(p) {
 }
 ACTIONS.course = ['Add course', 'plus', addCourse];
 ACTIONS.semester = ['New term', 'calendar-plus', (p) => new TermModal(p).open()];
-ACTIONS.assessment = ['Add assessment', 'plus', (p) => new AssessmentModal(p, { course: store.get('view-course') }).open()];
+ACTIONS.assessment = ['Add graded work', 'plus', (p) => new AssessmentModal(p, { course: store.get('view-course') }).open()];
 function registerManage(plugin) {
   plugin.addCommand({ id: 'add-course', name: 'Add course', callback: () => addCourse(plugin) });
   plugin.addCommand({ id: 'new-term', name: 'New term', callback: () => new TermModal(plugin).open() });
-  plugin.addCommand({ id: 'add-assessment', name: 'Add assessment', callback: () => new AssessmentModal(plugin, { course: store.get('view-course') }).open() });
+  plugin.addCommand({ id: 'add-assessment', name: 'Add graded work', callback: () => new AssessmentModal(plugin, { course: store.get('view-course') }).open() });
   plugin.addCommand({ id: 'open-courses', name: 'Open Courses', callback: () => plugin.open('Academics/Courses.md') });
   plugin.addCommand({ id: 'export-csv', name: 'Export all data as CSV', callback: () => exportCSV(plugin, Object.keys(CSV_NAMES)) });
 }
@@ -2864,7 +3388,7 @@ function termClock(plugin, today) {
   const fm = rec.rec.fm, start = fm.start ? HQCore.parseDate(String(fm.start)) : null, end = fm.end ? HQCore.parseDate(String(fm.end)) : null;
   const out = { code: rec.code, path: rec.path, start, end };
   if (end) out.left = Math.round((end - today) / DAY_MS);
-  if (start && today >= start) out.week = Math.floor((today - start) / (7 * DAY_MS)) + 1;
+  if (start && today >= start) out.week = Math.floor(HQCore.dayDiff(today, start) / 7) + 1;
   return out;
 }
 // How much of these courses' grades is settled, by units, from 0 to 1. An official grade settles all of it.
@@ -2877,7 +3401,7 @@ function termScored(plugin, cs) {
 function avgSource(plugin, t) {
   const cs = coursesIn(plugin, t.path).filter((c) => c.fm.status !== 'Withdrawn');
   const off = cs.filter((c) => !blank(c.fm.official_grade)).length;
-  return off === cs.length ? 'Official' : off ? 'Partly official' : termScored(plugin, cs) > 0.999 ? 'Calculated' : 'Projected';
+  return off === cs.length ? 'Official' : off ? 'Partly official' : termScored(plugin, cs) > 0.999 ? 'Calculated' : 'So far';
 }
 // How much of the course grade one task carries, as a number of percent, or null when it is not known
 function gradeShare(res, t) { const w = parseFloat((res.fields.get(t.path) || {}).weighting); return isFinite(w) && w > 0 ? w : null; }
@@ -2924,6 +3448,7 @@ function termRuler(plugin, res, parent, today) {
   for (let w = 1; w <= weeks; w += step) { const mid = ((w - 0.5) * 7) / span * 100; if (mid > 100) break; wk.createSpan({ cls: Math.floor((w - 1) / step) % 2 ? 'is-odd' : '', text: String(w) }).style.left = `${mid.toFixed(2)}%`; }
   const left = c.left > 1 ? `${c.left} days left.` : c.left === 1 ? 'The last day of term is tomorrow.' : c.left === 0 ? 'Last day of term.' : 'The term has ended.';
   const wait = Math.round((c.start - today) / DAY_MS);
+  if (c.left < 0) { const e = el.createDiv({ cls: 'hq-cap' }); e.appendText('The term has ended. '); e.createEl('button', { cls: 'hq-link-btn', text: 'Enter final grades' }).addEventListener('click', () => new FinalGradesModal(plugin, activeTermRec(plugin)).open()); e.appendText(' or '); e.createEl('button', { cls: 'hq-link-btn', text: 'start your next term' }).addEventListener('click', () => new TermModal(plugin).open()); return; }
   el.createDiv({ cls: 'hq-cap', text: `${items.length ? 'Taller is worth more of the grade. ' : 'Dated class work will appear here. '}${wait > 0 ? `Classes start in ${plural(wait, 'day')}.` : left}` });
 }
 
@@ -2931,7 +3456,7 @@ function termRuler(plugin, res, parent, today) {
 function todayClasses(plugin, side) {
   const R = plugin.records, mine = R.courses.filter((c) => inActiveTerm(plugin, c) && c.fm.status !== 'Withdrawn');
   if (!mine.length) return;
-  const sec = side.createEl('section', { cls: 'hq-group' });
+  const sec = side.createEl('section', { cls: 'hq-group hq-today' });
   if (!mine.some((c) => HQCore.parseMeetings(c.fm.class_times).meetings.length)) {
     const b = sec.createEl('button', { cls: 'hq-link-btn', text: 'Add class times' });
     b.addEventListener('click', () => plugin.open('Academics/Courses.md')); return;
@@ -2967,28 +3492,28 @@ function termStanding(plugin, res, side) {
   const sec = side.createEl('section', { cls: 'hq-group' });
   const honors = honorsOn() && t.average !== null ? t.honors || null : null;
   const h = head(sec, t.average === null ? `Term ${avgName()}` : `Term ${avgName()} ${fmtAvg(t.average)}`);
-  h.createSpan({ cls: 'hq-h-note hq-h-end', text: t.average === null ? 'no grades yet' : [honors, avgSource(plugin, t).toLowerCase(), t.graded_units < t.total_units ? `${t.graded_units} of ${plural(t.total_units, 'unit')}` : null].filter(Boolean).join(', ') });
+  h.createSpan({ cls: 'hq-h-note hq-h-end', text: t.average === null ? 'no grades yet' : [honors, avgSource(plugin, t).toLowerCase(), t.graded_units < t.total_units ? `${t.graded_units} of ${units(t.total_units)}` : avgSource(plugin, t) === 'So far' ? `from ${sharePct(termScored(plugin, cs))} of the work` : null].filter(Boolean).join(', ') });
   for (const c of cs) {
     const f = res.fields.get(c.path) || {}, r = sec.createEl('a', { cls: 'hq-std', href: '#' });
     courseDot(r, c.fm.course_code || baseName(c.path), c.path);
     r.createEl('b', { cls: isFail(f.final_grade) ? 'hq-bad' : '', text: gradeNow(f) });
     r.addEventListener('click', (e) => { e.preventDefault(); openCourse(plugin, c.path); });
   }
-  if (cs.length > 1) noteLink(plugin, sec.createDiv({ cls: 'hq-cap' }), 'Compare courses', 'Academics/Academics.md');
+  if (cs.length > 1 || degreeState(plugin, res).recorded) noteLink(plugin, sec.createDiv({ cls: 'hq-cap' }), 'Progress', 'Academics/Academics.md');
 }
 
 RENDER.home = function (el, plugin, res) {
   const R = plugin.records, today = HQCore.parseDate(todayStr());
   // A new, empty vault: one way forward instead of a page of zeros
   if (!R.terms.length && !R.courses.length && !R.accounts.length) {
-    emptyState(el, 'Setup picks your grading system and currency, then creates your first term, course and account.', ['Open setup', () => new SetupModal(plugin).open()]);
+    emptyState(el, 'Say how your school grades and add one course. You can see where you stand with your first score.', ['Start', () => new SetupModal(plugin).open()]);
     const alt = el.createDiv({ cls: 'hq-setup-alt' }); alt.appendText('Or look around first: ');
     const b = alt.createEl('button', { cls: 'hq-link-btn', text: 'load sample data' }); b.addEventListener('click', () => loadSample(plugin));
     pageEnd(plugin, el); return;
   }
   termRuler(plugin, res, el, today);
   urgentLines(plugin, el, res, null);
-  const cols = el.createDiv({ cls: 'hq-cols' });
+  const cols = el.createDiv({ cls: 'hq-cols is-home' });
   const main = cols.createDiv({ cls: 'hq-col-main' }), side = cols.createDiv({ cls: 'hq-col-side' });
   dueNext(plugin, res, main, today);
   reviewPointer(plugin, main, res);
@@ -3103,7 +3628,7 @@ RENDER.taskboard = function (el, plugin, res) {
   };
   // Finished work without a score, newest first, one run per course. It is a job for now, so it comes before what is weeks away.
   if (wait.length) {
-    const s = main.createEl('section', { cls: 'hq-group hq-scores' }); head(s, 'Scores to enter', { count: wait.length }); byCourse(s, wait);
+    const s = main.createEl('section', { cls: 'hq-group hq-scores' }); head(s, 'Waiting for a score', { count: wait.length }); byCourse(s, wait);
     if (plugin.scoresWanted > Date.now()) { 
       // Obsidian focuses the page itself once it has opened, so the score is asked for again after that
       const show = () => { if (!s.isConnected || !plugin.scoresWanted || s.contains(document.activeElement)) return; s.scrollIntoView({ block: 'start' }); const i = s.querySelector('.hq-score-cell'); if (i && !plugin.app.isMobile) i.focus({ preventScroll: true }); };
@@ -3279,7 +3804,7 @@ class TaskModal extends Modal {
     new Setting(c).setName('Due date').addText((x) => { x.inputEl.type = 'date'; x.setValue(v.date).onChange((s) => (v.date = s)); });
     if (v.course && !todo) {
       const comps = R.components.filter((g) => (g.fm.course || []).includes(v.course));
-      new Setting(c).setName('Grade component').setDesc('Only work in a component counts toward the grade').addDropdown((dd) => { if (comps.length) dd.addOption('?', 'Choose'); dd.addOption('', 'None (not graded)'); for (const [r, l] of options(comps, 'component')) dd.addOption(r.path, `${l}${r.fm.weight ? ' (' + Math.round(r.fm.weight * 1000) / 10 + '%)' : ''}`); dd.setValue(v.component || (comps.length && !v.ungraded ? '?' : '')).onChange((s) => { v.component = s && s !== '?' ? s : null; v.ungraded = s === ''; }); });
+      new Setting(c).setName('Counts in').setDesc('Which part of the grade').addDropdown((dd) => { if (comps.length) dd.addOption('?', 'Choose'); dd.addOption('', 'Nothing, it is not graded'); for (const [r, l] of options(comps, 'component')) dd.addOption(r.path, `${l}${r.fm.weight ? ' (' + Math.round(r.fm.weight * 1000) / 10 + '%)' : ''}`); dd.setValue(v.component || (comps.length && !v.ungraded ? '?' : '')).onChange((s) => { v.component = s && s !== '?' ? s : null; v.ungraded = s === ''; }); });
       if (CFG.submissionTypes.length) new Setting(c).setName('Submission').addDropdown((dd) => { dd.addOption('', '–'); for (const s of CFG.submissionTypes) dd.addOption(s, s); dd.setValue(v.submission).onChange((s) => (v.submission = s)); });
       new Setting(c).setName('Score').setDesc('Leave blank until it is graded').addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = 'any'; x.inputEl.setAttr('aria-label', 'Score'); x.setPlaceholder('score').setValue(v.raw).onChange((s) => (v.raw = s)); }).addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = 'any'; x.inputEl.setAttr('aria-label', 'Out of'); x.setPlaceholder('out of').setValue(v.total).onChange((s) => (v.total = s)); });
       new Setting(c).setName('Done').addToggle((t) => t.setValue(v.done).onChange((b) => { v.done = b; v.setDone = true; }));
@@ -3295,7 +3820,7 @@ class TaskModal extends Modal {
     else {
       const course = R.courses.find((r) => r.path === v.course), comp = R.components.find((r) => r.path === v.component);
       // Left out of the grade only when that was chosen, never because the field was missed
-      if (!comp && !v.ungraded && compsOf(this.plugin, v.course).length) { this.msg.setText('Pick a grade component, or None if it is not graded.'); return; }
+      if (!comp && !v.ungraded && compsOf(this.plugin, v.course).length) { this.msg.setText('Choose which part of the grade it counts in, or that it is not graded.'); return; }
       if (v.raw !== '' && !v.setDone) v.done = true;
       await this.plugin.createRecord(DB.tasks, `${v.date ? v.date + ' ' : ''}${v.title.trim()}`, [
         ['title', v.title.trim()], ['date', v.date || null],
@@ -3319,7 +3844,7 @@ class AssessmentModal extends Modal {
     const f = this.rec ? this.rec.fm : {};
     this.v = { title: f.title || '', course: this.rec ? first(f.course) : o.course && plugin.records.courses.some((r) => r.path === o.course && onOffer(plugin, r)) ? o.course : null, component: this.rec ? first(f.component) : o.component || null, date: f.date || '', submission: f.submission || '', raw: blank(f.raw_score) ? '' : String(f.raw_score), total: blank(f.total_score) ? '' : String(f.total_score), done: f.done === true, remarks: f.remarks || '' };
   }
-  onOpen() { modalBase(this, this.rec ? 'Edit assessment' : 'Add assessment'); this.draw(); }
+  onOpen() { modalBase(this, this.rec ? 'Edit task' : 'Add graded work'); this.draw(); }
   draw() {
     const c = this.contentEl; c.empty(); const v = this.v, P = this.plugin;
     const firstDraw = !this.drawn; this.drawn = true;
@@ -3330,23 +3855,23 @@ class AssessmentModal extends Modal {
       for (const [r, l] of options(list, 'course_code')) d.addOption(r.path, l);
       d.setValue(v.course || '').onChange((s) => { v.course = s || null; v.component = null; v.ungraded = false; this.draw(); });
     });
-    new Setting(c).setName('Grade component').setDesc(v.course ? 'Only work in a component counts toward the grade' : 'Pick a course first').addDropdown((d) => { const cs = v.course ? compsOf(P, v.course) : [], ask = !this.rec && cs.length > 0; if (ask) d.addOption('?', 'Choose'); d.addOption('', 'None (not graded)'); for (const g of cs) d.addOption(g.path, `${compShort(g)}${blank(g.fm.weight) ? '' : ' · ' + pctText(g.fm.weight) + '%'}`); d.setValue(v.component || (ask && !v.ungraded ? '?' : '')).onChange((s) => { v.component = s && s !== '?' ? s : null; v.ungraded = s === ''; }); });
+    new Setting(c).setName('Counts in').setDesc('Which part of the grade').addDropdown((d) => { const cs = v.course ? compsOf(P, v.course) : [], ask = !this.rec && cs.length > 0; if (!v.course) { d.addOption('', 'Pick a course first'); d.setDisabled(true); return; } if (ask) d.addOption('?', 'Choose'); d.addOption('', 'Nothing, it is not graded'); for (const g of cs) d.addOption(g.path, `${compShort(g)}${blank(g.fm.weight) ? '' : ' · ' + pctText(g.fm.weight) + '%'}`); d.setValue(v.component || (ask && !v.ungraded ? '?' : '')).onChange((s) => { v.component = s && s !== '?' ? s : null; v.ungraded = s === ''; }); });
     new Setting(c).setName('Date').addText((x) => { x.inputEl.type = 'date'; x.setValue(v.date).onChange((s) => (v.date = s)); });
     new Setting(c).setName('Score').setDesc('Leave blank until it is graded. A blank score never counts as zero.').addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = 'any'; x.setPlaceholder('–').setValue(v.raw).onChange((s) => (v.raw = s)); });
     new Setting(c).setName('Out of').addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = 'any'; x.setPlaceholder('e.g. 20').setValue(v.total).onChange((s) => (v.total = s)); });
     if (CFG.submissionTypes.length || v.submission) new Setting(c).setName('Submission').addDropdown((d) => { d.addOption('', '–'); for (const s of new Set(CFG.submissionTypes.concat([v.submission]).filter(Boolean))) d.addOption(s, s); d.setValue(v.submission).onChange((s) => (v.submission = s)); });
     new Setting(c).setName('Done').addToggle((t) => t.setValue(v.done).onChange((b) => { v.done = b; v.setDone = true; }));
     new Setting(c).setName('Remarks').addTextArea((x) => { x.setValue(v.remarks).onChange((s) => (v.remarks = s)); x.inputEl.rows = 2; });
-    formFoot(this, c, this.rec ? 'Save' : 'Add assessment', this.rec ? { del: () => { this.close(); deleteAssessments(P, [this.rec]); } } : { again: true });
+    formFoot(this, c, this.rec ? 'Save' : 'Add', this.rec ? { del: () => { this.close(); deleteAssessments(P, [this.rec]); } } : { again: true });
   }
   // A new assessment never drops out of the grade unnoticed: with components to choose from, one has to be picked
   mustPick() { return !this.rec && !this.v.component && !this.v.ungraded && compsOf(this.plugin, this.v.course).length > 0; }
   save(again) { return guardedSave(this, again); }
   async _save(again) {
     const P = this.plugin, v = this.v, R = P.records;
-    if (!v.title.trim()) { this.msg.setText('Give the assessment a name.'); return; }
+    if (!v.title.trim()) { this.msg.setText('Give it a name.'); return; }
     if (!v.course) { this.msg.setText('Pick a course.'); return; }
-    if (this.mustPick()) { this.msg.setText('Pick a grade component, or None if it is not graded.'); return; }
+    if (this.mustPick()) { this.msg.setText('Choose which part of the grade it counts in, or that it is not graded.'); return; }
     const raw = numOrNull(v.raw), tot = numOrNull(v.total);
     if (v.raw !== '' && raw === null) { this.msg.setText('The score must be a number.'); return; }
     if (v.total !== '' && !(tot > 0)) { this.msg.setText('"Out of" must be a number greater than zero.'); return; }
@@ -3363,7 +3888,7 @@ class AssessmentModal extends Modal {
 }
 function deleteAssessments(P, recs) {
   new ConfirmModal(P, {
-    title: recs.length === 1 ? `Delete "${recs[0].fm.title || baseName(recs[0].path)}"?` : `Delete ${recs.length} assessments?`, danger: true, confirm: 'Delete',
+    title: recs.length === 1 ? `Delete "${recs[0].fm.title || baseName(recs[0].path)}"?` : `Delete ${recs.length} items?`, danger: true, confirm: 'Delete',
     body: 'The note moves to the trash. Grades recalculate without it.', list: recs.length > 1 ? recs.map((t) => t.fm.title || baseName(t.path)) : [], note: 'Recoverable from the trash',
     run: async () => { const n = await trash(P, recs.map((r) => r.path)); new Notice(`Moved ${n} ${n === 1 ? 'note' : 'notes'} to the trash`); },
   }).open();
@@ -3372,7 +3897,7 @@ function deleteAssessments(P, recs) {
 // Paste rows from a spreadsheet: one assessment per line.
 class PasteModal extends Modal {
   constructor(plugin, course, comp) { super(plugin.app); this.plugin = plugin; this.course = course; this.comp = comp; this.text = ''; }
-  onOpen() { modalBase(this, `Paste assessments into ${this.comp ? compShort(this.comp) : this.course.fm.course_code}`); this.draw(); }
+  onOpen() { modalBase(this, `Paste scores into ${this.comp ? compShort(this.comp) : this.course.fm.course_code}`); this.draw(); }
   parse() {
     const out = [], bad = [];
     for (const line of this.text.split(/\r?\n/)) {
@@ -3403,7 +3928,7 @@ class PasteModal extends Modal {
     if (!out.length) { this.msg.setText('No rows to add.'); return; }
     if (bad.length) { this.msg.setText('Fix or remove the lines that were not understood first.'); return; }
     for (const r of out) await P.createRecord(DB.tasks, `${r.date ? r.date + ' ' : ''}${r.name}`, [['title', r.name], ['date', r.date], ['course', lk(this.course.path, this.course.fm.course_code)], ['component', this.comp ? lk(this.comp.path, this.comp.fm.component) : null], ['submission', null], ['done', r.raw !== null], ['raw_score', r.raw], ['total_score', r.total], ['allDay', true]]);
-    new Notice(`Added ${out.length} assessments`); this.close();
+    new Notice(`Added ${plural(out.length, 'item')}`); this.close();
   }
 }
 // =====================================================================
@@ -3465,7 +3990,7 @@ function moneyState(plugin, res) {
       out.sum = day.left === 0 && day.billsDue > 0 ? `${money(day.free)} free, all of it needed for bills.` : `${money(day.free)} free${bills}, over ${plural(day.days, 'day')}.`;
     }
   } else {
-    out.bad = d.free_to_spend < 0; out.big = money(d.free_to_spend); out.unit = 'free to spend';
+    out.bad = d.free_to_spend < 0; out.big = money(d.free_to_spend); out.unit = d.set_aside > 0.004 ? 'not set aside' : 'in your accounts';
     out.sum = day.why === 'passed' ? `Your allowance date, ${shortDate(HQCore.parseDate(fm.next_allowance), today, { plain: true })}, has arrived or passed.` : '';
   }
   return out;
@@ -3494,7 +4019,7 @@ function datedLater(plugin) {
 // Draws the lead figure, the ways to log a usual expense, and when money was last logged
 function moneyLead(plugin, res, parent, opt = {}) {
   const st = moneyState(plugin, res);
-  bigFigure(parent, st.big, st.unit, opt.full ? st.sum.replace(' free', ' free to spend') : st.sum, st.bad);
+  bigFigure(parent, st.big, st.unit, st.sum, st.bad);
   if (opt.under) parent.createDiv({ cls: 'hq-cap' + (opt.underBad ? ' hq-bad' : ''), text: opt.under });
   if (!st.dated) allowanceLink(plugin, parent, st.day.why === 'passed' ? 'Set the next date' : 'Set your next allowance');
   else if (opt.full) allowanceLink(plugin, parent, 'Change allowance date');
@@ -3514,6 +4039,14 @@ function moneyLead(plugin, res, parent, opt = {}) {
 }
 // The Money block on Home, inside a section that already has its heading
 function moneyToday(plugin, res, parent) { moneyLead(plugin, res, parent); }
+
+// "224.80 left for Food this month.", the one thing worth knowing right after spending. Nothing without a limit.
+function limitLeft(plugin, path, amount, date) {
+  const c = path && plugin.records.categories.find((x) => x.path === path), lim = c && Number(c.fm.monthly_limit) || 0;
+  if (!(lim > 0) || String(date).slice(0, 7) !== todayStr().slice(0, 7)) return '';
+  const left = Math.round((lim - ((plugin.result.fields.get(path) || {}).spent_this_month || 0) - amount) * 100) / 100, name = c.fm.category || baseName(path);
+  return left < 0 ? ` ${money(-left)} over the ${name} limit this month.` : ` ${money(left)} left for ${name} this month.`;
+}
 
 // ---------- one-tap repeat expenses ----------
 // Bills have their own button, and an expense whose account or category is gone cannot be logged again
@@ -3672,7 +4205,7 @@ RENDER['finance-home'] = function (el, plugin, res, opts, ctx) {
     const f = F.get(a.path) || {}, owed = a.fm.kind === 'Receivable';
     const r = al.createDiv({ cls: 'hq-kv-row hq-clickable' + (owed ? ' is-owed' : '') });
     r.createSpan({ cls: 'hq-kv-k', text: a.fm.account || a.file.basename });
-    r.createSpan({ cls: 'hq-kv-m' + ((f.free_to_spend || 0) < -0.004 && !owed ? ' hq-bad' : ''), text: owed ? 'owed to you' : (f.in_savings_goals || 0) > 0.004 ? `${money(f.free_to_spend)} free` : '' });
+    r.createSpan({ cls: 'hq-kv-m' + ((f.free_to_spend || 0) < -0.004 && !owed ? ' hq-bad' : ''), text: owed ? 'owed to you' : (f.in_savings_goals || 0) > 0.004 ? `${money(f.free_to_spend)} not in goals` : '' });
     r.createSpan({ cls: 'hq-kv-v' + (f.current_balance < 0 ? ' hq-bad' : ''), text: money(f.current_balance) });
     rowLink(plugin, r, a.path, () => showTxns(plugin, { account: a.path }), 'Show its transactions');
   }
@@ -3771,12 +4304,12 @@ RENDER.accounts = function (el, plugin, res) {
   const list = R.accounts.map((a) => ({ a, f: F.get(a.path) || {} })).sort((x, y) => (x.a.fm.kind === 'Receivable') - (y.a.fm.kind === 'Receivable') || (y.f.current_balance || 0) - (x.f.current_balance || 0));
   if (!list.length) { emptyState(el, 'No accounts yet. Add the places your money is: a wallet, a bank, an e-wallet.', ['Add account', () => new AccountModal(plugin).open()]); return; }
   const have = d.total_position - d.receivables;
-  bigFigure(el, money(have), 'in your accounts', `${money(d.free_to_spend)} free to spend, ${money(d.set_aside)} set aside in goals.${Math.abs(d.receivables) > 0.004 ? ` ${money(d.receivables)} owed to you is not counted.` : ''}`, have < 0);
+  bigFigure(el, money(have), 'in your accounts', `${money(d.set_aside)} of it is set aside in goals, ${money(d.free_to_spend)} is not.${Math.abs(d.receivables) > 0.004 ? ` ${money(d.receivables)} owed to you is not counted.` : ''}`, have < 0);
   const box = el.createDiv({ cls: 'hq-mlist is-accounts' });
   for (const { a, f } of list) {
     const owed = a.fm.kind === 'Receivable', name = a.fm.account || a.file.basename, goals = f.in_savings_goals || 0;
     const r = moneyRow(box, owed ? 'is-owed' : '');
-    rowName(r.main, name, 'Show its transactions', () => showTxnsFor(plugin, a.path), owed ? 'Owed to you' : goals > 0.004 ? `${money(f.free_to_spend)} free, ${money(goals)} in goals` : '');
+    rowName(r.main, name, 'Show its transactions', () => showTxnsFor(plugin, a.path), owed ? 'Owed to you' : goals > 0.004 ? `${money(goals)} of it in goals` : '');
     if (!blank(a.fm.actual_balance)) { const g = f.difference_vs_actual || 0, off = Math.abs(g) >= 0.01; r.note.setText(off ? `Its app shows ${money(Math.abs(g))} ${g > 0 ? 'more' : 'less'}` : 'Matches its app'); r.note.toggleClass('hq-strong', off); }
     r.amt.setText(money(f.current_balance)); r.amt.toggleClass('hq-bad', f.current_balance < 0);
     if (!owed) { const b = r.acts.createEl('button', { cls: 'hq-textbtn', text: 'Check balance', attr: { 'aria-label': `Check the balance of ${name}` } }); b.addEventListener('click', () => new CheckBalanceModal(plugin, a).open()); }
@@ -3810,7 +4343,7 @@ RENDER.budget = function (el, plugin, res) {
   monthPicker(plugin, res, el);
   // The budget's own pace, for this month only. Home and Overview show what the money itself allows, which can be more.
   const now = HQCore.parseDate(todayStr()), left = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate() - now.getDate() + 1;
-  const daily = d.is_current_month && lim > 0 && d.budget_remaining > 0 ? `${money(Math.floor(d.budget_remaining / left * 100 + 1e-6) / 100)} a day for the next ${plural(left, 'day')}. ` : '';
+  const daily = d.is_current_month && lim > 0 && d.budget_remaining > 0 ? `To stay within your limits: ${money(Math.floor(d.budget_remaining / left * 100 + 1e-6) / 100)} a day for the rest of ${fmtDate(now, { month: 'long' })}. ` : '';
   // Spending without a limit still comes out of the total, so the figure says how much of it there is
   const free = Math.round(rows.filter((x) => !(x.lim > 0)).reduce((s, x) => s + (x.f.month_spent || 0), 0) * 100) / 100, loose = free > 0.004 ? `, including ${money(free)} in categories without a limit` : '';
   if (lim > 0) bigFigure(el, money(Math.abs(d.budget_remaining)), d.budget_remaining < 0 ? 'over budget' : `left of ${money(lim)}`, `${daily}${money(d.expenses)} spent${d.budget_remaining < 0 ? ` of ${money(lim)}` : d.is_current_month ? ' so far' : ''}${loose}.`, d.budget_remaining < 0);
@@ -4148,7 +4681,7 @@ class TransactionModal extends Modal {
     ]);
     // A bill has its own account; paying one says nothing about where the next expense comes from
     if (v.account && !this.bill) store.set('last-account', v.account);
-    toast(`Logged ${desc}, ${money(fm.amount)}`, async () => {
+    toast(`Logged ${desc}, ${money(fm.amount)}.${v.type === 'Expense' ? limitLeft(this.plugin, v.category, fm.amount, v.date) : ''}`, async () => {
       if (this.plugin.app.vault.getAbstractFileByPath(f.path) !== f) throw new Error('that note is no longer there');
       await trash(this.plugin, [f.path]);
     });
@@ -4337,7 +4870,7 @@ const billMissed = (plugin, b) => (b.fm.active === true ? HQCore.missedDue(b.fm.
 function billPayment(plugin, res, b) {
   const nd = (res.fields.get(b.path) || {}).next_due; if (!nd) return null;
   const next = HQCore.parseDate(nd), f = b.fm.frequency;
-  const prev = freqDays(f) ? new Date(next.getTime() - freqDays(f) * DAY_MS) : freqMonths(f) ? HQCore.addMonths(next, -freqMonths(f)) : null;
+  const prev = freqDays(f) ? new Date(next.getFullYear(), next.getMonth(), next.getDate() - freqDays(f)) : freqMonths(f) ? HQCore.addMonths(next, -freqMonths(f)) : null;
   // Counts for the coming due date only in the second half of the cycle; earlier is a late payment for the last one
   const from = prev ? new Date(prev.getTime() + (next - prev) / 2) : null;
   // A one-time bill has no next cycle, so paying it late still pays it
@@ -4476,7 +5009,7 @@ RENDER.goals = function (el, plugin, res) {
   const R = plugin.records, F = res.fields, of = (g) => F.get(g.path) || {};
   const goals = R.goals.filter((g) => g.fm.goal || of(g).current_saved).sort((a, b) => (of(b).current_saved || 0) - (of(a).current_saved || 0));
   if (!goals.length) { emptyState(el, 'No savings goals yet. Add one, then use Add money to set money aside for it.', ['Add goal', () => new GoalModal(plugin).open()]); return; }
-  bigFigure(el, money(goals.reduce((s, g) => s + (of(g).current_saved || 0), 0)), 'set aside', 'It is still in your accounts, but not counted as free to spend.');
+  bigFigure(el, money(goals.reduce((s, g) => s + (of(g).current_saved || 0), 0)), 'set aside', 'It is still in your accounts, but kept out of what you can spend.');
   const list = el.createDiv({ cls: 'hq-mlist is-goals' });
   for (const g of goals) {
     const f = of(g), name = g.fm.goal || 'Untitled goal', tgt = Number(g.fm.target) || 0, end = HQCore.parseDate(g.fm.deadline);
@@ -4493,6 +5026,168 @@ RENDER.goals = function (el, plugin, res) {
   }
 };
 // =====================================================================
+// The whole degree: overall average, units finished, honors and terms.
+// Shown on Progress (Academics.md) and worked out by HQCore.degreeProgress each
+// time; nothing here is written into notes.
+// =====================================================================
+function degreeState(plugin, res) {
+  if (plugin.degreeOf === res && plugin.degreeWas) return plugin.degreeWas;
+  const R = plugin.records;
+  plugin.degreeOf = res;
+  return (plugin.degreeWas = HQCore.degreeProgress({ courses: R.courses, terms: sortedTerms(plugin).map((t) => t.rec), derived: res.fields, grading: grading(), degree: CFG.degree, retakes: CFG.retakes }));
+}
+const num1 = (n) => String(Math.round(Number(n) * 100) / 100);
+
+function degreeSection(plugin, res, el) {
+  const D = degreeState(plugin, res), sec = el.createEl('section', { cls: 'hq-group hq-degree' }), A = avgName(), edit = () => new DegreeModal(plugin).open();
+  if (!D.recorded && !D.completed && !D.required) {
+    const q = sec.createDiv({ cls: 'hq-quiet' }); q.appendText('Your overall average builds up here as terms finish. ');
+    q.createEl('button', { cls: 'hq-link-btn', text: `Add the ${unitWord()}s you already have` }).addEventListener('click', edit); return;
+  }
+  const h = head(sec, 'Your degree'); h.createEl('button', { cls: 'hq-h-link', text: 'Edit' }).addEventListener('click', edit);
+  const p = sec.createDiv({ cls: 'hq-big', text: D.average === null ? '–' : fmtAvg(D.average) }); p.createSpan({ cls: 'hq-big-unit', text: ` overall ${A}` });
+  const doing = D.projected ? D.projected.units : 0;
+  if (D.required) {
+    const w = (x) => `${Math.min(100, Math.max(0, x / D.required * 100)).toFixed(2)}%`, part = Math.min(doing, D.remaining);
+    const bar = sec.createDiv({ cls: 'hq-deg-bar', attr: { role: 'img', 'aria-label': `${num1(D.completed)} of ${units(D.required)} finished${part ? `, ${num1(part)} in progress` : ''}` } });
+    bar.createSpan({ cls: 'is-done' }).style.width = w(D.completed); if (part) bar.createSpan({ cls: 'is-now' }).style.width = w(part);
+  }
+  const line = [`${num1(D.completed)}${D.required ? ` of ${num1(D.required)}` : ''} ${unitWord()}${D.completed === 1 && !D.required ? '' : 's'} finished`, doing ? `${num1(doing)} in progress` : null, D.required && D.remaining === 0 ? 'all done' : null].filter(Boolean).join(', ') + '.';
+  sec.createDiv({ cls: 'hq-quiet', text: line + (D.projected && D.average !== null ? ` ${fmtAvg(D.projected.average)} if this term’s grades stay as they are.` : D.projected ? ` ${A} so far this term: ${fmtAvg(D.projected.average)}.` : '') });
+  if (D.partial) { const q = sec.createDiv({ cls: 'hq-quiet' }); q.appendText(`This ${A} covers only courses added here. `); q.createEl('button', { cls: 'hq-link-btn', text: 'Add your earlier average' }).addEventListener('click', edit); }
+  else if (!D.required) { const q = sec.createDiv({ cls: 'hq-quiet' }); q.createEl('button', { cls: 'hq-link-btn', text: `Add the ${unitWord()}s your degree requires` }).addEventListener('click', edit); q.appendText(' to see how much is left.'); }
+  if (D.missing.length) {
+    const q = sec.createDiv({ cls: 'hq-quiet hq-deg-miss' }); q.appendText('Left out: ');
+    D.missing.slice(0, 6).forEach((m, i) => { if (i) q.appendText(', '); const a = q.createEl('a', { href: '#', text: m.name }); a.addEventListener('click', (e) => { e.preventDefault(); openCourse(plugin, m.path); }); q.appendText(m.why === 'units' ? ` (no ${unitWord()}s)` : m.why === 'grade' ? ' (no final grade)' : ` (${m.grade} is not on your scale)`); });
+    if (D.missing.length > 6) q.appendText(` and ${D.missing.length - 6} more`); q.appendText('.');
+  }
+  if (D.honors.length) {
+    const box = sec.createDiv({ cls: 'hq-deg-honors' });
+    const pct = isPctGrading() ? '%' : '', say = { met: () => 'Reached', missed: () => 'Not reached', out: () => 'Out of reach', safe: () => 'Yours, whatever comes', reach: (x) => `Average ${x.need.toFixed(2)}${pct} ${grading().higherIsBetter === false ? 'or lower' : 'or higher'} on the ${unitWord()}s left` };
+    for (const x of D.honors) { const r = box.createDiv({ cls: 'hq-kv-row' + (x.state === 'out' || x.state === 'missed' ? ' is-out' : '') }); r.createSpan({ cls: 'hq-kv-k', text: x.name }); r.createSpan({ cls: 'hq-kv-m', text: `${x.threshold}${pct}` }); r.createSpan({ cls: 'hq-kv-v', text: say[x.state](x) }); }
+    sec.createDiv({ cls: 'hq-cap', text: 'By average alone, if every unit left is graded. Your school may have other rules, such as residency or no failing grades.'.replace('unit', unitWord()) + (D.assumesRetake ? ' Assumes you retake what you did not pass.' : '') });
+  }
+  if (D.trend.length > 1) {
+    const det = sec.createEl('details', { cls: 'hq-disclose' }); det.createEl('summary', { text: `${A} by term` });
+    const t = det.createDiv({ cls: 'hq-scroll' }).createEl('table', { cls: 'hq-table hq-table-compact' }), hr = t.createEl('thead').createEl('tr'), b = t.createEl('tbody');
+    for (const x of ['Term', A, 'Overall after it', unitWord() === 'unit' ? 'Units' : 'Credits']) hr.createEl('th', { text: x });
+    for (const x of D.trend) { const rec = x.path && sortedTerms(plugin).find((y) => y.path === x.path), tr = b.createEl('tr'); for (const c of [rec ? rec.code : 'Before tracking', fmtAvg(x.average), fmtAvg(x.soFar), num1(x.units)]) tr.createEl('td', { text: c }); }
+  }
+  sec.createDiv({ cls: 'hq-cap', text: `Unofficial. Your registrar’s record is the one that counts.${D.retakes && CFG.retakes !== 'all' ? ` Retakes: only the ${CFG.retakes} attempt counts.` : ''}${D.noPassMark ? ' No pass mark is set, so every finished course counts as passed.' : ''}` });
+}
+
+// What a transcript says about the time before this tracker
+class DegreeModal extends Modal {
+  constructor(plugin, after) { super(plugin.app); this.plugin = plugin; this.after = after; const d = CFG.degree || {}, s = (k) => (d[k] === undefined ? '' : String(d[k])); this.v = { required: s('required'), priorUnits: s('priorUnits'), priorAverage: s('priorAverage'), priorAvgUnits: s('priorAvgUnits'), retakes: CFG.retakes }; }
+  onOpen() {
+    modalBase(this, 'Your degree'); const c = this.contentEl, v = this.v, u = unitWord(), U = u === 'unit' ? 'Units' : 'Credits', A = avgName();
+    const f = (name, key, desc) => new Setting(c).setName(name).setDesc(desc).addText((t) => { t.inputEl.type = 'number'; t.inputEl.min = '0'; t.inputEl.step = 'any'; t.setValue(v[key]).onChange((s) => (v[key] = s)); });
+    f(`${U} to graduate`, 'required', 'From your curriculum or student handbook');
+    f(`${U} finished before this tracker`, 'priorUnits', `With transfer ${u}s, without courses you added here`);
+    f(`Your ${A} for those`, 'priorAverage', 'From your transcript');
+    f(`${U} counted in that ${A}`, 'priorAvgUnits', `Only if some do not count, such as transfer ${u}s`);
+    new Setting(c).setName('Retaken courses').setDesc(`Which attempts count in the overall ${A}`).addDropdown((d) => { d.addOption('all', 'Every attempt'); d.addOption('latest', 'Only the latest'); d.addOption('best', 'Only the best'); d.setValue(v.retakes).onChange((s) => (v.retakes = s)); });
+    formFoot(this, c, 'Save');
+  }
+  onClose() { this.contentEl.empty(); }
+  save() { return guardedSave(this); }
+  async _save() {
+    const v = this.v, d = {}, g = grading(), n = {};
+    for (const k of ['required', 'priorUnits', 'priorAverage', 'priorAvgUnits']) { if (String(v[k]).trim() === '') continue; n[k] = numOrNull(v[k]); if (!(n[k] >= 0)) { this.msg.setText('Use plain numbers of zero or more.'); return; } d[k] = n[k]; }
+    const pts = isPctGrading() ? [0, 100] : g.scale.map((r) => Number(r.points)), lo = Math.min(...pts), hi = Math.max(...pts);
+    if (d.priorAverage !== undefined && (d.priorAverage < lo || d.priorAverage > hi)) { this.msg.setText(`On your scale, a ${avgName()} is between ${lo} and ${hi}.`); return; }
+    if (d.priorAverage !== undefined && !(d.priorUnits > 0)) { this.msg.setText(`Add how many ${unitWord()}s that ${avgName()} covers.`); return; }
+    if (d.priorAvgUnits !== undefined && d.priorAvgUnits > (d.priorUnits || 0)) { this.msg.setText(`More ${unitWord()}s are counted than were finished.`); return; }
+    CFG.degree = d; CFG.retakes = v.retakes; await this.plugin.saveSettings(); this.close(); if (this.after) this.after();
+  }
+}
+
+// Every final grade of a term in one form, instead of one course at a time
+class FinalGradesModal extends Modal {
+  constructor(plugin, term) {
+    super(plugin.app); this.plugin = plugin; this.term = term;
+    this.rows = coursesIn(plugin, term.path).filter((c) => c.fm.status !== 'Withdrawn').map((c) => ({ c, was: blank(c.fm.official_grade) ? '' : String(c.fm.official_grade).trim(), v: blank(c.fm.official_grade) ? '' : String(c.fm.official_grade).trim() }));
+    this.finish = statusOf(plugin, term) === 'Active' && !!HQCore.parseDate(term.rec.fm.end) && HQCore.parseDate(term.rec.fm.end) < HQCore.parseDate(todayStr());
+  }
+  onOpen() {
+    modalBase(this, 'Final grades'); const c = this.contentEl, F = this.plugin.result.fields, g = grading();
+    c.createDiv({ cls: 'hq-form-hint', text: `${this.term.code}. Type what your school recorded; leave the rest for later.` });
+    const marks = [...new Set((g.marks || []).map((m) => m.label).concat(['INC', 'P'], g.dropped || []))].filter((m) => !g.scale.some((r) => r.label === m));
+    this.rows.forEach((r, i) => {
+      const f = F.get(r.c.path) || {}, code = r.c.fm.course_code || baseName(r.c.path), s = new Setting(c).setName(code).setDesc(f.calc_grade ? `From your scores: ${fmtGrade(f.calc_grade)}` : f.live_grade ? `From your scores: ${f.live_grade}` : 'No scores here');
+      if (isPctGrading()) s.addText((x) => { x.inputEl.setAttr('aria-label', `Final grade for ${code}`); x.setPlaceholder('e.g. 91').setValue(r.v).onChange((v) => (r.v = v.trim())); if (!i) window.setTimeout(() => x.inputEl.focus(), 30); });
+      else s.addDropdown((d) => { d.addOption('', 'Not yet'); for (const l of [...new Set(g.scale.map((x) => x.label).filter(Boolean).concat(marks, r.v ? [r.v] : []))]) d.addOption(l, l); d.setValue(r.v).onChange((v) => (r.v = v)); if (d.selectEl) { d.selectEl.setAttr('aria-label', `Final grade for ${code}`); if (!i) window.setTimeout(() => d.selectEl.focus(), 30); } });
+    });
+    if (statusOf(this.plugin, this.term) === 'Active') new Setting(c).setName('This term is over').setDesc('Marks it completed. Every record stays.').addToggle((t) => t.setValue(this.finish).onChange((b) => (this.finish = b)));
+    formFoot(this, c, 'Save grades');
+  }
+  onClose() { this.contentEl.empty(); }
+  save() { return guardedSave(this); }
+  async _save() {
+    const P = this.plugin, changed = this.rows.filter((r) => r.v !== r.was), odd = changed.find((r) => { if (!r.v) return false; const x = HQCore.gradeValue(r.v, grading()); return !x.counts && !x.dropped && !knownMark(r.v); });
+    if (odd) { this.msg.setText(`"${odd.v}" is not a grade on your scale.`); return; }
+    for (const r of changed) await setFm(P, r.c.path, { official_grade: r.v || null });
+    const ended = this.finish && statusOf(P, this.term) === 'Active'; if (ended) await setFm(P, this.term.path, { status: 'Completed' });
+    this.close(); toast(changed.length ? `Saved ${plural(changed.length, 'final grade')}` : 'Saved', changed.length ? async () => { for (const r of changed) await setFm(P, r.c.path, { official_grade: r.was || null }); if (ended) await setFm(P, this.term.path, { status: 'Active' }); } : null);
+  }
+}
+// =====================================================================
+// Your own notes on a course: any note that links to it, in one list, with
+// the ones you have not reviewed first. The link is an ordinary Obsidian
+// link and "reviewed" is a date property, so both work without the tracker.
+// =====================================================================
+const NOTES_DIR = 'Academics/Notes';
+const isOwnNote = (path) => /\.md$/i.test(path) && !Object.values(DB).some((d) => path.startsWith(d + '/')) && !(pageOf(path) in PAGES) && path !== SHARED_PATH && path !== DASHBOARD && !path.startsWith('System/Exports/') && !HQCore.isConflictCopy(path);
+// Notes that link to the course, or that the course note itself links to
+function notesOf(plugin, c) {
+  const mc = plugin.app.metadataCache, links = mc.resolvedLinks || {}, hit = new Set(Object.keys(links[c.path] || {}));
+  for (const [from, to] of Object.entries(links)) if (to[c.path]) hit.add(from);
+  const out = [];
+  for (const p of hit) {
+    if (!isOwnNote(p)) continue; const f = fileOf(plugin, p); if (!f) continue;
+    const fm = (mc.getFileCache(f) || {}).frontmatter || {}, d = HQCore.parseDate(String(fm.reviewed || '').slice(0, 10));
+    out.push({ path: p, file: f, name: f.basename, reviewed: d ? HQCore.ymd(d) : null, edited: (f.stat && f.stat.mtime) || 0 });
+  }
+  // Not reviewed yet first, newest first; then the longest since the last review
+  return out.sort((a, b) => (a.reviewed ? 1 : 0) - (b.reviewed ? 1 : 0) || (a.reviewed ? a.reviewed.localeCompare(b.reviewed) : b.edited - a.edited) || a.name.localeCompare(b.name));
+}
+function courseNotes(plugin, ws, c) {
+  const list = notesOf(plugin, c), sec = ws.createEl('section', { cls: 'hq-ws-sec hq-notes' }), left = list.filter((n) => !n.reviewed).length, today = HQCore.parseDate(todayStr());
+  head(sec, 'Notes', { note: list.length ? (left ? `${left} not reviewed` : 'all reviewed') : null });
+  if (!list.length) sec.createDiv({ cls: 'hq-quiet', text: 'Lecture notes you link to this course show here, with the ones to review first.' });
+  const row = (parent, n) => {
+    const r = parent.createDiv({ cls: 'hq-kv-row hq-note-row' }); noteLink(plugin, r, n.name, n.path).addClass('hq-kv-k');
+    const ago = n.reviewed ? Math.round((today - HQCore.parseDate(n.reviewed)) / DAY_MS) : null;
+    r.createSpan({ cls: 'hq-kv-m', text: ago === null ? '' : `reviewed ${ago <= 0 ? 'today' : ago === 1 ? 'yesterday' : `${ago} days ago`}` });
+    if (ago !== 0) { const b = r.createEl('button', { cls: 'hq-link-btn hq-h-link', text: 'Mark reviewed', attr: { 'aria-label': `Mark ${n.name} reviewed today` } }); b.addEventListener('click', () => markReviewed(plugin, n)); }
+  };
+  for (const n of list.slice(0, 6)) row(sec, n);
+  if (list.length > 6) { const d = sec.createEl('details', { cls: 'hq-disclose' }); d.createEl('summary', { text: `${list.length - 6} more` }); for (const n of list.slice(6)) row(d, n); }
+  const acts = sec.createDiv({ cls: 'hq-links' }), link = (t, fn) => acts.createEl('button', { cls: 'hq-link-btn', text: t }).addEventListener('click', fn);
+  link('New note', () => newCourseNote(plugin, c)); link('Link a note', () => new LinkNoteModal(plugin, c, new Set(list.map((n) => n.path))).open());
+}
+async function setNote(plugin, path, patch, msg) {
+  const f = fileOf(plugin, path); if (!f) return; const before = {};
+  const put = (vals) => plugin.app.fileManager.processFrontMatter(f, (fm) => { for (const [k, v] of Object.entries(vals)) { before[k] = before[k] === undefined ? (fm[k] === undefined ? null : fm[k]) : before[k]; if (v === null) delete fm[k]; else fm[k] = v; } });
+  try { await put(patch); } catch (e) { new Notice('Could not save: ' + e.message); return; }
+  const was = Object.assign({}, before); toast(msg, () => put(was));
+}
+const markReviewed = (plugin, n) => setNote(plugin, n.path, { reviewed: todayStr() }, `Reviewed: ${n.name}`);
+async function newCourseNote(plugin, c) {
+  const code = c.fm.course_code || baseName(c.path);
+  const f = await plugin.createRecord(`${NOTES_DIR}/${fileSafe(code)}`, `${code} ${todayStr()}`, [['course', lk(c.path, code)], ['reviewed', null]]);
+  plugin.app.workspace.getLeaf(false).openFile(f);
+}
+class LinkNoteModal extends FuzzySuggestModal {
+  constructor(plugin, c, have) { super(plugin.app); this.plugin = plugin; this.c = c; this.have = have; this.setPlaceholder(`Link a note to ${c.fm.course_code || baseName(c.path)}`); }
+  getItems() { return this.plugin.app.vault.getMarkdownFiles().filter((f) => isOwnNote(f.path) && !this.have.has(f.path)).sort((a, b) => b.stat.mtime - a.stat.mtime); }
+  getItemText(f) { return f.path.replace(/\.md$/, ''); }
+  onChooseItem(f) {
+    const code = this.c.fm.course_code || baseName(this.c.path), l = lk(this.c.path, code), now = ((this.plugin.app.metadataCache.getFileCache(f) || {}).frontmatter || {}).course;
+    setNote(this.plugin, f.path, { course: blank(now) ? l : [].concat(now, l) }, `${f.basename} linked to ${code}`); // a note can belong to more than one course
+  }
+}
+// =====================================================================
 // Courses page: course list and week on the left, one course on the right
 // =====================================================================
 // The page heading: the term shown and its average, then how much of it is graded
@@ -4501,15 +5196,15 @@ function coursesHeadline(plugin, res) {
   if (!view) return { title: 'Courses', sub: '' };
   const vt = res.terms.find((t) => t.path === view.path), cs = coursesIn(plugin, view.path).filter((c) => c.fm.status !== 'Withdrawn');
   // The average belongs in the title once it speaks for at least half the units. Before that it is a detail.
-  const name = view.period || view.code, some = vt && vt.average !== null, enough = some && vt.graded_units * 2 >= vt.total_units, avg = enough ? `, ${avgName()} ${fmtAvg(vt.average)}` : '';
+  const name = view.period || view.code, some = vt && vt.average !== null, share = cs.length ? termScored(plugin, cs) : 0, enough = some && vt.graded_units * 2 >= vt.total_units && share >= 0.25, avg = enough ? `, ${avgName()} ${fmtAvg(vt.average)}` : '';
   if (!cs.length || !vt) return { title: name + avg, sub: '' };
   const off = cs.filter((c) => !blank(c.fm.official_grade)).length, all = vt.graded_units >= vt.total_units;
-  const share = termScored(plugin, cs), part = share < 0.999 ? `Projected from the ${Math.max(1, Math.round(share * 100))}% of the term’s work scored so far.` : '';
-  const units = !vt.graded_units ? 'No course has a grade yet.' : (all ? part || `All ${plural(vt.total_units, 'unit')} have ${off === cs.length ? 'an official' : off ? 'a' : 'a calculated'} grade.` : `${enough ? '' : `${avgName()} ${fmtAvg(vt.average)}, from `}${vt.graded_units} of ${plural(vt.total_units, 'unit')}${enough ? ' have a grade' : ''} so far.`);
-  const official = !vt.graded_units || off === cs.length ? '' : off ? ` ${off} of ${cs.length} are official.` : ' None are official yet.';
+  const part = share < 0.999 ? `${enough ? 'Based on' : `${avgName()} ${fmtAvg(vt.average)} so far, from`} the ${Math.max(1, Math.round(share * 100))}% of the term’s work that is scored.` : '';
+  const lead = !vt.graded_units ? (cs.some((c) => !blank((res.fields.get(c.path) || {}).final_grade) && !(Number(c.fm.units) > 0)) ? 'No average yet.' : cs.some((c) => (res.fields.get(c.path) || {}).live_grade) ? `No ${avgName()} yet. It needs the grade minimums from your syllabus.` : 'No course has a grade yet.') : (all ? part || `All ${units(vt.total_units)} have ${off === cs.length ? 'an official' : off ? 'a' : 'a calculated'} grade.` : `${enough ? '' : `${avgName()} ${fmtAvg(vt.average)}, from `}${vt.graded_units} of ${units(vt.total_units)}${enough ? ' have a grade' : ''} so far.`);
+  const official = !vt.graded_units || off === cs.length ? '' : cs.length === 1 ? ' It is not official yet.' : off ? ` ${off} of ${cs.length} are official.` : ' None are official yet.';
   const honors = honorsOn() && vt.honors ? ` ${vt.honors}.` : '';
-  const bare = cs.filter((c) => !(Number(c.fm.units) > 0)), none = bare.length ? ` ${bare.length === 1 ? `${bare[0].fm.course_code} has` : `${bare.length} courses have`} no units, so ${bare.length === 1 ? 'it is' : 'they are'} left out.` : '';
-  return { title: name + avg, sub: units + official + honors + none };
+  const bare = cs.filter((c) => blank(c.fm.units)), none = bare.length ? ` ${bare.length === 1 ? `${bare[0].fm.course_code} has` : `${bare.length} courses have`} no ${unitWord()}s yet, so ${bare.length === 1 ? 'it is' : 'they are'} left out.` : '';
+  return { title: name + avg, sub: lead + official + honors + none };
 }
 
 RENDER['acad-manager'] = function (el, plugin, res) {
@@ -4522,7 +5217,7 @@ RENDER['acad-manager'] = function (el, plugin, res) {
   const cc = el.createDiv({ cls: 'hq-cc' }), side = cc.createEl('aside', { cls: 'hq-cc-side' });
   if (!courses.length) {
     termTools(plugin, res, side, terms, view, active);
-    emptyState(cc.createDiv({ cls: 'hq-cc-main' }), `No courses in ${view.code} yet. Add each one with its grade components from the syllabus.`, ['Add course', () => new CourseModal(plugin, { term: view.path }).open()]);
+    emptyState(cc.createDiv({ cls: 'hq-cc-main' }), `No courses in ${view.code} yet. Add each one, with what makes up its grade.`, ['Add course', () => new CourseModal(plugin, { term: view.path }).open()]);
     return;
   }
   let sel = store.get('view-course');
@@ -4537,15 +5232,17 @@ RENDER['acad-manager'] = function (el, plugin, res) {
     const b = list.createEl('button', { cls: 'hq-ci' + (on ? ' is-on' : '') + (c.fm.status === 'Withdrawn' ? ' is-off' : ''), attr: { role: 'tab', 'aria-selected': String(on), 'data-hq-key': 'course:' + c.path } });
     courseDot(b.createSpan({ cls: 'hq-ci-code' }), c.fm.course_code || baseName(c.path), c.path);
     b.createEl('b', { cls: [isFail(f.final_grade) ? 'hq-bad' : '', fmtGrade(f.final_grade) ? '' : 'is-pct'].filter(Boolean).join(' '), text: gradeNow(f) });
-    if (wait) b.createSpan({ cls: 'hq-ci-wait', text: `${wait} to enter`, attr: { 'aria-hidden': 'true' } });
-    b.createSpan({ cls: 'hq-ci-title', text: [c.fm.course_title, c.fm.status === 'Withdrawn' ? 'withdrawn' : wait ? `${plural(wait, 'score')} to enter` : null].filter(Boolean).join(', ') });
+    if (wait) b.createSpan({ cls: 'hq-ci-wait', text: `${wait} waiting`, attr: { 'aria-hidden': 'true' } });
+    b.createSpan({ cls: 'hq-ci-title', text: [c.fm.course_title, c.fm.status === 'Withdrawn' ? 'withdrawn' : wait ? `waiting for ${plural(wait, 'score')}` : null].filter(Boolean).join(', ') });
     b.addEventListener('click', () => { store.set('view-course', c.path); rerender(plugin); });
     if (on && b.scrollIntoView) window.requestAnimationFrame(() => { if (list.scrollWidth > list.clientWidth) list.scrollLeft = Math.max(0, b.offsetLeft - list.offsetLeft - 24); });
   }
+  // Phone: the week and the term tools come after the course, so offer a way down
+  side.createEl('button', { cls: 'hq-link-btn hq-cc-jump', text: 'Week and term' }).addEventListener('click', () => { const u = side.querySelector('.hq-cc-under'); if (u) u.scrollIntoView({ block: 'start', behavior: 'smooth' }); });
   const main = cc.createDiv({ cls: 'hq-cc-main' });
   courseWorkspace(main, plugin, res, courses.find((c) => c.path === sel));
   const under = side.createDiv({ cls: 'hq-cc-under' });
-  if (courses.length > 1 && active && view.path === active.path) openLink(plugin, under.createEl('a', { cls: 'hq-plain-link hq-cmp-link', text: 'Compare courses', href: '#' }), 'Academics/Academics.md');
+  if (courses.length > 1 || degreeState(plugin, res).recorded || CFG.degree.required) openLink(plugin, under.createEl('a', { cls: 'hq-plain-link hq-cmp-link', text: 'Progress: every course and your degree', href: '#' }), 'Academics/Academics.md');
   weekTable(plugin, under, courses, view, active);
   termTools(plugin, res, under, terms, view, active);
 };
@@ -4563,14 +5260,16 @@ function termTools(plugin, res, parent, terms, view, active) {
     pick.value = view.path;
     pick.addEventListener('change', () => { store.set('view-term', pick.value); store.set('view-course', null); rerender(plugin); });
   }
-  const graded = res.terms.filter((t) => t.graded_units > 0), say = [];
+  const say = [];
   if (vt && estimatesInTerm(plugin, vt.path).length) { const st = simulate(plugin, res).terms.find((x) => x.path === vt.path); if (st && st.average !== null) say.push(`${avgName()} ${fmtAvg(st.average)} with your estimates.`); }
-  if (graded.length > 1) { const u = graded.reduce((a, t) => a + t.graded_units, 0), q = graded.reduce((a, t) => a + t.total_points, 0); say.push(`Overall ${avgName()} ${fmtAvg(q / u)} over ${graded.length} terms.`); }
+  const D = degreeState(plugin, res); if (D.average !== null && D.trend.length) say.push(`Overall ${avgName()} ${fmtAvg(D.average)}.`);
   if (say.length) sec.createDiv({ cls: 'hq-quiet', text: say.join(' ') });
   const acts = sec.createDiv({ cls: 'hq-links' }), link = (t, fn) => acts.createEl('button', { cls: 'hq-link-btn', text: t }).addEventListener('click', fn);
-  if (view.path !== (active && active.path)) link('Make active', async () => { await setActiveTerm(plugin, view.path); new Notice(`${view.code} is now the active term`); });
+  if (view.path !== (active && active.path)) link('Make current', async () => { await setActiveTerm(plugin, view.path); new Notice(`${view.code} is now your current term`); });
   if (status === 'Completed') link('Archive', async () => { await setFm(plugin, view.path, { status: 'Archived' }); new Notice(`Archived ${view.code}. Its records and grades are kept.`); });
   if (status === 'Archived') link('Unarchive', async () => { await setFm(plugin, view.path, { status: 'Completed' }); });
+  const ungraded = coursesIn(plugin, view.path).filter((c) => c.fm.status !== 'Withdrawn' && blank(c.fm.official_grade));
+  if (ungraded.length && (status !== 'Active' || termOver(plugin) || termScored(plugin, coursesIn(plugin, view.path).filter((c) => c.fm.status !== 'Withdrawn')) > 0.9)) link('Enter final grades', () => new FinalGradesModal(plugin, view).open());
   link('Edit term', () => new TermModal(plugin, view.rec).open());
   link('New term', () => new TermModal(plugin).open());
 }
@@ -4657,12 +5356,12 @@ function absenceSection(plugin, ws, c) {
 }
 
 // ---------- one course ----------
-// The whole grade as one bar: points locked in, points still open, points lost, and where each grade starts
+// The whole grade as one bar: points earned, points still open, points missed, and where each grade starts
 function gradeBar(ws, plugin, res, c, aim, now) {
   const p = res.parts && res.parts.get(c.path); if (!p) return;
   if (p.locked === null) { ws.createDiv({ cls: 'hq-quiet', text: p.note }); return; }
   const w = (x) => `${Math.max(0, x * 100).toFixed(2)}%`;
-  const bar = ws.createDiv({ cls: 'hq-gb', attr: { role: 'img', 'aria-label': `${pct(p.locked)} locked in, ${pct(p.open)} still open, ${pct(p.lost)} lost` } });
+  const bar = ws.createDiv({ cls: 'hq-gb', attr: { role: 'img', 'aria-label': `${pct(p.locked)} earned, ${pct(p.open)} still open, ${pct(p.lost)} missed` } });
   for (const [k, x] of [['is-locked', p.locked], ['is-open', p.open], ['is-lost', p.lost]]) if (x > 0.0005) bar.createSpan({ cls: 'hq-gb-part ' + k }).style.width = w(x);
   if (!isPctGrading()) {
     // Grade names that fit: the one aimed for and the one projected now always show, then from the top down
@@ -4677,7 +5376,7 @@ function gradeBar(ws, plugin, res, c, aim, now) {
     for (const x of shown) { const e = bar.createSpan({ cls: 'hq-gb-cut' + (x.l === aim ? ' is-aim' : x.l === now ? ' is-now' : '') + (x.side || ''), text: x.l, attr: { title: `${x.l} starts at ${x.at}%` } }); e.style.left = `${x.at}%`; }
   }
   const key = ws.createDiv({ cls: 'hq-gb-key' });
-  for (const [x, t] of [[p.locked, 'locked in'], [p.open, 'still open'], [p.lost, 'lost']]) { const s = key.createSpan(); s.createEl('b', { text: pct(x) }); s.appendText(' ' + t); }
+  for (const [x, t] of [[p.locked, 'earned'], [p.open, 'still open'], [p.lost, 'missed']]) { const s = key.createSpan(); s.createEl('b', { text: pct(x) }); s.appendText(' ' + t); }
   if (p.note) ws.createDiv({ cls: 'hq-cap', text: p.note });
 }
 
@@ -4687,7 +5386,7 @@ function courseWorkspace(el, plugin, res, c) {
   const top = ws.createDiv({ cls: 'hq-ws2-head' }), tt = top.createDiv();
   tt.createEl('h2', { cls: 'hq-ws2-title', text: c.fm.course_title || c.fm.course_code || baseName(c.path) });
   const times = HQCore.parseMeetings(c.fm.class_times).meetings;
-  const meta = [blank(c.fm.units) ? 'No units' : plural(Number(c.fm.units), 'unit'), c.fm.section && `Section ${c.fm.section}`, times.length ? meetingText(times) : c.fm.schedule, times.some((m) => m.room) ? null : roomText(String(c.fm.room || '')), c.fm.instructor, c.fm.status && c.fm.status !== 'In progress' ? c.fm.status : null].filter(Boolean);
+  const meta = [blank(c.fm.units) ? `No ${unitWord()}s yet` : units(Number(c.fm.units)), c.fm.section && `Section ${c.fm.section}`, times.length ? meetingText(times) : c.fm.schedule, times.some((m) => m.room) ? null : roomText(String(c.fm.room || '')), c.fm.instructor, c.fm.status && c.fm.status !== 'In progress' ? c.fm.status : null].filter(Boolean);
   tt.createDiv({ cls: 'hq-ws2-meta', text: meta.join(', ') });
   const acts = top.createDiv({ cls: 'hq-actions' });
   actionButton(acts, 'Edit course', null, () => new CourseModal(plugin, { rec: c }).open());
@@ -4695,24 +5394,29 @@ function courseWorkspace(el, plugin, res, c) {
 
   // ---- the grade, then what it is made of, then what the rest needs ----
   const comps = compsOf(plugin, c.path), has = !!f.live_grade, official = !blank(c.fm.official_grade);
-  const wsum = comps.reduce((a, g) => a + (Number(g.fm.weight) || 0), 0), locked = Number(f.grade_pct) || 0;
+  const wsum = comps.reduce((a, g) => a + (Number(g.fm.weight) || 0), 0);
   const T = targetMath(plugin, res, c, comps);
   const gr = ws.createDiv({ cls: 'hq-gr' }), letter = fmtGrade(f.final_grade);
   // With no grade to name, the percentage is the figure. A dash only when nothing is scored.
   const lead = letter || (has ? f.live_grade : '–'), over = !!(res.parts && res.parts.get(c.path) && res.parts.get(c.path).open !== null && res.parts.get(c.path).open < 1e-6);
+  // A grade from a small part of the course is shown quietly: it can still move a long way
+  const parts = res.parts && res.parts.get(c.path), share = parts && parts.scored !== undefined && parts.scored !== null ? parts.scored : 1, early = !official && !over && share < 0.25;
+  if (early) gr.addClass('is-early');
   gr.createSpan({ cls: 'hq-gr-letter' + (isFail(f.final_grade) ? ' is-fail' : '') + (letter || has ? '' : ' is-none') + (lead.length > 4 ? ' is-long' : ''), text: lead });
   const say = gr.createDiv({ cls: 'hq-gr-say' });
   const line = (b, t) => { say.createEl('b', { text: b }); say.createDiv({ text: t }); };
   if (official) line('Official grade', has ? `Your scores came to ${f.live_grade}` : 'Recorded by your school');
-  else if (!has) line('Nothing scored yet', 'The grade appears after your first score');
+  else if (!has) line('No scores yet', comps.length ? 'Add your first score below to see where you stand' : 'Add what makes up the grade below, then your first score');
   else if (!letter) {
-    // Name what is missing: one gap in the cutoffs is a smaller job than all of them
+    // Name what is missing: one gap in the minimums is a smaller job than all of them
     const cuts = HQCore.cutoffsFor(c.fm, grading()), gaps = grading().scale.slice(0, -1).map((r, i) => (cuts[i] === null || cuts[i] === undefined ? r.label : null)).filter(Boolean), few = gaps.length && gaps.length <= 3 && gaps.length < cuts.length;
-    say.createEl('b', { text: over ? 'Everything is scored' : 'Projected' });
-    say.createEl('button', { cls: 'hq-link-btn', text: few ? `Add the ${joinAnd(gaps)} cutoff${gaps.length > 1 ? 's' : ''} to see the ${gradeWord()}` : `Add this course’s cutoffs to see the ${gradeWord()}` }).addEventListener('click', () => new CourseModal(plugin, { rec: c, focus: 'cutoffs' }).open());
+    say.createEl('b', { text: over ? 'Everything is scored' : `${f.live_grade} so far, from ${sharePct(share)} of the grade` });
+    say.createEl('button', { cls: 'hq-link-btn', text: few ? `Add the minimum${gaps.length > 1 ? 's' : ''} for ${joinAnd(gaps)} to see the ${gradeWord()}` : `Add this course’s grade minimums to see the ${gradeWord()}` }).addEventListener('click', () => new CourseModal(plugin, { rec: c, focus: 'cutoffs' }).open());
   }
   else if (over) line(isPctGrading() ? 'Calculated' : `${f.live_grade}, calculated`, 'Everything is scored');
-  else line(isPctGrading() ? 'Projected' : `${f.live_grade} projected`, 'from your average in each component so far');
+  else line(isPctGrading() ? `So far, from ${sharePct(share)} of the grade` : `${f.live_grade} so far, from ${sharePct(share)} of the grade`, early ? 'Early days: this can still change a lot' : 'Your grade if the rest goes the same way');
+  // Minimums nobody typed for this course: say so once, where the grade is
+  if (letter && !official && !isPctGrading() && blank(c.fm.cutoffs)) { const d = say.createDiv({ cls: 'hq-gr-usual' }); d.appendText('Uses the usual minimums from Settings, which may differ from your syllabus. '); d.createEl('button', { cls: 'hq-link-btn', text: 'Enter this course’s' }).addEventListener('click', () => new CourseModal(plugin, { rec: c, focus: 'cutoffs' }).open()); }
   estimateFigure(say, plugin, res, c);
   if (comps.length) gradeBar(ws, plugin, res, c, T && T.pick && !official ? T.pick.l : null, official ? null : f.calc_grade);
   targetSection(ws, plugin, res, c, comps, T);
@@ -4725,60 +5429,84 @@ function courseWorkspace(el, plugin, res, c) {
     const wb = ah.createEl('button', { cls: 'hq-h-link', text: showW ? 'Done with weights' : 'Edit weights', attr: { 'aria-expanded': String(showW), 'data-hq-key': wkey } });
     wb.addEventListener('click', () => { if (showW) openRows.delete(wkey); else openRows.add(wkey); rerender(plugin); });
   }
-  if (showW) weightsTable(plugin, res, asec, c, comps, wsum, locked);
+  if (showW) weightsTable(plugin, res, asec, c, comps, wsum);
   else if (Math.abs(wsum - 1) > 1e-6) asec.createDiv({ cls: 'hq-form-hint hq-warn-text', text: `Weights add up to ${Math.round(wsum * 100000) / 1000}%, not 100%.` });
   const groups = comps.map((g) => ({ g, items: tasks.filter((t) => first(t.fm.component) === g.path) }));
+  // "Quizzes" with every score in reads as finished, until someone says how many there will be
+  const open = !official && !over && !showW ? groups.filter(({ g, items }) => /s$/i.test(compShort(g)) && Number(g.fm.weight) > 0 && !(Number(g.fm.expected_items) > 0) && items.length && items.every((t) => !blank(t.fm.raw_score))).map(({ g }) => compShort(g)) : [];
+  if (open.length) { const d = asec.createDiv({ cls: 'hq-form-hint' }); d.appendText(`The grade counts ${joinAnd(open)} as finished. More to come? `); d.createEl('button', { cls: 'hq-link-btn', text: 'Say how many' }).addEventListener('click', () => { openRows.add(wkey); rerender(plugin); }); }
   const loose = tasks.filter((t) => !first(t.fm.component) || !comps.some((g) => g.path === first(t.fm.component)));
   if (loose.length) groups.push({ g: null, items: loose });
   // Waiting scores first, wherever they belong: typing them in is the most common reason to be here
   const todo = official ? [] : tasks.filter(awaitingScore).sort((a, b) => String(a.fm.date || '9999').localeCompare(String(b.fm.date || '9999')));
   if (todo.length) {
     const box = asec.createDiv({ cls: 'hq-agroup is-todo' }), gh = box.createDiv({ cls: 'hq-agroup-head' });
-    gh.createSpan({ cls: 'hq-agroup-name', text: 'To enter' }); gh.createSpan({ cls: 'hq-agroup-meta', text: plural(todo.length, 'score') });
+    gh.createSpan({ cls: 'hq-agroup-name', text: 'Waiting for a score' }); gh.createSpan({ cls: 'hq-agroup-meta', text: plural(todo.length, 'score') });
     const list = box.createDiv({ cls: 'hq-alist' }); for (const t of todo) asmtRow(plugin, list, t, F.get(t.path) || {}, today, { comp: comps.find((g) => g.path === first(t.fm.component)) });
   }
   if (comps.length) quickAdd(plugin, asec.createDiv({ cls: 'hq-alist hq-qa-wrap' }), c, comps);
-  if (!groups.length) { absenceSection(plugin, ws, c); return; }
+  if (!groups.length) { courseNotes(plugin, ws, c); absenceSection(plugin, ws, c); return; }
   for (const { g, items } of groups) {
     const cf = g ? F.get(g.path) || {} : {};
     const box = asec.createDiv({ cls: 'hq-agroup' + (g ? '' : ' is-loose') });
     const gh = box.createDiv({ cls: 'hq-agroup-head' });
-    gh.createSpan({ cls: 'hq-agroup-name', text: g ? compShort(g) : 'Not in a component' });
-    gh.createSpan({ cls: 'hq-agroup-meta', text: g ? [blank(g.fm.weight) ? 'No weight' : `${pctText(g.fm.weight)}%`, items.length > 1 && cf.avg_score ? `average ${cf.avg_score}` : null, items.length ? null : 'no items yet', items.some((t) => todo.includes(t)) ? `${items.filter((t) => todo.includes(t)).length} to enter` : null].filter(Boolean).join(', ') : 'These do not count toward the grade. Edit one to put it in a component.' });
+    gh.createSpan({ cls: 'hq-agroup-name', text: g ? compShort(g) : 'Not part of the grade' });
+    gh.createSpan({ cls: 'hq-agroup-meta', text: g ? [blank(g.fm.weight) ? 'No weight' : `${pctText(g.fm.weight)}%`, items.length > 1 && cf.avg_score ? `average ${cf.avg_score}` : null, items.length ? null : 'nothing added yet', moreToCome(g, items), items.some((t) => todo.includes(t)) ? `${items.filter((t) => todo.includes(t)).length} waiting` : null].filter(Boolean).join(', ') : 'Edit one to choose which part it counts in.' });
     if (g) { const ga = gh.createDiv({ cls: 'hq-agroup-acts' }); iconBtn(ga, 'clipboard-paste', `Paste rows into ${compShort(g)}`, () => new PasteModal(plugin, c, g).open()); }
     const list = box.createDiv({ cls: 'hq-alist' });
     const sorted = items.filter((t) => !todo.includes(t)).sort((a, b) => String(a.fm.date || '9999').localeCompare(String(b.fm.date || '9999')) || String(a.fm.title).localeCompare(String(b.fm.title)));
     for (const t of sorted) asmtRow(plugin, list, t, F.get(t.path) || {}, today);
   }
+  courseNotes(plugin, ws, c);
   absenceSection(plugin, ws, c);
 }
+const sharePct = (x) => `${Math.max(1, Math.round(x * 100))}%`;
+// "2 more to come, lowest dropped", from what the syllabus says about a part
+function moreToCome(g, items) {
+  const n = Math.floor(Number(g.fm.expected_items) || 0) - items.length, d = Math.floor(Number(g.fm.drop_lowest) || 0);
+  return [n > 0 ? `${n} more to come` : null, d > 0 ? (d === 1 ? 'lowest dropped' : `lowest ${d} dropped`) : null].filter(Boolean).join(', ') || null;
+}
 // Components and their weights, editable in place
-function weightsTable(plugin, res, parent, c, comps, wsum, locked) {
+function weightsTable(plugin, res, parent, c, comps, wsum) {
   const F = res.fields, gsec = parent.createDiv({ cls: 'hq-weights' });
-  gsec.createDiv({ cls: 'hq-form-hint', text: 'Each item in a component counts equally. If your syllabus weighs items differently, give each one its own component.' });
+  // A new course: one line from the syllabus is quicker than one row at a time
+  if (!comps.length) {
+    const box = gsec.createDiv({ cls: 'hq-syl' }), why = gsec.createDiv({ cls: 'hq-form-hint', text: 'From your syllabus, on one line. You can change it later.', attr: { role: 'status' } });
+    const x = cell(box, { key: 'syl:' + c.path, value: '', label: 'What makes up the grade', placeholder: 'Quizzes 20, Midterm 30, Finals 50', cls: 'hq-syl-in', commit: null });
+    const go = async () => {
+      const w = HQCore.parseWeights(x.value); if (!x.value.trim()) { x.focus(); return; }
+      if (w.problems.length) { why.setText(w.problems[0]); why.addClass('hq-warn-text'); x.focus(); return; }
+      if (box.hasClass('is-saving')) return; box.addClass('is-saving'); x.value = ''; x.dataset.hqDirty = '';
+      for (const p of w.parts) await createComponent(plugin, c.path, c.fm.course_code, p.name, p.weight / 100);
+    };
+    x.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopImmediatePropagation(); go(); } }, { capture: true });
+    box.createEl('button', { cls: 'hq-action is-primary', text: 'Add' }).addEventListener('click', go);
+    return;
+  }
+  gsec.createDiv({ cls: 'hq-form-hint', text: 'Items in the same part count equally. If your syllabus weighs them differently, give each its own part. "Total items" is how many there will be in all: without it, only the ones added here are counted.' });
   const wrap = gsec.createDiv({ cls: 'hq-cgrid-wrap' });
   const tbl = wrap.createDiv({ cls: 'hq-cgrid', attr: { role: 'table' } });
   const row = (cls) => tbl.createDiv({ cls: 'hq-cgrid-row' + (cls ? ' ' + cls : ''), attr: { role: 'row' } });
   const td = (r, cls, text, attr) => r.createDiv({ cls: 'hq-cgrid-cell' + (cls ? ' ' + cls : ''), text, attr: Object.assign({ role: 'cell' }, attr || {}) });
   const hr = row('is-head');
-  [['Component', '', ''], ['Weight', 'num', 'Share of the final grade'], ['Scored', 'num', 'Scored items / all items'], ['Average', 'num', 'Average score of scored items'], ['Projected', 'num', 'Average × weight: what this component adds to the projected grade'], ['Locked in', 'num', 'Points already earned: unscored items add nothing yet'], ['', 'act', '']].forEach(([t, k, tip]) => td(hr, k, t, { role: 'columnheader', title: tip || null }));
+  [['Part', '', ''], ['Weight', 'num', 'Share of the final grade'], ['Total items', 'num', 'How many there will be in all, from the syllabus. Optional.'], ['Drop lowest', 'num', 'How many of the lowest scores your teacher leaves out. Optional.'], ['Scored', 'num', 'Scored items / items added'], ['Average', 'num', 'Average of the scored items that count'], ['', 'act', '']].forEach(([t, k, tip]) => td(hr, k, t, { role: 'columnheader', title: tip || null }));
   for (const g of comps) {
     const cf = F.get(g.path) || {};
     const tr = row();
-    cell(td(tr, 'is-name'), { key: 'cname:' + g.path, value: compShort(g), label: 'Component name', commit: (s2) => renameComponent(plugin, g, s2) });
+    cell(td(tr, 'is-name'), { key: 'cname:' + g.path, value: compShort(g), label: 'Part of the grade', commit: (s2) => renameComponent(plugin, g, s2) });
     const wbox = td(tr, 'num hq-cell-unit');
     cell(wbox, { key: 'cweight:' + g.path, value: pctText(g.fm.weight), type: 'number', label: `Weight of ${compShort(g)} in percent`, col: 'cweight', cls: 'num', commit: (s2) => { const n = numOrNull(s2); if (s2.trim() !== '' && (n === null || n < 0)) { new Notice('Weight must be a number of percent, e.g. 25'); rerender(plugin); return; } return setFm(plugin, g.path, { weight: n === null ? null : Math.round((n / 100) * 1e6) / 1e6 }); } });
     wbox.createSpan({ cls: 'hq-unit', text: '%' });
+    for (const [prop, label, max] of [['expected_items', 'Total items in', 200], ['drop_lowest', 'Lowest scores dropped in', 50]])
+      cell(td(tr, 'num'), { key: `c${prop}:` + g.path, value: blank(g.fm[prop]) ? '' : String(g.fm[prop]), type: 'number', label: `${label} ${compShort(g)}, optional`, placeholder: prop === 'expected_items' ? String(cf.task_count || '–') : '0', col: prop, cls: 'num', commit: (s2) => { const n = numOrNull(s2); if (s2.trim() !== '' && !(Number.isInteger(n) && n >= 0 && n <= max)) { new Notice(`Type a whole number from 0 to ${max}`); rerender(plugin); return; } return setFm(plugin, g.path, { [prop]: n || null }); } });
     td(tr, 'num', `${cf.graded_count || 0}/${cf.task_count || 0}`);
     td(tr, 'num', cf.avg_score || '–');
-    td(tr, 'num', cf.graded_count ? cf.weighted_pts : '–');
-    td(tr, 'num', cf.task_count ? cf.actual_pts : '–');
     iconBtn(td(tr, 'act'), 'trash-2', `Delete ${compShort(g)}`, () => deleteComponent(plugin, g));
   }
   const ar = row('hq-cgrid-add');
-  const nIn = cell(td(ar, 'is-name'), { key: 'newcomp-name:' + c.path, value: '', label: 'New component name', placeholder: 'New component', commit: null });
+  const nIn = cell(td(ar, 'is-name'), { key: 'newcomp-name:' + c.path, value: '', label: 'New part of the grade', placeholder: 'New part', commit: null });
   const wb = td(ar, 'num hq-cell-unit');
-  const wIn = cell(wb, { key: 'newcomp-w:' + c.path, value: '', type: 'number', label: 'New component weight', placeholder: '%', cls: 'num', commit: null });
+  const wIn = cell(wb, { key: 'newcomp-w:' + c.path, value: '', type: 'number', label: 'Weight of the new part', placeholder: '%', cls: 'num', commit: null });
   wb.createSpan({ cls: 'hq-unit', text: '%' });
   td(ar, 'hq-cgrid-span');
   const doAdd = async () => {
@@ -4788,17 +5516,16 @@ function weightsTable(plugin, res, parent, c, comps, wsum, locked) {
     nIn.value = ''; wIn.value = ''; nIn.dataset.hqOrig = ''; wIn.dataset.hqOrig = ''; nIn.focus();
     await createComponent(plugin, c.path, c.fm.course_code, name, w === null ? null : w / 100);
   };
-  iconBtn(td(ar, 'act'), 'plus', 'Add component', doAdd);
+  iconBtn(td(ar, 'act'), 'plus', 'Add this part', doAdd);
   for (const i of [nIn, wIn]) i.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopImmediatePropagation(); doAdd(); } }, { capture: true });
   const ft = row('is-foot');
   td(ft, '', 'Total');
   const off = comps.length && Math.abs(wsum - 1) > 1e-6;
   td(ft, 'num' + (off ? ' hq-warn-text' : ''), comps.length ? `${Math.round(wsum * 100000) / 1000}%` : '–', off ? { title: 'Weights do not add up to 100%' } : {});
-  td(ft, 'hq-cgrid-span3');
-  td(ft, 'num', comps.length ? pct(locked) : '–');
+  td(ft, 'hq-cgrid-span');
   td(ft, 'act');
   if (off) gsec.createDiv({ cls: 'hq-form-hint hq-warn-text', text: `Weights add up to ${Math.round(wsum * 100000) / 1000}%, not 100%.` });
-  if (!comps.length) gsec.createDiv({ cls: 'hq-form-hint', text: 'No grade components yet. Add them from the syllabus in the last row (for example Quizzes 20).' });
+  if (!comps.length) gsec.createDiv({ cls: 'hq-form-hint', text: 'Nothing here yet. Add each part from the syllabus, for example Quizzes 20.' });
 }
 const pct = (x) => `${Math.round((Number(x) || 0) * 10000) / 100}%`;
 
@@ -4827,10 +5554,10 @@ function asmtRow(plugin, list, t, tf, today, opt = {}) {
   const pc = row.createDiv({ cls: 'hq-arow-pct' + (graded ? '' : est ? ' is-est' : wait ? ' is-wait' : ' is-empty') });
   if (graded) pc.setText(tf.percentage); else estimateCell(plugin, row, pc, t, est, wait);
   const estAdds = est && tf.weighting ? Math.round(est.frac * (parseFloat(tf.weighting) || 0) * 100) / 100 : null;
-  const adds = graded && tf.actual ? `${tf.actual} of the grade, locked in` : estAdds !== null ? `about ${estAdds.toFixed(2)}% if your estimate holds` : null;
+  const adds = graded && tf.actual ? `${tf.actual} to the grade` : estAdds !== null ? `about ${estAdds.toFixed(2)}% if your estimate holds` : null;
   const rem = row.createDiv({ cls: 'hq-arow-acts' });
   if (t.fm.remarks) { const r = rem.createSpan({ cls: 'hq-arow-remark', attr: { title: t.fm.remarks, 'aria-label': 'Has remarks' } }); setIcon(r, 'message-square'); }
-  moreButton(rem, `More for ${t.fm.title || 'assessment'}`, (m) => taskMenu(plugin, t, m, { inCourse: true }));
+  moreButton(rem, `More for ${t.fm.title || 'this'}`, (m) => taskMenu(plugin, t, m, { inCourse: true }));
   rowMenu(row, (m) => taskMenu(plugin, t, m, { inCourse: true }));
   const isUrl = /^https?:\/\//i.test(String(t.fm.submission || ''));
   // The panel shows only what the row does not: full date, letter, item worth, submission, remarks
@@ -4844,7 +5571,7 @@ function asmtRow(plugin, list, t, tf, today, opt = {}) {
       ['Your estimate', est ? `${estText(est)} (${fracPct(est.frac)}), not recorded` : null, { skip: !est }],
     ],
     body: t.fm.remarks || '',
-    actions: [['Edit', 'pencil', () => new AssessmentModal(plugin, { rec: t }).open()], ['Open note', 'file-text', () => plugin.open(t.path)]].concat(est ? [['Remove estimate', 'x', () => setEstimate(plugin, t, null)]] : []),
+    actions: [['Edit', 'pencil', () => new AssessmentModal(plugin, { rec: t }).open()]].concat(plugin.app.isMobile ? [[d ? 'Change date' : 'Add a date', 'calendar', () => changeTaskDate(plugin, t)], ['Delete', 'trash-2', () => deleteAssessments(plugin, [t])]] : []).concat([['Open note', 'file-text', () => plugin.open(t.path)]]).concat(est ? [['Remove estimate', 'x', () => setEstimate(plugin, t, null)]] : []),
   }), name);
 }
 
@@ -4855,14 +5582,14 @@ function slashMoves(raw, total) { raw.addEventListener('keydown', (e) => { if (e
 function quickAdd(plugin, list, c, comps) {
   const row = list.createDiv({ cls: 'hq-arow hq-qa' });
   const k = c.path;
-  const sel = row.createEl('select', { cls: 'dropdown hq-qa-comp', attr: { 'aria-label': 'Component for the new assessment', 'data-hq-key': 'qa-comp:' + k } });
+  const sel = row.createEl('select', { cls: 'dropdown hq-qa-comp', attr: { 'aria-label': 'Which part it counts in', 'data-hq-key': 'qa-comp:' + k } });
   // The heaviest component is never a safe guess: the first one is chosen, then remembered
   const last = store.get('qa-comp:' + k), known = comps.length === 1 ? comps[0].path : last && comps.some((g) => g.path === last) ? last : '';
-  if (!known) sel.createEl('option', { value: '', text: 'Component…' });
+  if (!known) sel.createEl('option', { value: '', text: 'Part…' });
   for (const g of comps) sel.createEl('option', { value: g.path, text: compShort(g) });
   sel.value = known;
   sel.addEventListener('change', () => store.set('qa-comp:' + k, sel.value));
-  const n = cell(row, { key: 'qa-name:' + k, value: '', label: `New assessment in ${c.fm.course_code}`, placeholder: 'New assessment', cls: 'hq-qa-name', commit: null });
+  const n = cell(row, { key: 'qa-name:' + k, value: '', label: `New graded work in ${c.fm.course_code}`, placeholder: 'Add quiz, essay, exam…', cls: 'hq-qa-name', commit: null });
   const d = cell(row, { key: 'qa-date:' + k, value: '', type: 'date', label: 'Date', cls: 'hq-qa-date', commit: null });
   const sc = row.createDiv({ cls: 'hq-arow-score' });
   const r = cell(sc, { key: 'qa-raw:' + k, value: '', type: 'number', label: 'Score', placeholder: 'score', cls: 'num', commit: null });
@@ -4871,7 +5598,7 @@ function quickAdd(plugin, list, c, comps) {
   slashMoves(r, tot);
   const go = async () => {
     const title = n.value.trim(); if (!title) { n.focus(); return; }
-    const g = comps.find((x) => x.path === sel.value); if (!g) { new Notice(`Choose which component ${title} belongs to`); sel.focus(); return; }
+    const g = comps.find((x) => x.path === sel.value); if (!g) { new Notice(`Choose which part ${title} counts in`); sel.focus(); return; }
     // "Out of" defaults to the last item's in this component
     const prev = plugin.records.tasks.filter((t) => first(t.fm.component) === g.path && Number(t.fm.total_score) > 0).sort((a, b) => String(b.fm.date || '').localeCompare(String(a.fm.date || '')))[0];
     const raw = numOrNull(r.value), total = numOrNull(tot.value) !== null ? numOrNull(tot.value) : raw !== null && prev ? Number(prev.fm.total_score) : null;
@@ -4883,14 +5610,14 @@ function quickAdd(plugin, list, c, comps) {
     toast(`Added ${title} to ${compShort(g)}`, async () => { if (plugin.app.vault.getAbstractFileByPath(f.path) !== f) throw new Error('that note is no longer there'); await trash(plugin, [f.path]); });
   };
   for (const i of [n, d, r, tot]) i.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopImmediatePropagation(); go(); } }, { capture: true });
-  const b = row.createDiv({ cls: 'hq-arow-acts' }); iconBtn(b, 'corner-down-left', 'Add assessment', go);
+  const b = row.createDiv({ cls: 'hq-arow-acts' }); iconBtn(b, 'corner-down-left', 'Add', go);
 }
 
 function deleteComponent(P, g) {
   const tasks = P.records.tasks.filter((t) => first(t.fm.component) === g.path);
   new ConfirmModal(P, {
-    title: `Delete ${compShort(g)}?`, danger: true, confirm: 'Delete component',
-    body: tasks.length ? [`Its ${tasks.length} assessments are kept, moved to "Not in a component", and stop counting toward the grade until you put them in another component.`] : ['The component note moves to the trash.'],
+    title: `Delete ${compShort(g)}?`, danger: true, confirm: 'Delete this part',
+    body: tasks.length ? [`Its ${plural(tasks.length, 'item is', 'items are')} kept under "Not part of the grade", and ${tasks.length === 1 ? 'stops' : 'stop'} counting until you choose another part.`] : ['Its note moves to the trash.'],
     note: 'Recoverable from the trash',
     run: async () => { for (const t of tasks) await setFm(P, t.path, { component: null }); await trash(P, [g.path]); new Notice(`Deleted ${compShort(g)}`); },
   }).open();
@@ -4954,7 +5681,8 @@ RENDER.month = function (el, plugin, res) {
   const today = HQCore.parseDate(todayStr()), sel = HQCore.parseDate(plugin.calDay) || today, first1 = new Date(sel.getFullYear(), sel.getMonth(), 1), last = new Date(sel.getFullYear(), sel.getMonth() + 1, 0);
   const ws = CFG.weekStart || 0, day = (y, n) => new Date(y.getFullYear(), y.getMonth(), y.getDate() + n);
   const start = day(first1, -((first1.getDay() - ws + 7) % 7)), end = day(last, (ws + 6 - last.getDay() + 7) % 7), selKey = HQCore.ymd(sel);
-  const map = monthItems(plugin, res, start, end, today);
+  const map = monthItems(plugin, res, start, end, today), hide = store.get('cal-hide-done') === 'yes';
+  if (hide) for (const [k, l] of map) map.set(k, l.filter((x) => !x.done));
   // Pick a day and redraw; `focus` puts the keyboard back on the control that was used
   const go = (d, focus) => { plugin.calDay = HQCore.ymd(d) === todayStr() ? null : HQCore.ymd(d); el.empty(); RENDER.month(el, plugin, res); const f = focus && el.querySelector(focus); if (f) f.focus(); };
   // Another month opens on today, or on its first day with something due
@@ -4972,6 +5700,9 @@ RENDER.month = function (el, plugin, res) {
   iconBtn(nav, 'chevron-left', 'Previous month', () => goMonth(-1, '.hq-mo-prev'), 'hq-mo-prev');
   const bt = nav.createEl('button', { cls: 'hq-textbtn hq-mo-now', text: 'Today' }); bt.disabled = selKey === todayStr(); bt.addEventListener('click', () => go(today, '.hq-mo-day.is-on'));
   iconBtn(nav, 'chevron-right', 'Next month', () => goMonth(1, '.hq-mo-next'), 'hq-mo-next');
+
+  const hd = nav.createEl('button', { cls: 'hq-link-btn hq-mo-hide', text: hide ? 'Show finished' : 'Hide finished' });
+  hd.addEventListener('click', () => { store.set('cal-hide-done', hide ? null : 'yes'); go(sel, '.hq-mo-hide'); });
 
   // One Tab stop for the month; arrow keys move between days, Page Up and Page Down between months
   const grid = left.createDiv({ cls: 'hq-mo-grid', attr: { role: 'grid', 'aria-label': `${name}. Arrow keys move between days.` } });
@@ -5124,10 +5855,10 @@ const EST_PATH = 'Academics/Grade estimates.json';
 const WI = { data: {}, broken: false, saving: false, ver: 0, simRes: null, simVer: -1, sim: null, editing: null };
 
 async function whatIfLoad(plugin) {
-  const ad = plugin.app.vault.adapter;
+  const f = plugin.app.vault.getAbstractFileByPath(EST_PATH);
   try {
-    if (await ad.exists(EST_PATH)) {
-      const j = JSON.parse(await ad.read(EST_PATH));
+    if (f instanceof TFile) {
+      const j = JSON.parse(await plugin.app.vault.read(f));
       WI.data = (j && typeof j.estimates === 'object' && j.estimates) || {};
     } else WI.data = {};
     WI.broken = false;
@@ -5139,15 +5870,14 @@ async function whatIfLoad(plugin) {
   }
   WI.ver++;
 }
-async function whatIfInit(plugin) {
-  await whatIfLoad(plugin);
+function whatIfInit(plugin) {
   // Follow renames so an estimate stays with its assessment
   plugin.registerEvent(plugin.app.vault.on('rename', (f, old) => {
     if (WI.data[old]) { WI.data[f.path] = WI.data[old]; delete WI.data[old]; whatIfSave(plugin); }
   }));
   // Edited by hand (or synced): reload
-  plugin.registerEvent(plugin.app.vault.on('modify', (f) => {
-    if (f.path === EST_PATH && !WI.saving) whatIfLoad(plugin).then(() => rerender(plugin));
+  for (const ev of ['create', 'modify', 'delete']) plugin.registerEvent(plugin.app.vault.on(ev, (f) => {
+    if (plugin.records && f.path === EST_PATH && !WI.saving) whatIfLoad(plugin).then(() => rerender(plugin));
   }));
 }
 async function whatIfSave(plugin) {
@@ -5155,7 +5885,9 @@ async function whatIfSave(plugin) {
   WI.saving = true;
   try {
     const out = { about: 'Your own estimates for work not yet returned. Not grades: they are never copied into assessment notes, and an estimate is ignored once a real score is recorded.', estimates: WI.data };
-    await plugin.app.vault.adapter.write(EST_PATH, JSON.stringify(out, null, 2) + '\n');
+    const V = plugin.app.vault, f = V.getAbstractFileByPath(EST_PATH), text = JSON.stringify(out, null, 2) + '\n';
+    if (f instanceof TFile) await V.process(f, () => text);
+    else { if (!V.getAbstractFileByPath('Academics')) await V.createFolder('Academics'); await V.create(EST_PATH, text); }
   } finally { window.setTimeout(() => { WI.saving = false; }, 300); }
   WI.ver++;
 }
@@ -5253,9 +5985,9 @@ function estimateCell(plugin, row, pc, t, est, wait) {
 }
 
 // ---------- course workspace: projection with estimates, then the target calculator ----------
-// The engine's own rule (core.gradeFor): no grade when the cutoffs cannot decide it
+// The engine's own rule (core.gradeFor): no grade when the minimums cannot decide it
 function letterFromCutoffs(c, pct100) {
-  return fmtGrade(HQCore.gradeFor(pct100, c.fm, grading())) || `no ${gradeWord()} (cutoffs incomplete)`;
+  return fmtGrade(HQCore.gradeFor(pct100, c.fm, grading())) || `no ${gradeWord()} (minimums incomplete)`;
 }
 function estimateFigure(figs, plugin, res, c) {
   const ests = estimatesIn(plugin, c.path);
@@ -5278,25 +6010,33 @@ function targetMath(plugin, res, c, comps) {
   const ests = estimatesIn(plugin, c.path);
   const useEst = ests.length ? store.get('target-est:' + c.path) !== 'false' : false;
   const cf = (useEst ? simulate(plugin, res) : res).fields.get(c.path) || {};
-  // What is left: unscored items (estimates count as scored when switched on), and components with no items yet
-  let wsum = 0, remaining = 0; const left = [];
+  // What is left: unscored items (estimates count as scored when switched on), items still to be added, and parts with none yet
+  let wsum = 0; const left = [], shape = [];
   for (const g of comps) {
-    const w = Number(g.fm.weight) || 0; wsum += w;
-    const items = tasksOf(plugin, c.path).filter((t) => first(t.fm.component) === g.path);
-    if (!items.length) { if (w > 0) { remaining += w; left.push({ g, w, none: true }); } continue; }
-    for (const t of items) {
-      if (isScored(t) || (useEst && estimateOf(t))) continue;
-      const iw = w / items.length; remaining += iw; left.push({ g, t, w: iw });
-    }
+    const w = Number(g.fm.weight) || 0; wsum += w; if (!(w > 0)) continue;
+    const items = tasksOf(plugin, c.path).filter((t) => first(t.fm.component) === g.path), scores = [];
+    for (const t of items) { const e = isScored(t) ? null : useEst && estimateOf(t); if (isScored(t)) scores.push(Number(t.fm.raw_score) / Number(t.fm.total_score)); else if (e) scores.push(e.frac); }
+    const m = HQCore.componentMath(scores, items.length, g.fm), open = Math.max(m.slots, 1) - scores.length;
+    shape.push({ w, scores, slots: m.slots, open, fm: g.fm });
+    if (!m.slots) { left.push({ g, w, none: true }); continue; }
+    for (const t of items) if (!isScored(t) && !(useEst && estimateOf(t))) left.push({ g, t, w: w / m.counted });
+    if (m.slots > items.length) left.push({ g, w: w * Math.min(1, (m.slots - items.length) / m.counted), more: m.slots - items.length });
   }
-  const locked = Number(cf.grade_pct) || 0, done = remaining <= 1e-9;
-  // Engine rule: once everything is scored, projected = points earned ÷ total weight, and each item is capped at 100%
-  const rows = letters.map(([l, at]) => ({ l, cut: Number(at), r: done ? null : (Number(at) / 100 * wsum - locked) / remaining }));
+  // The course total if everything left averages x (0 to 1): the engine's own formula, with x filled in
+  const totalAt = (x) => shape.reduce((a, s) => a + s.w * HQCore.componentMath(s.scores.concat(Array(s.open).fill(x)), s.slots, s.fm).earned, 0);
+  const locked = totalAt(0), remaining = Math.max(0, totalAt(1) - locked), done = !left.length || remaining <= 1e-9, drops = shape.some((s) => Number(s.fm.drop_lowest) > 0);
+  // Without dropped scores the total rises evenly with x. With them, find x by halving.
+  const needed = (goal) => {
+    if (!drops || goal <= locked || goal > locked + remaining) return (goal - locked) / remaining;
+    let lo = 0, hi = 1; for (let i = 0; i < 50; i++) { const mid = (lo + hi) / 2; if (totalAt(mid) >= goal) hi = mid; else lo = mid; }
+    return hi;
+  };
+  const rows = letters.map(([l, at]) => ({ l, cut: Number(at), r: done ? null : needed(Number(at) / 100 * wsum) }));
   const key = 'target:' + c.path, saved = store.get(key), avg = Number(cf.live_pct) || 0;
   // Until you choose, aim for the grade above the projected one, if it can still be reached
   const reach = rows.filter((x) => x.r !== null && x.r <= 1 + 1e-9), up = reach.filter((x) => x.cut > avg * 100);
   const pick = rows.find((x) => x.l === saved) || (cf.live_grade && up[up.length - 1]) || reach[0] || rows[rows.length - 1] || null;
-  return { rows, pick, key, ests, useEst, wsum, remaining, left, locked, done, avg, hasAvg: !!cf.live_grade, best: wsum > 0 ? (locked + remaining) / wsum : 0 };
+  return { rows, pick, key, ests, useEst, wsum, totalAt, drops, remaining, left, locked, done, avg, hasAvg: !!cf.live_grade, best: wsum > 0 ? (locked + remaining) / wsum : 0 };
 }
 // One line that answers "what do I need?", with the full tool folded behind it
 function targetSection(ws, plugin, res, c, comps, T) {
@@ -5304,11 +6044,12 @@ function targetSection(ws, plugin, res, c, comps, T) {
   const { rows, pick: x, ests, useEst, wsum, remaining, left, locked, avg, hasAvg } = T;
   const p2 = (v) => `${Math.round(v * 10000) / 100}%`;
   const sec = ws.createDiv({ cls: 'hq-target' });
-  if (!rows.length) { sec.createDiv({ cls: 'hq-target-say', text: isPctGrading() ? 'Set a pass mark in Settings to see what passing needs.' : 'Add this course’s grade cutoffs in Edit course to see what each grade needs.' }); return; }
+  if (!(wsum > 0)) { sec.createDiv({ cls: 'hq-target-say', text: 'Add weights to see what each grade needs.' }); return; }
+  if (!rows.length) { sec.createDiv({ cls: 'hq-target-say', text: isPctGrading() ? 'Set a pass mark in Settings to see what passing needs.' : 'Add this course’s grade minimums in Edit course to see what each grade needs.' }); return; }
   if (T.done) {
     // Both sides are rounded, so only a real difference counts. Scores above their total can lift the course grade past the points in the bar; the grade is the one to quote
     const over = avg > (wsum > 0 ? locked / wsum : 0) + 1e-4, p = over ? avg * 100 : wsum > 0 ? locked / wsum * 100 : 0;
-    sec.createDiv({ cls: 'hq-target-say', text: `Everything is ${useEst ? 'scored or estimated' : 'scored'}: ${isPctGrading() ? p2(p / 100) : `${p2(p / 100)}, ${letterFromCutoffs(c, p)} by this course’s cutoffs`}.${over ? ' A score above its total adds to the grade, but not to the bar.' : ''}` });
+    sec.createDiv({ cls: 'hq-target-say', text: `Everything is ${useEst ? 'scored or estimated' : 'scored'}: ${isPctGrading() ? p2(p / 100) : `${p2(p / 100)}, ${letterFromCutoffs(c, p)} by this course’s minimums`}.${over ? ' A score above its total adds to the grade, but not to the bar.' : ''}` });
     estToggle(sec, plugin, c, ests, useEst); return;
   }
   const line = sec.createDiv({ cls: 'hq-target-line' });
@@ -5327,6 +6068,7 @@ function targetSection(ws, plugin, res, c, comps, T) {
   const more = sec.createEl('details', { cls: 'hq-target-more' }); more.createEl('summary', { text: 'What that means for each item' });
   const why = [];
   if (hasAvg) why.push(`Your average on ${useEst ? 'scored and estimated' : 'scored'} work so far is ${fracPct(avg)}. ${fracPct(remaining)} of the grade is still open.`);
+  if (T.drops) why.push('Dropped scores are already taken into account.');
   if (Math.abs(wsum - 1) > 1e-6) why.push(`Weights add up to ${Math.round(wsum * 100000) / 1000}%, so the target is ${x.cut}% of that total.`);
   if (why.length) more.createDiv({ cls: 'hq-quiet', text: why.join(' ') });
   // Per remaining item: the score that average means on each
@@ -5334,9 +6076,9 @@ function targetSection(ws, plugin, res, c, comps, T) {
     const list = more.createDiv({ cls: 'hq-target-items', attr: { role: 'list' } });
     for (const it of left) {
       const r = list.createDiv({ cls: 'hq-target-item', attr: { role: 'listitem' } }), nm = r.createSpan({ cls: 'hq-target-name' });
-      if (it.none) nm.setText(`${compShort(it.g)} (no items yet)`); else noteLink(plugin, nm, titleOf(it.t), it.t.path);
-      r.createSpan({ cls: 'hq-target-w', text: `${it.none ? '' : compShort(it.g) + ', '}${fracPct(it.w)}` });
-      const tot = !it.none && Number(it.t.fm.total_score) > 0 ? Number(it.t.fm.total_score) : null;
+      if (it.none) nm.setText(`${compShort(it.g)} (nothing added yet)`); else if (it.more) nm.setText(`${compShort(it.g)}, ${it.more} more to come`); else noteLink(plugin, nm, titleOf(it.t), it.t.path);
+      r.createSpan({ cls: 'hq-target-w', text: `${it.none || it.more ? '' : compShort(it.g) + ', '}${fracPct(it.w)}` });
+      const tot = it.t && Number(it.t.fm.total_score) > 0 ? Number(it.t.fm.total_score) : null;
       r.createSpan({ cls: 'hq-target-need', text: tot ? `${Math.ceil(x.r * tot * 10) / 10} / ${tot}` : fracPct(x.r) });
     }
   }
@@ -5351,7 +6093,7 @@ function targetSection(ws, plugin, res, c, comps, T) {
     const v = ti.value.trim(); store.set('target-try:' + c.path, v);
     const use = v === '' ? ti.placeholder : v;
     if (use === '' || !isFinite(Number(use))) { out.setText('type a percent'); return; }
-    const a = Math.max(0, Math.min(Number(use), 100)) / 100, p = (locked + a * remaining) / (wsum || 1) * 100;
+    const a = Math.max(0, Math.min(Number(use), 100)) / 100, p = T.totalAt(a) / (wsum || 1) * 100;
     out.setText(isPctGrading() ? p2(p / 100) : `${p2(p / 100)}, ${letterFromCutoffs(c, p)}`);
   };
   ti.addEventListener('input', show); show();
@@ -5434,7 +6176,7 @@ function reviewPointer(plugin, parent, res, scope) {
   if (wait) { const s = p.createEl('a', { href: '#', cls: 'hq-clickable', text: wait.title }); s.addEventListener('click', (e) => { e.preventDefault(); goScores(plugin); }); }
   if (!n) return true;
   if (wait) p.appendText(', and ');
-  const a = p.createEl('a', { href: '#', text: `${n} ${more}${n === 1 ? 'thing' : 'things'} to review` });
+  const a = p.createEl('a', { href: '#', text: `${n} ${more}${n === 1 ? 'thing' : 'things'} to check` });
   openLink(plugin, a, 'Review.md');
   return true;
 }
@@ -5447,8 +6189,9 @@ function decisions(plugin, res, scope) {
   if (scope !== 'fin') {
     const odd = R.tasks.filter((t) => !blank(t.fm.raw_score) && !HQCore.isScored(t.fm));
     if (odd.length) out.push({ sev: 'warning', scope: 'acad', affects: 'avg', short: `${plural(odd.length, 'score')} not counted`, title: `${plural(odd.length, 'score')} can’t be read`, note: 'A score needs a plain number, and a number for what it is out of. Until then it is left out of the grade.', links: odd.map((t) => [taskLabel(t), t.path]) });
+    out.push(...gradeSetupIssues(plugin, res));
     const wait = R.tasks.filter((t) => blank(t.fm.raw_score) && needsScore(plugin, t) && taskInActiveTerm(plugin, t)).sort((a, b) => String(a.fm.date || '').localeCompare(String(b.fm.date || '')));
-    if (wait.length) out.push({ sev: 'warning', scope: 'acad', kind: 'awaiting', affects: 'avg', short: `${wait.length} ${wait.length === 1 ? 'score' : 'scores'} not entered`, title: `${plural(wait.length, 'score')} to enter`, note: 'Finished work without a score is left out of the grade.', links: wait.map((t) => [taskLabel(t), t.path]) });
+    if (wait.length) out.push({ sev: 'warning', scope: 'acad', kind: 'awaiting', affects: 'avg', short: `waiting for ${plural(wait.length, 'score')}`, title: `Waiting for ${plural(wait.length, 'score')}`, note: 'Work you finished. It is left out of the grade until you type the score.', links: wait.map((t) => [taskLabel(t), t.path]) });
   }
   if (!scope && (plugin.conflicts || []).length) out.push({ sev: 'warning', scope: 'all', title: `${plugin.conflicts.length} synced ${plugin.conflicts.length === 1 ? 'copy is' : 'copies are'} not counted`, note: 'Your sync tool saved two versions of a note. Keep the right one and delete the other.', links: plugin.conflicts.map((p) => [p.split('/').pop().replace(/\.md$/, ''), p]) });
   if (scope !== 'acad') {
@@ -5471,10 +6214,32 @@ function decisions(plugin, res, scope) {
     // Used up exactly (rent, paid) needs nothing from you, and Budget says so
     const near = nowIs(HQCore.BUDGET.NEAR).filter((c) => !usedUp((F.get(c.path) || {}).spent_this_month || 0, Number(c.fm.monthly_limit)));
     if (near.length) out.push({ sev: 'warning', scope: 'fin', title: `Near the limit: ${near.map((c) => `${c.fm.category} ${Math.round(F.get(c.path).spent_this_month / Number(c.fm.monthly_limit) * 100)}%`).join(', ')}`, path: 'Finance/Budget.md' });
-    if (d.free_to_spend < 0) out.push({ sev: 'error', urgent: true, scope: 'fin', title: `Free to spend is negative (${money(d.free_to_spend)})`, path: 'Finance/Accounts.md' });
+    if (d.free_to_spend < 0) out.push({ sev: 'error', urgent: true, scope: 'fin', title: d.set_aside > 0.004 ? `Goals hold ${money(-d.free_to_spend)} more than you have` : `Your accounts are ${money(-d.free_to_spend)} below zero`, path: 'Finance/Accounts.md' });
   }
   const rank = { error: 0, warning: 1, info: 2 };
   return out.sort((a, b) => rank[a.sev] - rank[b.sev]);
+}
+
+// Numbers typed into a note that the grade cannot use. Left alone they would quietly give a wrong grade or none.
+function gradeSetupIssues(plugin, res) {
+  const R = plugin.records, out = [], g = grading(), nm = (c) => c.fm.course_code || baseName(c.path), live = (c) => c.fm.status !== 'Withdrawn', bad = (v) => !blank(v) && !(isFinite(Number(v)) && Number(v) >= 0);
+  const push = (title, note, links, extra) => out.push(Object.assign({ sev: 'warning', scope: 'acad', affects: 'avg', short: title, title, note, links }, extra));
+  const scale = HQCore.scaleProblems(g);
+  if (scale.length) push('Your grading scale contradicts itself', `${scale[0]} Fix it in Settings, Student Tracker.`, []);
+  const cuts = R.courses.filter((c) => live(c) && blank(c.fm.official_grade) && HQCore.cutoffProblems(c.fm.cutoffs, g).length);
+  if (cuts.length) push(`${plural(cuts.length, 'course has', 'courses have')} grade minimums that don’t work`, HQCore.cutoffProblems(cuts[0].fm.cutoffs, g)[0], cuts.map((c) => [nm(c), c.path]));
+  const us = R.courses.filter((c) => bad(c.fm.units));
+  if (us.length) push(`${unitWord() === 'unit' ? 'Units' : 'Credits'} that can’t be read`, 'Type a plain number, such as 3. Until then the course is left out of the average.', us.map((c) => [`${nm(c)}: ${c.fm.units}`, c.path]));
+  const ws = R.components.filter((x) => bad(x.fm.weight));
+  if (ws.length) push('Weights that can’t be read', 'In the note a weight is a share of 1, so 20% is 0.2. It is easier to type it with Edit weights on the course.', ws.map((x) => [`${baseName(x.path)}: ${x.fm.weight}`, first(x.fm.course) || x.path]));
+  // More than the whole course: a weight typed as 20 instead of 0.2, or a part listed twice
+  const heavy = R.courses.filter((c) => live(c) && blank(c.fm.official_grade) && compsOf(plugin, c.path).reduce((a, x) => a + (Number(x.fm.weight) || 0), 0) > 1 + 1e-6);
+  if (heavy.length) push(`Weights add up to more than 100%`, 'The grade is wrong until they add up to 100%.', heavy.map((c) => [nm(c), c.path]));
+  const neg = R.tasks.filter((t) => Number(t.fm.raw_score) < 0);
+  if (neg.length) push(`${plural(neg.length, 'score is', 'scores are')} below zero`, 'It lowers the average. Type the points earned.', neg.map((t) => [taskLabel(t), t.path]));
+  const odd = R.courses.filter((c) => { const o = c.fm.official_grade; if (blank(o)) return false; const v = HQCore.gradeValue(o, g); return !v.counts && !v.dropped && !knownMark(o); });
+  if (odd.length) push(`${plural(odd.length, 'official grade is', 'official grades are')} not on your scale`, `Not counted in your ${avgName()}. Fix the grade, or add it to Other marks in Settings.`, odd.map((c) => [`${nm(c)}: ${c.fm.official_grade}`, c.path]));
+  return out;
 }
 
 RENDER.review = function (el, plugin, res) {
@@ -5498,10 +6263,10 @@ RENDER.review = function (el, plugin, res) {
 };
 // Straight to the form that fixes it, not to the note's raw properties. ⌘-click still opens the note.
 function fixLink(plugin, parent, text, path) {
-  const R = plugin.records, t = R.tasks.find((x) => x.path === path), x = !t && R.transactions.find((r) => r.path === path), a = !t && !x && R.accounts.find((r) => r.path === path);
-  if (!t && !x && !a) return noteLink(plugin, parent, text, path);
+  const R = plugin.records, t = R.tasks.find((x) => x.path === path), crs = !t && R.courses.find((r) => r.path === path), x = !t && R.transactions.find((r) => r.path === path), a = !t && !x && R.accounts.find((r) => r.path === path);
+  if (!t && !x && !a && !crs) return noteLink(plugin, parent, text, path);
   const l = parent.createEl('a', { text, href: '#', cls: 'hq-item-text' });
-  editLink(plugin, l, path, () => (t ? new AssessmentModal(plugin, { rec: t }).open() : x ? new TxnEditModal(plugin, x).open() : showTxnsFor(plugin, path)));
+  editLink(plugin, l, path, () => (t ? new AssessmentModal(plugin, { rec: t }).open() : crs ? openCourse(plugin, path) : x ? new TxnEditModal(plugin, x).open() : showTxnsFor(plugin, path)));
   return l;
 }
 function reviewRow(plugin, list, it, hidden) {
@@ -5510,14 +6275,14 @@ function reviewRow(plugin, list, it, hidden) {
   if (it.urgent) t.createSpan({ cls: 'hq-urgent-dot', attr: { role: 'img', 'aria-label': 'Urgent', title: 'Urgent' } });
   if (it.path) openLink(plugin, t.createEl('a', { href: '#', text: it.title }), it.path); else t.createSpan({ text: it.title });
   if (it.note) main.createDiv({ cls: 'hq-ritem-note', text: it.note });
-  if (it.links) {
+  if (it.links && it.links.length) {
     const l = main.createDiv({ cls: 'hq-ritem-links' });
     it.links.slice(0, 8).forEach(([x, p]) => fixLink(plugin, l, x, p));
     if (it.links.length > 8) l.createSpan({ text: `and ${it.links.length - 8} more` });
   }
   const acts = row.createDiv({ cls: 'hq-ritem-acts' });
   if (!hidden) {
-    if (it.kind === 'awaiting') actionButton(acts, 'Enter scores', null, () => goScores(plugin));
+    if (it.kind === 'awaiting') actionButton(acts, 'Add scores', null, () => goScores(plugin));
     for (const [label, run] of (it.fixes || []).slice(0, 1)) actionButton(acts, label, null, run);
   }
   const b = acts.createEl('button', { cls: 'hq-link-btn', text: hidden ? 'Show again' : 'Hide', attr: { 'aria-label': `${hidden ? 'Show again' : 'Hide'}: ${it.title}`, title: hidden ? 'Put it back in the list' : it.kind ? 'Comes back if the list grows to about twice its size' : 'Comes back if anything about it changes' } });
@@ -5525,15 +6290,17 @@ function reviewRow(plugin, list, it, hidden) {
 }
 
 // =====================================================================
-// Academics ("Compare courses"): the term average, then every course on
+// Academics ("Progress"): the term average, then every course on
 // one scale. These replace the older versions of the same sections.
 // =====================================================================
 RENDER['acad-strip'] = function (el, plugin, res) {
+  degreeSection(plugin, res, el);
   const t = activeTerm(plugin, res); if (!t) return;
+  el = el.createEl('section', { cls: 'hq-group' }); head(el, 'This term');
   const nEst = estimatesInTerm(plugin, t.path).length, st = nEst ? simulate(plugin, res).terms.find((x) => x.path === t.path) : null;
   if (t.average === null) { el.createDiv({ cls: 'hq-say', text: `No course has a grade yet. The term ${avgName()} appears after your first score.` }); return; }
   const p = el.createDiv({ cls: 'hq-big', text: `${fmtAvg(t.average)} ` }); p.createSpan({ cls: 'hq-big-unit', text: `term ${avgName()}` });
-  const say = [`${avgSource(plugin, t)}, from ${plural(t.graded_units, 'graded unit')}.`];
+  const say = [`${avgSource(plugin, t)}, from ${plural(t.graded_units, `graded ${unitWord()}`)}.`];
   if (honorsOn() && t.honors) say.push(`${t.honors}.`);
   if (honorsOn() && t.next_name) say.push(`${t.gap} away from ${t.next_name}.`);
   if (st && st.average !== null) say.push(`${fmtAvg(st.average)} with your ${nEst === 1 ? 'estimate' : 'estimates'}.`);
@@ -5551,7 +6318,7 @@ RENDER['course-ledger'] = function (el, plugin, res) {
   // Weakest first by grade. If one scored course has no grade letter, they are only comparable by percentage.
   const lacks = list.some(({ c, f }) => !off(c) && f.live_grade && blank(f.final_grade)), scored = (x) => (x.f.live_grade || !blank(x.f.final_grade) ? 0 : 1);
   list.sort((a, b) => off(a.c) - off(b.c) || scored(a) - scored(b) || (lacks ? 0 : weakFirst(a.f.grade_points, b.f.grade_points)) || (Number(a.f.live_pct) || 0) - (Number(b.f.live_pct) || 0));
-  if (!list.length) { emptyState(el, R.courses.length ? 'No courses in the active term yet.' : 'No courses yet.', ['Open Courses', () => plugin.open('Academics/Courses.md')]); return; }
+  if (!list.length) { emptyState(el, R.courses.length ? 'No courses in the current term yet.' : 'No courses yet.', ['Open Courses', () => plugin.open('Academics/Courses.md')]); return; }
   const sec = el.createEl('section', { cls: 'hq-group hq-cmp' });
   head(sec, 'Courses', { note: list.length > 1 ? 'weakest first' : null });
   for (const { c, f } of list) {
@@ -5561,22 +6328,22 @@ RENDER['course-ledger'] = function (el, plugin, res) {
     const who = r.createDiv({ cls: 'hq-cmp-who' }), a = who.createEl('a', { href: '#', cls: 'hq-cmp-name', attr: { 'aria-label': `Open ${code}` } }); courseDot(a, code, c.path);
     if (c.fm.course_title) a.createSpan({ text: c.fm.course_title });
     a.addEventListener('click', (e) => { e.preventDefault(); openCourse(plugin, c.path); });
-    who.createDiv({ cls: 'hq-quiet', text: [off(c) ? 'Withdrawn' : null, blank(c.fm.units) ? 'No units yet' : plural(Number(c.fm.units), 'unit'), official ? 'official grade' : graded && !isPctGrading() ? `${f.live_grade} projected` : graded ? 'projected' : 'nothing scored yet'].filter(Boolean).join(', ') });
+    who.createDiv({ cls: 'hq-quiet', text: [off(c) ? 'Withdrawn' : null, blank(c.fm.units) ? `No ${unitWord()}s yet` : units(Number(c.fm.units)), official ? 'official grade' : graded && !isPctGrading() ? `${f.live_grade} so far` : graded ? 'so far' : 'no scores yet'].filter(Boolean).join(', ') });
     const st = r.createDiv({ cls: 'hq-cmp-stand' });
     if (off(c)) continue;
     if (p && p.locked !== null) {
-      const b = st.createDiv({ cls: 'hq-cmp-bar', attr: { role: 'img', 'aria-label': `${pct(p.locked)} locked in, ${pct(p.open)} still open, ${pct(p.lost)} lost` } });
+      const b = st.createDiv({ cls: 'hq-cmp-bar', attr: { role: 'img', 'aria-label': `${pct(p.locked)} earned, ${pct(p.open)} still open, ${pct(p.lost)} missed` } });
       for (const [k, x] of [['is-locked', p.locked], ['is-open', p.open]]) if (x > 0.0005) b.createSpan({ cls: 'hq-gb-part ' + k }).style.width = `${Math.min(100, x * 100).toFixed(2)}%`;
     }
     st.createDiv({ cls: 'hq-quiet', text: official ? 'Final' : (p && p.locked === null && p.note) || nextGradeText(plugin, res, c) });
   }
-  sec.createDiv({ cls: 'hq-cap', text: 'Each bar is the whole grade. Solid is locked in, striped is still open, empty is lost.' });
+  sec.createDiv({ cls: 'hq-cap', text: 'Each bar is the whole grade. Solid is earned, striped is still open, empty is missed.' });
 };
 // "B needs an average of 87.3% on the rest", from the same target the Courses page shows
 function nextGradeText(plugin, res, c) {
   const T = targetMath(plugin, res, c, compsOf(plugin, c.path)), x = T && T.pick, est = T && T.useEst ? ', counting your estimates' : '';
   if (!T) return '';
-  if (!x) return isPctGrading() ? '' : 'Add grade cutoffs to see what each grade needs';
+  if (!x) return isPctGrading() ? '' : 'Add grade minimums to see what each grade needs';
   if (T.done) return 'Everything is scored';
   const what = isPctGrading() ? 'Passing' : x.l;
   if (x.r <= 0) return `${what} is already yours${est}`;
@@ -5698,7 +6465,7 @@ function taskMenu(plugin, t, m, o = {}) {
   menuItem(m, t.fm.date ? 'Change date…' : 'Add a date…', 'calendar', () => changeTaskDate(plugin, t));
   menuItem(m, isHigh(t) ? 'Remove high priority' : 'Mark high priority', 'flag', () => setFmUndoable(plugin, t.path, { priority: isHigh(t) ? null : 'High' }, isHigh(t) ? 'Priority cleared' : 'Marked high priority'));
   m.addSeparator();
-  if (graded && !scored && !o.inCourse) menuItem(m, estimateOf(t) ? 'Change estimate on Courses' : 'Estimate on Courses', 'sigma', () => { store.set('view-course', first(t.fm.course)); plugin.open('Academics/Courses.md'); });
+  if (graded && !scored && !o.inCourse) menuItem(m, estimateOf(t) ? 'Change my estimate' : 'Estimate my score', 'sigma', () => { store.set('view-course', first(t.fm.course)); plugin.open('Academics/Courses.md'); });
   menuItem(m, graded && !scored ? 'Edit or enter score…' : 'Edit…', 'pencil', () => new AssessmentModal(plugin, { rec: t }).open());
   if (!o.inCourse && first(t.fm.course)) menuItem(m, 'Open course', 'graduation-cap', () => { store.set('view-course', first(t.fm.course)); plugin.open('Academics/Courses.md'); });
   menuItem(m, 'Open note', 'file-text', () => plugin.open(t.path));

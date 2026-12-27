@@ -57,7 +57,7 @@ function moneyState(plugin, res) {
       out.sum = day.left === 0 && day.billsDue > 0 ? `${money(day.free)} free, all of it needed for bills.` : `${money(day.free)} free${bills}, over ${plural(day.days, 'day')}.`;
     }
   } else {
-    out.bad = d.free_to_spend < 0; out.big = money(d.free_to_spend); out.unit = 'free to spend';
+    out.bad = d.free_to_spend < 0; out.big = money(d.free_to_spend); out.unit = d.set_aside > 0.004 ? 'not set aside' : 'in your accounts';
     out.sum = day.why === 'passed' ? `Your allowance date, ${shortDate(HQCore.parseDate(fm.next_allowance), today, { plain: true })}, has arrived or passed.` : '';
   }
   return out;
@@ -86,7 +86,7 @@ function datedLater(plugin) {
 // Draws the lead figure, the ways to log a usual expense, and when money was last logged
 function moneyLead(plugin, res, parent, opt = {}) {
   const st = moneyState(plugin, res);
-  bigFigure(parent, st.big, st.unit, opt.full ? st.sum.replace(' free', ' free to spend') : st.sum, st.bad);
+  bigFigure(parent, st.big, st.unit, st.sum, st.bad);
   if (opt.under) parent.createDiv({ cls: 'hq-cap' + (opt.underBad ? ' hq-bad' : ''), text: opt.under });
   if (!st.dated) allowanceLink(plugin, parent, st.day.why === 'passed' ? 'Set the next date' : 'Set your next allowance');
   else if (opt.full) allowanceLink(plugin, parent, 'Change allowance date');
@@ -106,6 +106,14 @@ function moneyLead(plugin, res, parent, opt = {}) {
 }
 // The Money block on Home, inside a section that already has its heading
 function moneyToday(plugin, res, parent) { moneyLead(plugin, res, parent); }
+
+// "224.80 left for Food this month.", the one thing worth knowing right after spending. Nothing without a limit.
+function limitLeft(plugin, path, amount, date) {
+  const c = path && plugin.records.categories.find((x) => x.path === path), lim = c && Number(c.fm.monthly_limit) || 0;
+  if (!(lim > 0) || String(date).slice(0, 7) !== todayStr().slice(0, 7)) return '';
+  const left = Math.round((lim - ((plugin.result.fields.get(path) || {}).spent_this_month || 0) - amount) * 100) / 100, name = c.fm.category || baseName(path);
+  return left < 0 ? ` ${money(-left)} over the ${name} limit this month.` : ` ${money(left)} left for ${name} this month.`;
+}
 
 // ---------- one-tap repeat expenses ----------
 // Bills have their own button, and an expense whose account or category is gone cannot be logged again
@@ -264,7 +272,7 @@ RENDER['finance-home'] = function (el, plugin, res, opts, ctx) {
     const f = F.get(a.path) || {}, owed = a.fm.kind === 'Receivable';
     const r = al.createDiv({ cls: 'hq-kv-row hq-clickable' + (owed ? ' is-owed' : '') });
     r.createSpan({ cls: 'hq-kv-k', text: a.fm.account || a.file.basename });
-    r.createSpan({ cls: 'hq-kv-m' + ((f.free_to_spend || 0) < -0.004 && !owed ? ' hq-bad' : ''), text: owed ? 'owed to you' : (f.in_savings_goals || 0) > 0.004 ? `${money(f.free_to_spend)} free` : '' });
+    r.createSpan({ cls: 'hq-kv-m' + ((f.free_to_spend || 0) < -0.004 && !owed ? ' hq-bad' : ''), text: owed ? 'owed to you' : (f.in_savings_goals || 0) > 0.004 ? `${money(f.free_to_spend)} not in goals` : '' });
     r.createSpan({ cls: 'hq-kv-v' + (f.current_balance < 0 ? ' hq-bad' : ''), text: money(f.current_balance) });
     rowLink(plugin, r, a.path, () => showTxns(plugin, { account: a.path }), 'Show its transactions');
   }
@@ -363,12 +371,12 @@ RENDER.accounts = function (el, plugin, res) {
   const list = R.accounts.map((a) => ({ a, f: F.get(a.path) || {} })).sort((x, y) => (x.a.fm.kind === 'Receivable') - (y.a.fm.kind === 'Receivable') || (y.f.current_balance || 0) - (x.f.current_balance || 0));
   if (!list.length) { emptyState(el, 'No accounts yet. Add the places your money is: a wallet, a bank, an e-wallet.', ['Add account', () => new AccountModal(plugin).open()]); return; }
   const have = d.total_position - d.receivables;
-  bigFigure(el, money(have), 'in your accounts', `${money(d.free_to_spend)} free to spend, ${money(d.set_aside)} set aside in goals.${Math.abs(d.receivables) > 0.004 ? ` ${money(d.receivables)} owed to you is not counted.` : ''}`, have < 0);
+  bigFigure(el, money(have), 'in your accounts', `${money(d.set_aside)} of it is set aside in goals, ${money(d.free_to_spend)} is not.${Math.abs(d.receivables) > 0.004 ? ` ${money(d.receivables)} owed to you is not counted.` : ''}`, have < 0);
   const box = el.createDiv({ cls: 'hq-mlist is-accounts' });
   for (const { a, f } of list) {
     const owed = a.fm.kind === 'Receivable', name = a.fm.account || a.file.basename, goals = f.in_savings_goals || 0;
     const r = moneyRow(box, owed ? 'is-owed' : '');
-    rowName(r.main, name, 'Show its transactions', () => showTxnsFor(plugin, a.path), owed ? 'Owed to you' : goals > 0.004 ? `${money(f.free_to_spend)} free, ${money(goals)} in goals` : '');
+    rowName(r.main, name, 'Show its transactions', () => showTxnsFor(plugin, a.path), owed ? 'Owed to you' : goals > 0.004 ? `${money(goals)} of it in goals` : '');
     if (!blank(a.fm.actual_balance)) { const g = f.difference_vs_actual || 0, off = Math.abs(g) >= 0.01; r.note.setText(off ? `Its app shows ${money(Math.abs(g))} ${g > 0 ? 'more' : 'less'}` : 'Matches its app'); r.note.toggleClass('hq-strong', off); }
     r.amt.setText(money(f.current_balance)); r.amt.toggleClass('hq-bad', f.current_balance < 0);
     if (!owed) { const b = r.acts.createEl('button', { cls: 'hq-textbtn', text: 'Check balance', attr: { 'aria-label': `Check the balance of ${name}` } }); b.addEventListener('click', () => new CheckBalanceModal(plugin, a).open()); }
@@ -402,7 +410,7 @@ RENDER.budget = function (el, plugin, res) {
   monthPicker(plugin, res, el);
   // The budget's own pace, for this month only. Home and Overview show what the money itself allows, which can be more.
   const now = HQCore.parseDate(todayStr()), left = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate() - now.getDate() + 1;
-  const daily = d.is_current_month && lim > 0 && d.budget_remaining > 0 ? `${money(Math.floor(d.budget_remaining / left * 100 + 1e-6) / 100)} a day for the next ${plural(left, 'day')}. ` : '';
+  const daily = d.is_current_month && lim > 0 && d.budget_remaining > 0 ? `To stay within your limits: ${money(Math.floor(d.budget_remaining / left * 100 + 1e-6) / 100)} a day for the rest of ${fmtDate(now, { month: 'long' })}. ` : '';
   // Spending without a limit still comes out of the total, so the figure says how much of it there is
   const free = Math.round(rows.filter((x) => !(x.lim > 0)).reduce((s, x) => s + (x.f.month_spent || 0), 0) * 100) / 100, loose = free > 0.004 ? `, including ${money(free)} in categories without a limit` : '';
   if (lim > 0) bigFigure(el, money(Math.abs(d.budget_remaining)), d.budget_remaining < 0 ? 'over budget' : `left of ${money(lim)}`, `${daily}${money(d.expenses)} spent${d.budget_remaining < 0 ? ` of ${money(lim)}` : d.is_current_month ? ' so far' : ''}${loose}.`, d.budget_remaining < 0);
@@ -740,7 +748,7 @@ class TransactionModal extends Modal {
     ]);
     // A bill has its own account; paying one says nothing about where the next expense comes from
     if (v.account && !this.bill) store.set('last-account', v.account);
-    toast(`Logged ${desc}, ${money(fm.amount)}`, async () => {
+    toast(`Logged ${desc}, ${money(fm.amount)}.${v.type === 'Expense' ? limitLeft(this.plugin, v.category, fm.amount, v.date) : ''}`, async () => {
       if (this.plugin.app.vault.getAbstractFileByPath(f.path) !== f) throw new Error('that note is no longer there');
       await trash(this.plugin, [f.path]);
     });
@@ -929,7 +937,7 @@ const billMissed = (plugin, b) => (b.fm.active === true ? HQCore.missedDue(b.fm.
 function billPayment(plugin, res, b) {
   const nd = (res.fields.get(b.path) || {}).next_due; if (!nd) return null;
   const next = HQCore.parseDate(nd), f = b.fm.frequency;
-  const prev = freqDays(f) ? new Date(next.getTime() - freqDays(f) * DAY_MS) : freqMonths(f) ? HQCore.addMonths(next, -freqMonths(f)) : null;
+  const prev = freqDays(f) ? new Date(next.getFullYear(), next.getMonth(), next.getDate() - freqDays(f)) : freqMonths(f) ? HQCore.addMonths(next, -freqMonths(f)) : null;
   // Counts for the coming due date only in the second half of the cycle; earlier is a late payment for the last one
   const from = prev ? new Date(prev.getTime() + (next - prev) / 2) : null;
   // A one-time bill has no next cycle, so paying it late still pays it
@@ -1068,7 +1076,7 @@ RENDER.goals = function (el, plugin, res) {
   const R = plugin.records, F = res.fields, of = (g) => F.get(g.path) || {};
   const goals = R.goals.filter((g) => g.fm.goal || of(g).current_saved).sort((a, b) => (of(b).current_saved || 0) - (of(a).current_saved || 0));
   if (!goals.length) { emptyState(el, 'No savings goals yet. Add one, then use Add money to set money aside for it.', ['Add goal', () => new GoalModal(plugin).open()]); return; }
-  bigFigure(el, money(goals.reduce((s, g) => s + (of(g).current_saved || 0), 0)), 'set aside', 'It is still in your accounts, but not counted as free to spend.');
+  bigFigure(el, money(goals.reduce((s, g) => s + (of(g).current_saved || 0), 0)), 'set aside', 'It is still in your accounts, but kept out of what you can spend.');
   const list = el.createDiv({ cls: 'hq-mlist is-goals' });
   for (const g of goals) {
     const f = of(g), name = g.fm.goal || 'Untitled goal', tgt = Number(g.fm.target) || 0, end = HQCore.parseDate(g.fm.deadline);

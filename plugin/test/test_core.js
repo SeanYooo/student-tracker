@@ -63,7 +63,8 @@ const termOf = (res) => res.terms[0];
   eq('formatCutoffs', C.formatCutoffs({ A: 90, B: 80 }, g), 'A 90, B 80');
   eq('course cutoffs replace defaults', C.gradeFor(91, { cutoffs: 'A 90, B+ 85, B 80, C+ 75, C 70, D+ 65, D 60' }, g), 'A');
   eq('defaults when course has none', C.gradeFor(91, {}, g), 'B+');
-  eq('course lists only A: below A is unknown', C.gradeFor(50, { cutoffs: 'A 90' }, g), '');
+  eq('course lists only A: the rest come from the defaults', C.gradeFor(50, { cutoffs: 'A 90' }, g), 'F');
+  eq('course lists only A, no defaults: below A is unknown', C.gradeFor(50, { cutoffs: 'A 90' }, C.GRADING_PRESETS.qpi), '');
   eq('course lists only A: above A is A', C.gradeFor(95, { cutoffs: 'A 90' }, g), 'A');
 }
 {
@@ -186,7 +187,7 @@ const termOf = (res) => res.terms[0];
   eq('parts: no components', parts().locked, null);
   comp('E', 0.3); comp('M', 0.3); comp('F', 0.4);
   for (const x of [18, 17, 19, null]) task('E', x, 20); task('M', 71, 100); task('F', null, 100);
-  eq('parts: worked example', parts(), { locked: 0.4155, open: 0.475, lost: 0.1095, best: 0.8905, note: '' });
+  eq('parts: worked example', parts(), { locked: 0.4155, open: 0.475, lost: 0.1095, best: 0.8905, scored: 0.525, note: '' });
   task('E', 25, 20); eq('parts: a score over 100% loses nothing', parts().lost, 0.105); R.tasks.pop();
   R.components.pop(); R.tasks = R.tasks.filter((t) => t.fm.component[0] !== 'F');
   eq('parts: weight not entered yet is open', [parts().open, /40% of the grade/.test(parts().note)], [0.475, true]);

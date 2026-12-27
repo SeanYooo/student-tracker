@@ -76,6 +76,8 @@ async function shareSave(P, approved) {
   if (!CFG.locale) CFG.locale = systemRegion(); // a blank region means something different on each device
   const block = yamlBlock(HQCore.noteFromSettings(CFG)), back = HQCore.settingsFromNote(parseYaml(FM_RE.exec(block)[1]));
   if (!back.settings) throw new SettingsError(back.problems);
+  // A note that reads back differently would look edited by hand on every device
+  if (!back.checked) throw new SettingsError(['These settings could not be written down exactly. Check the names and numbers under Grading.']);
   const f = P.app.vault.getAbstractFileByPath(SHARED_PATH);
   const put = (old) => { const t = block + (FM_RE.test(old) ? old.replace(FM_RE, '') : old); P.share.text = t; return t; };
   if (f instanceof TFile) await P.app.vault.process(f, put);
@@ -94,8 +96,12 @@ async function shareJudge(P, got) {
   await whenIndexed(P);
   const fit = HQCore.gradesFit(P.collect(), got.settings.grading);
   const mine = CFG.rescale && CFG.rescale === HQCore.gradingKey(got.settings); // chosen here, and still being applied
-  if (fit.clash.length && !mine) return hold('clash', fit.clash);
+  // The same settings this device last used, and one grade typed over by hand: not a question about settings
+  const typedOver = fit.clash.length && P.goodSettings && HQCore.gradingKey(P.goodSettings) === HQCore.gradingKey(got.settings) && CFG.noteSeen && healed(P, P.collect(), got.settings.grading);
+  if (fit.clash.length && !mine && !typedOver) return hold('clash', fit.clash);
   await shareAdopt(P, got.settings);
+  // Saved by an older version: write it in the new form before any grade that version could not work out
+  if (got.version < HQCore.NOTE_VERSION) await shareSave(P);
 }
 async function shareStart(P) {
   keepGood(P);
@@ -124,12 +130,18 @@ function shareChanged(P) {
   }).catch((e) => { console.error('Student Tracker: settings note', e); P.share.state = 'broken'; P.share.problems = ['The note could not be opened.']; });
   return P.shareQ;
 }
+// A calculated grade typed over in a note is worked out again, and the person is told where to type it instead
+function healed(P, R, scale) {
+  const names = HQCore.handEdits(R, scale, P.cutsEdited); if (!names || !names.length) return false;
+  new Notice(`${names.join(', ')}: the final grade in the note is calculated, so it was worked out again. To set a grade yourself, use Official grade in Edit course.`, 10000);
+  return true;
+}
 // A clash can settle itself: another device changed the scale, and its new grades have now synced too
 // Stored grades that do not fit the settings in use were worked out somewhere else, such as on a device whose new
 // settings have not arrived yet. Hold, and keep the settings in use ready in case the grades come back.
 function shareGuard(P) {
   if (CFG.rescale) return;
-  const fit = HQCore.gradesFit(P.records, CFG.grading, P.cutsEdited); if (!fit.clash.length) return;
+  const fit = HQCore.gradesFit(P.records, CFG.grading, P.cutsEdited); if (!fit.clash.length || healed(P, P.records, CFG.grading)) return;
   Object.assign(P.share, { state: 'clash', problems: fit.clash, pending: HQCore.settingsFromNote(HQCore.noteFromSettings(CFG)).settings });
 }
 async function shareRecheck(P) {
@@ -142,12 +154,12 @@ const SHARE_TEXT = {
   broken: ['The settings note cannot be read', 'Your grades are safe and stay as they are until this is fixed.'],
   newer: ['Update Student Tracker on this device', 'Another device saved the settings with a newer version. Your grades are safe and stay as they are here until you update.'],
   edited: ['The grading settings were edited by hand', 'Your grades have not been recalculated. Was this change on purpose?'],
-  clash: ['Your settings do not match your stored grades', 'Two devices may have used different settings, or a course lost its cutoffs. Nothing has been changed. Choose which settings are right. Grades that do not fit them will be worked out again or left blank.'],
+  clash: ['Your settings do not match your stored grades', 'Two devices may have used different settings, or a course lost its grade minimums. Nothing has been changed. Choose which settings are right. Grades that do not fit them will be worked out again or left blank.'],
 };
 // Records were added before setup was done, and no grade is stored yet: this is a new student, not a second device
 const setupSkipped = (P) => P.share.state === 'unknown' && !CFG.onboarded && !P.records.courses.some((c) => !blank(c.fm.final_grade) || !blank(c.fm.calc_grade));
 function shareBanner(el, P, after) {
-  const s = P.share, fresh = setupSkipped(P), t = fresh ? ['Finish setup to see your courses', 'Choose your grading system, so your grades can be worked out. What you have added is saved.'] : SHARE_TEXT[s.state]; if (!t) return;
+  const s = P.share, fresh = setupSkipped(P), t = fresh ? ['Finish setup to see your courses', 'Say how your school grades, so your grades can be worked out. What you have added is saved.'] : SHARE_TEXT[s.state]; if (!t) return;
   const b = el.createDiv({ cls: 'hq-hold', attr: { role: 'alert' } });
   b.createEl('strong', { text: t[0] }); b.createEl('p', { text: t[1] });
   if (s.state === 'newer') return; // nothing here may write the note

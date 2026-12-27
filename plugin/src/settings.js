@@ -31,6 +31,8 @@ const DEFAULT_SETTINGS = {
   weekStart: 0, // 0 Sunday, 1 Monday
   datePaste: 'MDY', // how pasted dates like 03/04/2030 are read: MDY or DMY
   submissionTypes: ['In person', 'Online'],
+  retakes: 'all', // repeated courses in the overall average: all, latest or best
+  degree: {}, // required, priorUnits, priorAvgUnits, priorAverage: all optional
   onboarded: false,
   setupLater: false, // this device only: setup was put off
   rescale: null, // this device only: the grading a person chose here, while stored grades are being moved to it
@@ -55,6 +57,9 @@ function normalizeSettings(raw) {
   const seen = new Set(); s.grading.scale = s.grading.scale.filter((r) => { const k = String((r && r.label) || '').toUpperCase(); if (!k) return true; if (seen.has(k)) return false; seen.add(k); return true; });
   if (!Array.isArray(s.termPeriods) || !s.termPeriods.length) s.termPeriods = TERM_PRESETS.semesters.periods.slice();
   if (!Array.isArray(s.submissionTypes)) s.submissionTypes = [];
+  if (!Array.isArray(s.grading.marks)) delete s.grading.marks;
+  if (!HQCore.RETAKES.includes(s.retakes)) s.retakes = 'all';
+  s.degree = HQCore.cleanDegree(s.degree);
   if (!s.dismissed || typeof s.dismissed !== 'object') s.dismissed = {};
   return s;
 }
@@ -98,6 +103,11 @@ const amountLabel = (name) => (currencySymbol() ? `${name} (${currencySymbol()})
 // ---------- grading ----------
 const grading = () => CFG.grading;
 const avgName = () => CFG.grading.averageName || 'Average';
+// Schools with a GWA or QPI say units; most others say credits. The notes call it units either way.
+// An average from before tracking means nothing on another scale, so it goes; the units stay and Progress asks again
+function dropOldAverage(was) { const d = CFG.degree || {}; if (d.priorAverage !== undefined && !HQCore.sameMeasure(was, CFG.grading)) { delete d.priorAverage; delete d.priorAvgUnits; new Notice('Your earlier average was on the old scale, so it was cleared. Add it again on Progress.', 8000); } }
+const unitWord = () => (/^(gwa|qpi)$/i.test(avgName()) ? 'unit' : 'credit');
+const units = (n) => plural(n, unitWord());
 const isFail = (g) => HQCore.isFailing(g, CFG.grading);
 const isPctGrading = () => CFG.grading.kind === 'percentage';
 // "letter" only when the scale's grades are letters; numeric scales (1.00 to 5.00) and percentages say "grade"
@@ -111,8 +121,8 @@ const fmtAvg = (v) => (v === null || v === undefined ? '–' : Number(v).toFixed
 
 // ---------- terms ----------
 const schoolYearText = (y) => (CFG.yearSpans ? `${y}–${Number(y) + 1}` : String(y));
-function termNameFor(year, idx) {
-  const y = Number(year), y2 = y + 1, p = CFG.termPeriods[idx] || '';
+function termNameFor(year, idx, periods) {
+  const y = Number(year), y2 = y + 1, p = (periods || CFG.termPeriods)[idx] || '';
   return String(CFG.termName || '{period} {year}')
     .replace(/\{period\}/g, p).replace(/\{n\}/g, String(idx + 1))
     .replace(/\{year\}/g, schoolYearText(y)).replace(/\{start\}/g, String(y)).replace(/\{end\}/g, String(y2))
@@ -171,14 +181,17 @@ class TrackerSettingTab extends PluginSettingTab {
     if (shareHeld(P)) { shareBanner(c, P, () => this.display()); return; }
     c.createDiv({ cls: 'setting-item-description', text: `These settings are kept in the note "${SHARED_PATH}", so every device that syncs this vault uses the same ones.` });
 
-    new Setting(c).setName('School').setDesc('Shown on Home. Optional.').addText((t) => t.setPlaceholder('School name').setValue(CFG.schoolName).onChange(async (v) => { CFG.schoolName = v.trim(); await this.save(); }));
+    new Setting(c).setName('School').setDesc('Optional.').addText((t) => t.setPlaceholder('School name').setValue(CFG.schoolName).onChange(async (v) => { CFG.schoolName = v.trim(); await this.save(); }));
+
+    new Setting(c).setName('School setup').setDesc('Your grading scale, honors lines and term names in one piece. Copy yours for a classmate, or use one someone shared. Courses, grades and money are never part of it.')
+      .addButton((b) => b.setButtonText('Copy my school’s setup').onClick(() => copyProfile(P))).addButton((b) => b.setButtonText('Use a school setup…').onClick(() => new ProfileModal(P, () => this.display()).open()));
 
     // ---- grading ----
     new Setting(c).setName('Grading').setHeading();
-    new Setting(c).setName('Grading system').setDesc('Changing it replaces the grade scale below. Course cutoffs that use other grade names stop matching.')
+    new Setting(c).setName('Grading system').setDesc('Changing it replaces the grade scale below. Minimums typed on a course stop matching if they use other grade names.')
       .addDropdown((d) => { for (const [k, l] of GRADING_CHOICES) d.addOption(k, l); d.setValue(CFG.gradingPreset).onChange(async (k) => {
         // Honors bands carry over only when the new scale runs the same way (thresholds mean the same thing)
-        if (k !== 'custom') { const old = CFG.grading; CFG.grading = deepCopy(HQCore.GRADING_PRESETS[k]); if ((old.honors || []).length && old.higherIsBetter === CFG.grading.higherIsBetter && old.kind === CFG.grading.kind) CFG.grading.honors = old.honors; }
+        if (k !== 'custom') { const old = CFG.grading; CFG.grading = deepCopy(HQCore.GRADING_PRESETS[k]); if ((old.honors || []).length && old.higherIsBetter === CFG.grading.higherIsBetter && old.kind === CFG.grading.kind) CFG.grading.honors = old.honors; dropOldAverage(old); }
         else CFG.grading.name = 'Custom';
         CFG.gradingPreset = k; await this.save(true);
       }); });
@@ -187,13 +200,14 @@ class TrackerSettingTab extends PluginSettingTab {
     if (g.kind !== 'percentage') {
       new Setting(c).setName('Higher is better').setDesc('Off for scales where 1.00 is the best grade.').addToggle((t) => t.setValue(g.higherIsBetter !== false).onChange(async (v) => { g.higherIsBetter = v; CFG.gradingPreset = 'custom'; await this.save(); }));
       const box = c.createDiv({ cls: 'hq-set-scale' });
-      box.createDiv({ cls: 'setting-item-description', text: 'Grades from best to worst. Points are what each grade is worth in the average. Default minimum is the lowest percentage for that grade when a course has no cutoffs of its own; leave it blank if it differs by course. The last row is the failing grade.' });
+      box.createDiv({ cls: 'setting-item-description', text: 'Grades from best to worst. Points are what each grade is worth in the average. Usual minimum is the lowest percentage for that grade when a course does not say otherwise; leave it blank if it differs by course. The last row is the failing grade.' });
+      const wrong = box.createDiv({ cls: 'hq-warn-text', attr: { role: 'status' } }), check = () => wrong.setText(HQCore.scaleProblems(g).slice(0, 2).join(' ')); check();
       const tbl = box.createEl('table', { cls: 'hq-set-table' });
-      const hr = tbl.createEl('thead').createEl('tr'); for (const h of ['Grade', 'Points', 'Default minimum %', '']) hr.createEl('th', { text: h });
+      const hr = tbl.createEl('thead').createEl('tr'); for (const h of ['Grade', 'Points', 'Usual minimum %', '']) hr.createEl('th', { text: h });
       const body = tbl.createEl('tbody');
       g.scale.forEach((row, i) => {
         const tr = body.createEl('tr');
-        const inp = (val, type, on, ph) => { const x = tr.createEl('td').createEl('input', { type, attr: { placeholder: ph || '' } }); x.value = val === undefined || val === null ? '' : String(val); x.addEventListener('change', async () => { on(x.value); CFG.gradingPreset = 'custom'; await this.save(); }); return x; };
+        const inp = (val, type, on, ph) => { const x = tr.createEl('td').createEl('input', { type, attr: { placeholder: ph || '' } }); x.value = val === undefined || val === null ? '' : String(val); x.addEventListener('change', async () => { on(x.value); check(); CFG.gradingPreset = 'custom'; await this.save(); }); return x; };
         inp(row.label, 'text', (v) => { row.label = v.trim(); });
         inp(row.points, 'number', (v) => { row.points = Number(v) || 0; });
         if (i < g.scale.length - 1) inp(row.min, 'number', (v) => { row.min = v.trim() === '' ? undefined : Number(v); }, 'blank');
@@ -206,22 +220,28 @@ class TrackerSettingTab extends PluginSettingTab {
     } else {
       new Setting(c).setName('Pass mark').setDesc('Lowest passing percentage, if your school has one. Used only to mark failing courses.').addText((t) => { t.inputEl.type = 'number'; t.setValue(g.passMark === null || g.passMark === undefined ? '' : String(g.passMark)).onChange(async (v) => { g.passMark = v.trim() === '' ? null : Number(v); await this.save(); }); });
     }
-    new Setting(c).setName('Withdrawal grades').setDesc('Official grades that leave a course out of the average and the term\'s units, separated by commas.').addText((t) => t.setValue((g.dropped || []).join(', ')).onChange(async (v) => { g.dropped = v.split(',').map((x) => x.trim()).filter(Boolean); await this.save(); }));
+    new Setting(c).setName('Withdrawal grades').setDesc('Official grades that leave a course out of the average and the term\'s ' + unitWord() + 's, separated by commas.').addText((t) => t.setValue((g.dropped || []).join(', ')).onChange(async (v) => { g.dropped = v.split(',').map((x) => x.trim()).filter(Boolean); await this.save(); }));
+    const mk = new Setting(c).setName('Other marks').addText((t) => t.setPlaceholder('INC pending, P credit').setValue((g.marks || []).map(HQCore.formatMark).join(', ')).onChange(async (v) => { const got = HQCore.parseMarks(v); if (got.problems.length) { mk.setDesc(`Not saved yet. ${got.problems[0]}`); return; } mk.setDesc(mkDesc); if (got.marks.length) g.marks = got.marks; else delete g.marks; await this.save(); }));
+    const mkDesc = `Marks that are not on the scale, each with one word. Pending: not graded yet. Credit: finished, but not in the ${g.averageName || 'average'}. No credit: neither. Conditional: counts for now, but the course is not finished. INC, P, S, U and AUD already work.`; mk.setDesc(mkDesc);
     new Setting(c).setName('Decimal places').addDropdown((d) => { for (const n of [0, 1, 2, 3]) d.addOption(String(n), String(n)); d.setValue(String(Number.isInteger(g.decimals) ? g.decimals : 2)).onChange(async (v) => { g.decimals = Number(v); await this.save(); }); });
 
     // ---- honors (optional) ----
-    new Setting(c).setName('Honors').setDesc(`Optional. Each band is reached when the term ${g.averageName || 'average'} is ${g.higherIsBetter === false ? 'at or below' : 'at or above'} its threshold.`).setHeading();
+    new Setting(c).setName('Honors').setDesc(`Optional. Each one is reached when the ${g.averageName || 'average'} is ${g.higherIsBetter === false ? 'at or below' : 'at or above'} its number, for one term or for the whole degree. Copy the numbers from your student handbook.`).setHeading();
     (g.honors || []).forEach((h, i) => {
       new Setting(c).addText((t) => t.setPlaceholder('Name').setValue(h.name || '').onChange(async (v) => { h.name = v.trim(); await this.save(); }))
-        .addText((t) => { t.inputEl.type = 'number'; t.inputEl.step = 'any'; t.setPlaceholder('Threshold').setValue(h.threshold === undefined || h.threshold === null ? '' : String(h.threshold)).onChange(async (v) => { h.threshold = v.trim() === '' ? null : Number(v); await this.save(); }); })
+        .addText((t) => { t.inputEl.type = 'number'; t.inputEl.step = 'any'; t.setPlaceholder('Number').setValue(h.threshold === undefined || h.threshold === null ? '' : String(h.threshold)).onChange(async (v) => { h.threshold = v.trim() === '' ? null : Number(v); await this.save(); }); })
+        .addDropdown((d) => { d.addOption('term', 'One term'); d.addOption('degree', 'Whole degree'); d.setValue(h.scope === 'degree' ? 'degree' : 'term').onChange(async (v) => { if (v === 'degree') h.scope = 'degree'; else delete h.scope; await this.save(); }); })
         .addExtraButton((b) => b.setIcon('x').setTooltip('Remove').onClick(async () => { g.honors.splice(i, 1); await this.save(true); }));
     });
-    new Setting(c).addButton((b) => b.setButtonText('Add an honors band').onClick(async () => { g.honors = g.honors || []; g.honors.push({ name: '', threshold: null }); await this.save(true); }));
+    new Setting(c).addButton((b) => b.setButtonText('Add honors').onClick(async () => { g.honors = g.honors || []; g.honors.push({ name: '', threshold: null }); await this.save(true); }));
+
+    // ---- degree ----
+    new Setting(c).setName('Your degree').setDesc(`${unitWord() === 'unit' ? 'Units' : 'Credits'} to graduate, what you finished before, and how retakes count. Shown on Progress.`).addButton((b) => b.setButtonText('Edit').onClick(() => new DegreeModal(P, () => this.display()).open()));
 
     // ---- terms ----
     new Setting(c).setName('Terms').setHeading();
-    new Setting(c).setName('Term structure').addDropdown((d) => { for (const [k, v] of Object.entries(TERM_PRESETS)) d.addOption(k, v.label); d.setValue(CFG.termPreset).onChange(async (k) => { CFG.termPreset = k; if (TERM_PRESETS[k].periods) CFG.termPeriods = TERM_PRESETS[k].periods.slice(); await this.save(true); }); });
-    new Setting(c).setName('Periods in a school year').setDesc('In order, separated by commas.').addText((t) => t.setValue(CFG.termPeriods.join(', ')).onChange(async (v) => { const l = v.split(',').map((x) => x.trim()).filter(Boolean); if (l.length) { CFG.termPeriods = l; CFG.termPreset = 'custom'; await this.save(); } }));
+    new Setting(c).setName('Terms in a school year').addDropdown((d) => { for (const [k, v] of Object.entries(TERM_PRESETS)) d.addOption(k, v.label); d.setValue(CFG.termPreset).onChange(async (k) => { CFG.termPreset = k; if (TERM_PRESETS[k].periods) CFG.termPeriods = TERM_PRESETS[k].periods.slice(); await this.save(true); }); });
+    new Setting(c).setName('Their names').setDesc('In order, separated by commas.').addText((t) => t.setValue(CFG.termPeriods.join(', ')).onChange(async (v) => { const l = v.split(',').map((x) => x.trim()).filter(Boolean); if (l.length) { CFG.termPeriods = l; CFG.termPreset = 'custom'; await this.save(); } }));
     new Setting(c).setName('School year spans two calendar years').setDesc('On: 2027–2028. Off: 2027.').addToggle((t) => t.setValue(CFG.yearSpans).onChange(async (v) => { CFG.yearSpans = v; await this.save(true); }));
     const nameSet = new Setting(c).setName('Term names').addText((t) => t.setValue(CFG.termName).onChange(async (v) => { CFG.termName = v || '{period} {year}'; nameSet.setDesc(nameDesc()); await this.save(); }));
     const nameDesc = () => `Use {period}, {n} (its number), {year}, {start}, {end}, {yy}, {yy2}. Example: ${termNameFor(new Date().getFullYear(), 0)}`;
@@ -251,124 +271,172 @@ class TrackerSettingTab extends PluginSettingTab {
 }
 
 // =====================================================================
-// First run: grading, terms, money, then the first records
+// First run, in two steps: how the school grades, then one course. The first
+// score typed there already gives a grade. Money sets itself up on its own page.
 // =====================================================================
+const SYSTEMS = [['gpa4', 'GPA', 'A to F, where A is 4.0'], ['gwa', 'GWA', '1.00 to 5.00, where 1.00 is best'], ['qpi', 'QPI', 'A, B+, B, C+… where A is 4.0'], ['percentage', 'Percentage', '0 to 100']];
+// A usual pattern for letter grades, offered and never assumed
+const USUAL_MINIMUMS = { A: 93, 'A-': 90, 'B+': 87, B: 83, 'B-': 80, 'C+': 77, C: 73, 'C-': 70, 'D+': 67, D: 63, 'D-': 60 };
 class SetupModal extends Modal {
   constructor(plugin) {
     super(plugin.app); this.plugin = plugin; this.step = 0;
-    const y = new Date().getFullYear(), m = new Date().getMonth();
-    const t = ((activeTermRec(plugin) || {}).rec || { fm: {} }).fm;
-    this.v = { start: String(t.start || ''), end: String(t.end || ''), school: CFG.schoolName, preset: CFG.onboarded || CFG.noteSeen ? CFG.gradingPreset : '', termPreset: CFG.termPreset, periods: CFG.termPeriods.join(', '), year: String(m < 6 ? y - 1 : y), period: '0', currency: CFG.currency, account: '', balance: '', category: '', limit: '', course: '', title: '', units: '' };
+    const y = new Date().getFullYear(), m = new Date().getMonth(), t = ((activeTermRec(plugin) || {}).rec || { fm: {} }).fm;
+    this.v = {
+      preset: CFG.onboarded || CFG.noteSeen ? CFG.gradingPreset : '', usual: false, profile: null, pasting: false,
+      termPreset: CFG.termPreset, periods: CFG.termPeriods.join(', '), year: String(m < 6 ? y - 1 : y), period: '', start: String(t.start || ''), end: String(t.end || ''), termOpen: false,
+      course: '', units: '', syllabus: '', part: '', raw: '', total: '',
+    };
   }
   onOpen() { this.modalEl.addClass('hq-modal'); this.modalEl.addClass('hq-setup'); this.draw(); }
   onClose() { this.contentEl.empty(); }
+  // Setup run again, or on a second device: the courses are already there, so only the first step is needed
+  short() { return this.plugin.records.courses.length > 0; }
   draw() {
-    const c = this.contentEl, v = this.v, P = this.plugin; c.empty();
-    const steps = ['Grading', 'Terms', 'Money', 'First course'];
-    this.titleEl.setText(`Set up (${this.step + 1} of ${steps.length}): ${steps[this.step]}`);
-    const text = (name, key, o = {}) => new Setting(c).setName(name).setDesc(o.desc || '').addText((x) => { if (o.type) x.inputEl.type = o.type; x.setPlaceholder(o.ph || '').setValue(v[key]).onChange((s) => (v[key] = s)); });
-    if (this.step === 0) {
-      text('School', 'school', { ph: 'Optional' });
-      new Setting(c).setName('Grading system').setDesc('You can adjust the scale, add cutoffs and honors later in Settings.').addDropdown((d) => { if (!v.preset) d.addOption('', 'Choose one'); for (const [k, l] of GRADING_CHOICES.filter(([k]) => k !== 'custom' || v.preset === 'custom')) d.addOption(k, l); d.setValue(v.preset).onChange((s) => (v.preset = s)); });
-      c.createDiv({ cls: 'hq-form-hint', text: 'Grade cutoffs are not filled in for you, because they differ by school and course. Add them per course from its syllabus, or as defaults in Settings.' });
-      const s = c.createDiv({ cls: 'hq-setup-alt' });
-      s.appendText('Just looking around? ');
-      const b = s.createEl('button', { cls: 'hq-link-btn', text: 'Load sample data instead' });
-      b.addEventListener('click', async () => { v.preset = v.preset || CFG.gradingPreset; if (!(await this.applyBasics())) return; CFG.onboarded = true; await P.saveSettings(); this.close(); await loadSample(P); offerPages(P, false, 'Home.md'); });
-    } else if (this.step === 1) {
-      new Setting(c).setName('Term structure').addDropdown((d) => { for (const [k, x] of Object.entries(TERM_PRESETS)) d.addOption(k, x.label); d.setValue(v.termPreset).onChange((s) => { v.termPreset = s; if (TERM_PRESETS[s].periods) v.periods = TERM_PRESETS[s].periods.join(', '); this.draw(); }); });
-      if (v.termPreset === 'custom') text('Periods', 'periods', { desc: 'In order, separated by commas' });
-      const periods = v.periods.split(',').map((x) => x.trim()).filter(Boolean);
-      c.createDiv({ cls: 'hq-form-hint', text: 'Your current term:' });
-      text('School year starts in', 'year', { type: 'number', desc: 'The calendar year the school year begins' });
-      new Setting(c).setName('Period').addDropdown((d) => { periods.forEach((p, i) => d.addOption(String(i), p)); d.setValue(v.period).onChange((s) => (v.period = s)); });
-      text('Classes start', 'start', { type: 'date', desc: 'Optional. With both dates, Home shows your whole term.' });
-      text('Classes end', 'end', { type: 'date' });
-    } else if (this.step === 2) {
-      text('Currency', 'currency', { ph: 'e.g. USD, EUR, PHP', desc: 'Three-letter code. Leave blank for plain numbers.' });
-      text('First account', 'account', { ph: 'e.g. Wallet or Bank', desc: 'Optional. More accounts can be added on the Accounts page.' });
-      text('Its balance today', 'balance', { type: 'number', ph: '0' });
-      text('First spending category', 'category', { ph: 'e.g. Food', desc: 'Optional.' });
-      text('Monthly limit for it', 'limit', { type: 'number', ph: 'no limit' });
-    } else {
-      text('Course code', 'course', { ph: 'e.g. CS 101', desc: 'Optional. Add the rest on the Courses page, with grade components from each syllabus.' });
-      text('Course title', 'title', { ph: 'e.g. Introduction to Programming' });
-      text('Units or credits', 'units', { type: 'number', ph: 'e.g. 3' });
-    }
+    const c = this.contentEl, P = this.plugin; c.empty();
+    this.titleEl.setText(this.step === 0 ? 'How does your school grade?' : 'Add one course');
+    if (!this.short()) c.createDiv({ cls: 'hq-form-hint hq-setup-at', text: `Step ${this.step + 1} of 2` });
+    if (this.step === 0) this.drawSystem(c); else this.drawCourse(c);
     const foot = c.createDiv({ cls: 'hq-form-foot' }); formMsg(this, foot);
-    if (this.step > 0) foot.createEl('button', { text: 'Back' }).addEventListener('click', () => { this.step--; this.draw(); });
-    else foot.createEl('button', { text: 'Later' }).addEventListener('click', async () => { CFG.setupLater = true; await P.saveData(P.hqData); this.close(); new Notice('You can run setup any time from Settings, Student Tracker.'); });
-    const next = foot.createEl('button', { cls: 'mod-cta', text: this.step === steps.length - 1 ? 'Finish' : 'Next' });
-    next.addEventListener('click', async () => { next.disabled = true; try { await this.next(); } catch (e) { console.error(e); this.msg.setText('Could not save: ' + e.message); } finally { next.disabled = false; } });
+    const button = (text, run, main) => { const b = foot.createEl('button', { text, cls: main ? 'mod-cta' : '' }); b.addEventListener('click', async () => { b.disabled = true; try { await run(); } catch (e) { console.error(e); this.msg.setText('Could not save: ' + e.message); } finally { b.disabled = false; } }); return b; };
+    if (this.step === 0) {
+      button('Later', async () => { CFG.setupLater = true; await P.saveData(P.hqData); this.close(); new Notice('You can run setup any time from Settings, Student Tracker.'); });
+      button(this.short() ? 'Save' : 'Next', () => this.next(), true);
+    } else {
+      button('Back', () => { this.step = 0; this.draw(); });
+      button('Skip for now', () => this.finish(true));
+      button('See my course', () => this.next(), true);
+    }
   }
+  drawSystem(c) {
+    const v = this.v, P = this.plugin;
+    if (v.pasting) {
+      profilePicker(c, (got) => { v.profile = got; });
+      c.createEl('button', { cls: 'hq-link-btn', text: 'Back to the list' }).addEventListener('click', () => { v.pasting = false; v.profile = null; this.draw(); });
+      return;
+    }
+    const list = c.createDiv({ cls: 'hq-choices', attr: { role: 'radiogroup', 'aria-label': 'Grading system' } }), all = SYSTEMS.concat(v.preset === 'custom' ? [['custom', 'Your own scale', 'As set in Settings']] : []);
+    const btns = all.map(([k, name, what], i) => {
+      const b = list.createEl('button', { cls: 'hq-choice', attr: { type: 'button', role: 'radio', 'aria-checked': String(v.preset === k), tabindex: v.preset === k || (!v.preset && i === 0) ? '0' : '-1' } });
+      b.createEl('b', { text: name }); b.createSpan({ text: what });
+      b.addEventListener('click', () => { v.preset = k; this.draw(); const on = this.contentEl.querySelector('.hq-choice[aria-checked=true]'); if (on) on.focus(); });
+      return b;
+    });
+    list.addEventListener('keydown', (e) => { const n = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key], at = btns.indexOf(document.activeElement); if (!n || at < 0) return; e.preventDefault(); btns[(at + n + btns.length) % btns.length].click(); });
+    if (v.preset === 'gpa4') new Setting(c).setName('Use common minimums for now').setDesc('A from 93, A- 90, B+ 87, B 83, and so on. Schools differ, so replace them with the ones in your syllabus. Off: you see percentages until you add minimums.').addToggle((t) => t.setValue(v.usual).onChange((b) => { v.usual = b; }));
+    const alt = c.createDiv({ cls: 'hq-setup-alt' });
+    alt.createEl('button', { cls: 'hq-link-btn', text: 'Find or paste a school setup' }).addEventListener('click', () => { v.pasting = true; this.draw(); });
+    if (this.short()) return;
+    alt.createEl('button', { cls: 'hq-link-btn', text: 'Look around with sample data' }).addEventListener('click', async () => { v.preset = v.preset || CFG.gradingPreset; if (!(await this.applyBasics())) return; CFG.onboarded = true; await P.saveSettings(); this.close(); await loadSample(P); offerPages(P, false, 'Home.md'); });
+  }
+  drawCourse(c) {
+    const v = this.v, P = this.plugin, periods = this.periods(), field = (name, key, o = {}) => new Setting(c).setName(name).setDesc(o.desc || '').addText((x) => { if (o.type) x.inputEl.type = o.type; x.setPlaceholder(o.ph || '').setValue(v[key]).onChange((s) => { v[key] = s; live(); }); if (o.wide) x.inputEl.addClass('hq-wide-in'); if (o.focus) window.setTimeout(() => x.inputEl.focus(), 30); });
+    let live = () => {};
+    field('Course', 'course', { ph: 'e.g. CS 101', focus: true });
+    field(unitWord() === 'unit' ? 'Units' : 'Credits', 'units', { type: 'number', ph: 'e.g. 3', desc: `Needed for your ${avgName()}` });
+    if (!P.records.terms.length) {
+      const y = Number(v.year), years = [y - 1, y, y + 1];
+      const row = new Setting(c).setName('Current term').addDropdown((d) => { d.addOption('', 'Choose'); for (const yy of years) periods.forEach((p, i) => d.addOption(`${yy}:${i}`, termNameFor(yy, i, periods))); d.setValue(v.period === '' ? '' : `${v.year}:${v.period}`).onChange((s) => { if (s) [v.year, v.period] = s.split(':'); else v.period = ''; }); });
+      if (!v.termOpen) row.addExtraButton((b) => b.setIcon('settings-2').setTooltip('Different terms, or add dates').onClick(() => { v.termOpen = true; this.draw(); }));
+      else {
+        new Setting(c).setName('Terms in a school year').addDropdown((d) => { for (const [k, x] of Object.entries(TERM_PRESETS)) d.addOption(k, x.label); d.setValue(v.termPreset).onChange((s) => { v.termPreset = s; v.period = ''; if (TERM_PRESETS[s].periods) v.periods = TERM_PRESETS[s].periods.join(', '); this.draw(); }); });
+        if (v.termPreset === 'custom') new Setting(c).setName('Their names').setDesc('In order, separated by commas').addText((x) => { x.setValue(v.periods).onChange((s) => { v.periods = s; v.period = ''; }); x.inputEl.addEventListener('change', () => this.draw()); });
+        field('Classes start', 'start', { type: 'date', desc: 'Optional. With both dates, Home shows your whole term.' }); field('Classes end', 'end', { type: 'date' });
+      }
+    }
+    field('What makes up the grade', 'syllabus', { ph: 'Quizzes 20, Midterm 30, Finals 50', desc: 'From your syllabus. Optional.', wide: true });
+    const pv = c.createDiv({ cls: 'hq-form-hint', attr: { role: 'status' } }), sc = c.createDiv({ cls: 'hq-setup-score' });
+    let drawn = null;
+    live = () => {
+      const w = HQCore.parseWeights(v.syllabus), names = w.parts.map((p) => p.name); pv.empty();
+      if (v.syllabus.trim()) pv.createDiv({ cls: w.problems.length ? 'hq-warn-text' : '', text: w.problems[0] || `${w.parts.map((p) => `${p.name} ${p.weight}%`).join(', ')}. ${w.total === 100 ? 'Adds up to 100%.' : `Adds up to ${w.total}% so far. You can add the rest later.`}` });
+      if (names.join('|') !== drawn) {
+        drawn = names.join('|'); sc.empty(); if (!names.includes(v.part)) v.part = names[0] || '';
+        if (names.length) {
+          new Setting(sc).setName('Got a score back?').setDesc('Optional').addDropdown((d) => { for (const n of names) d.addOption(n, n); d.setValue(v.part).onChange((s) => { v.part = s; live(); }); })
+            .addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = 'any'; x.inputEl.setAttr('aria-label', 'Score'); x.setPlaceholder('18').setValue(v.raw).onChange((s) => { v.raw = s; live(); }); })
+            .addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = 'any'; x.inputEl.setAttr('aria-label', 'Out of'); x.setPlaceholder('of 20').setValue(v.total).onChange((s) => { v.total = s; live(); }); });
+          this.result = sc.createDiv({ cls: 'hq-setup-result', attr: { role: 'status' } });
+        }
+      }
+      if (this.result && names.length) {
+        const r = numOrNull(v.raw), t = numOrNull(v.total), p = w.parts.find((x) => x.name === v.part);
+        if (r === null || !(t > 0) || !p) { this.result.setText(''); return; }
+        const pc = r / t * 100, g = isPctGrading() ? '' : HQCore.gradeFor(pc, { cutoffs: null }, grading());
+        this.result.setText(`${g ? `${g}, ` : ''}${Math.round(pc * 100) / 100}% so far, from ${p.weight}% of the grade.${/s$/i.test(p.name) ? ` This counts ${p.name} as finished; you can say how many there will be later.` : ''}`);
+      }
+    };
+    live();
+  }
+  periods() { return this.v.periods.split(',').map((x) => x.trim()).filter(Boolean); }
   async applyBasics() {
-    const v = this.v;
+    const v = this.v, P = this.plugin, own = v.profile && v.profile.settings;
+    if (v.pasting && !own) { this.msg.setText('Pick a school or paste a setup first.'); return false; }
     // Never assumed: the wrong system would give wrong averages
-    if (!v.preset) { this.msg.setText('Choose the grading system your school uses.'); return false; }
+    if (!v.preset && !own) { this.msg.setText('Choose the grading system your school uses.'); return false; }
+    const same = !own && v.preset === CFG.gradingPreset, pick = own ? own.grading : same ? deepCopy(CFG.grading) : deepCopy(HQCore.GRADING_PRESETS[v.preset]);
+    if (!own && v.preset === 'gpa4' && v.usual) for (const r of pick.scale) if (blank(r.min) && USUAL_MINIMUMS[r.label] !== undefined) r.min = USUAL_MINIMUMS[r.label];
     // Grades already stored here must match the chosen scale; the first press explains, a second press goes ahead
-    const pick = v.preset === CFG.gradingPreset ? CFG.grading : HQCore.GRADING_PRESETS[v.preset];
-    const fit = pick ? HQCore.gradesFit(this.plugin.collect(), pick) : { clash: [] };
-    if (fit.clash.length && this.sure !== v.preset) {
-      this.sure = v.preset;
+    const fit = HQCore.gradesFit(P.collect(), pick), key = own ? 'profile' : v.preset;
+    if (fit.clash.length && this.sure !== key) {
+      this.sure = key;
       this.msg.setText(`The grades stored in this vault do not match this system (${fit.clash.slice(0, 3).join(', ')}). Pick the one your other device uses, or press again to use this one and recalculate every grade.`);
       return false;
     }
-    CFG.schoolName = v.school.trim();
-    if (HQCore.GRADING_PRESETS[v.preset] && v.preset !== CFG.gradingPreset) { CFG.gradingPreset = v.preset; CFG.grading = deepCopy(HQCore.GRADING_PRESETS[v.preset]); }
-    await this.plugin.saveSettings(fit.clash.length > 0 || 'chosen'); // replacing grades only after the second press
+    const was = CFG.grading;
+    if (own) { Object.assign(CFG, deepCopy(own)); v.preset = 'custom'; v.termPreset = CFG.termPreset; v.periods = CFG.termPeriods.join(', '); }
+    else { CFG.gradingPreset = v.preset; CFG.grading = pick; }
+    dropOldAverage(was);
+    await P.saveSettings(fit.clash.length > 0 || 'chosen'); // replacing grades only after the second press
     return true;
   }
-  // Create a first record, or correct the one this setup made when someone comes back a step
-  async put(key, dir, list, name, patch, create) {
-    if (!name) return;
-    const P = this.plugin, made = (this.made = this.made || {}), f = made[key] && fileOf(P, made[key]);
-    if (!f) { if (!list.some((r) => String(r.fm[key] || '').toLowerCase() === name.toLowerCase())) made[key] = (await create()).path; return; }
-    await setFm(P, f.path, Object.assign({ [key]: name }, patch));
-    const want = normalizePath(`${dir}/${fileSafe(name)}.md`);
-    if (want !== f.path && !P.app.vault.getAbstractFileByPath(want)) { await P.app.fileManager.renameFile(f, want); made[key] = want; }
-  }
   async next() {
-    const v = this.v, P = this.plugin;
-    if (this.step === 0) { if (!(await this.applyBasics())) return; this.step++; this.draw(); return; }
-    if (this.step === 1) {
-      const periods = v.periods.split(',').map((x) => x.trim()).filter(Boolean);
-      const y = Number(v.year);
-      if (!periods.length) { this.msg.setText('List at least one period.'); return; }
-      if (!(y > 1900 && y < 2200)) { this.msg.setText('Enter the year as four digits.'); return; }
-      if (v.start && v.end && v.end <= v.start) { this.msg.setText('Classes must end after they start.'); return; }
-      CFG.termPreset = v.termPreset; CFG.termPeriods = periods; await P.saveSettings();
-      const idx = Math.min(Number(v.period) || 0, periods.length - 1), dates = { start: v.start || null, end: v.end || null };
-      const made = this.madeTerm && fileOf(P, this.madeTerm);
-      if (made) { // came back a step: correct the term this setup made
-        const name = termNameFor(y, idx), want = normalizePath(`${DB.terms}/${fileSafe(name)}.md`);
-        await setFm(P, made.path, Object.assign({ term: name, year: y, school_year: schoolYearText(y), period: periods[idx] || '' }, dates));
-        if (want !== made.path && !P.app.vault.getAbstractFileByPath(want)) { await P.app.fileManager.renameFile(made, want); this.madeTerm = want; }
-      } else if (!P.records.terms.length) this.madeTerm = (await createTerm(P, y, idx, true, dates)).path;
-      else if (activeTermRec(P) && (v.start || v.end)) await setFm(P, activeTermRec(P).path, Object.assign({}, v.start ? { start: v.start } : {}, v.end ? { end: v.end } : {}));
-      this.step++; this.draw(); return;
+    if (this.step > 0) return this.finish(false);
+    if (!(await this.applyBasics())) return;
+    this.v.pasting = false; this.v.profile = null;
+    if (this.short()) { CFG.onboarded = true; await this.plugin.saveSettings(); this.close(); new Notice('Saved'); return; }
+    this.step = 1; this.draw();
+  }
+  // Everything is checked before the first note is made
+  async finish(skip) {
+    const v = this.v, P = this.plugin, periods = this.periods(), y = Number(v.year), code = skip ? '' : v.course.trim().replace(/\s+/g, ' ');
+    const no = (t) => { this.msg.setText(t); };
+    if (!skip && !code) return no('Type the course code, or choose Skip for now.');
+    if (!periods.length) return no('List at least one term.');
+    // Never guessed: a wrong term would file the course under the wrong year
+    const needTerm = !P.records.terms.length;
+    if (!skip && needTerm && v.period === '') return no('Choose your current term.');
+    if (v.start && v.end && v.end <= v.start) return no('Classes must end after they start.');
+    const w = HQCore.parseWeights(v.syllabus), un = numOrNull(v.units), raw = numOrNull(v.raw), tot = numOrNull(v.total);
+    if (!skip) {
+      if (v.units.trim() !== '' && !(un >= 0)) return no(`${unitWord() === 'unit' ? 'Units' : 'Credits'} must be a number.`);
+      if (w.problems.length) return no(w.problems[0]);
+      if ((raw !== null || tot !== null) && !(raw >= 0 && tot > 0)) return no('A score needs both numbers, such as 18 out of 20.');
     }
-    if (this.step === 2) {
-      if (!validCurrency(v.currency.trim().toUpperCase())) { this.msg.setText('Currency is a three-letter code such as PHP or USD. Leave it blank for plain numbers.'); return; }
-      CFG.currency = v.currency.trim().toUpperCase(); FMT_CACHE.clear(); await P.saveSettings();
-      await this.put('account', DB.accounts, P.records.accounts, v.account.trim(), { starting_balance: numOrNull(v.balance) || 0 }, () => createAccount(P, { name: v.account.trim(), kind: 'Liquid', start: numOrNull(v.balance) || 0 }));
-      await this.put('category', DB.categories, P.records.categories, v.category.trim(), { monthly_limit: numOrNull(v.limit) }, () => createCategory(P, { name: v.category.trim(), kind: 'Expense', limit: numOrNull(v.limit) }));
-      this.step++; this.draw(); return;
+    CFG.termPreset = v.termPreset; CFG.termPeriods = periods; CFG.onboarded = true; await P.saveSettings();
+    const idx = Math.min(Number(v.period) || 0, periods.length - 1); let term = null;
+    P.madeNow = [];
+    try {
+    if (needTerm && v.period !== '') term = (await createTerm(P, y, idx, true, { start: v.start || null, end: v.end || null })).path;
+    if (code) {
+      // A record can take a moment to be read in, so the term made here is linked by its own path
+      const t = term ? { path: term, code: termNameFor(y, idx) } : activeTermRec(P);
+      const f = await P.createRecord(DB.courses, code, [['course_code', code], ['course_title', null], ['term', lk(t.path, t.code)], ['units', un], ['status', 'In progress'], ['official_grade', null], ['cutoffs', null]]);
+      await appendBody(P, f, COURSE_BODY);
+      for (const p of w.parts) {
+        const g = await createComponent(P, f.path, code, p.name, p.weight / 100);
+        if (raw !== null && p.name === v.part) await P.createRecord(DB.tasks, `${code} ${p.name}`, [['title', p.name.replace(/(z)zes$|s$/i, '$1')], ['date', null], ['course', lk(f.path, code)], ['component', lk(g.path, `${code} · ${p.name}`)], ['submission', null], ['done', true], ['raw_score', raw], ['total_score', tot], ['allDay', true]]);
+      }
+      store.set('view-term', null); store.set('view-course', f.path);
     }
-    if (v.course.trim()) {
-      await P.recompute();
-      const term = activeTermRec(P);
-      if (!term) { this.msg.setText('Create a term first (Back).'); return; }
-      const f = await P.createRecord(DB.courses, v.course.trim(), [['course_code', v.course.trim()], ['course_title', v.title.trim() || null], ['term', lk(term.path, term.code)], ['units', numOrNull(v.units)], ['status', 'In progress'], ['official_grade', null], ['cutoffs', null]]);
-      await appendBody(P, f, '\n## Grade components\n\n![[Grade Components.base#This course]]\n\n## Tasks\n\n![[Tasks.base#This course]]\n\n## Notes\n');
-      store.set('view-course', f.path);
-    }
-    CFG.onboarded = true; await P.saveSettings();
+    } catch (e) {
+      // Stopped halfway: take back what this press made, so the next one starts clean with whatever was changed
+      await trash(P, P.madeNow).catch(() => {}); throw e;
+    } finally { P.madeNow = null; }
     this.close();
-    new Notice('All set. Add grade components on the Courses page.');
-    const go = v.course.trim() ? 'Academics/Courses.md' : 'Home.md';
-    offerPages(P, false, go); // opens the page at once when none are missing
+    offerPages(P, false, code ? 'Academics/Courses.md' : 'Home.md'); // opens the page at once when none are missing
   }
 }
+const COURSE_BODY = '\n## Grade components\n\n![[Grade Components.base#This course]]\n\n## Tasks\n\n![[Tasks.base#This course]]\n\n## Notes\n';
 
 // ---------- shared creators (setup, forms and sample data use the same shapes) ----------
 async function createTerm(P, year, idx, active, extra = {}) {
@@ -386,13 +454,15 @@ async function createCategory(P, o) {
 }
 
 class AccountModal extends Modal {
-  constructor(plugin, rec) { super(plugin.app); this.plugin = plugin; this.rec = rec || null; const f = rec ? rec.fm : {}; this.v = { name: f.account || '', kind: f.kind || 'Liquid', start: blank(f.starting_balance) ? '' : String(f.starting_balance) }; }
+  constructor(plugin, rec) { super(plugin.app); this.plugin = plugin; this.rec = rec || null; const f = rec ? rec.fm : {}; this.v = { name: f.account || '', kind: f.kind || 'Liquid', start: blank(f.starting_balance) ? '' : String(f.starting_balance), currency: CFG.currency }; this.askCurrency = !rec && !CFG.currency && !plugin.records.accounts.length; }
   onOpen() { modalBase(this, this.rec ? 'Edit account' : 'Add account'); this.draw(); }
   draw() {
     const c = this.contentEl, v = this.v; c.empty();
     new Setting(c).setName('Name').addText((x) => { x.setPlaceholder('e.g. Wallet, Bank, Card').setValue(v.name).onChange((s) => (v.name = s)); window.setTimeout(() => x.inputEl.focus(), 30); });
     new Setting(c).setName('Kind').setDesc('Money owed to you is kept apart from what you can spend.').addDropdown((d) => { d.addOption('Liquid', 'Money I have'); d.addOption('Receivable', 'Money owed to me'); d.setValue(v.kind).onChange((s) => (v.kind = s)); });
     new Setting(c).setName(amountLabel('Starting balance')).setDesc('The balance before the first transaction you record here.').addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = '0.01'; x.setValue(v.start).onChange((s) => (v.start = s)); });
+    // The first account is where money starts, so this is when the currency is worth asking for
+    if (this.askCurrency) new Setting(c).setName('Currency').setDesc('Three letters, such as USD, EUR or PHP. Blank shows plain numbers.').addText((x) => x.setPlaceholder('Optional').setValue(v.currency).onChange((s) => (v.currency = s)));
     formFoot(this, c, this.rec ? 'Save' : 'Add account');
   }
   save(again) { return guardedSave(this, again); }
@@ -402,6 +472,9 @@ class AccountModal extends Modal {
     const start = v.start.trim() === '' ? 0 : numOrNull(v.start); if (start === null) { this.msg.setText('The starting balance must be a number.'); return; }
     if (this.rec) { await setFm(P, this.rec.path, { account: name, kind: v.kind, starting_balance: start }); toast(`Saved ${name}`); this.close(); return; }
     if (P.records.accounts.some((a) => String(a.fm.account || '').toLowerCase() === name.toLowerCase())) { this.msg.setText(`There is already an account called ${name}.`); return; }
+    const cur = String(v.currency || '').trim().toUpperCase();
+    if (this.askCurrency && !validCurrency(cur)) { this.msg.setText('Currency is a three-letter code such as PHP or USD. Leave it blank for plain numbers.'); return; }
+    if (this.askCurrency && cur) { CFG.currency = cur; await P.saveSettings(); }
     await createAccount(P, { name, kind: v.kind, start }); toast(`Added ${name}`); this.close();
   }
 }
@@ -449,8 +522,13 @@ async function loadSample(P) {
   // A term around today, so the dates on every page look alive
   const term = await createTerm(P, y, 0, !P.records.terms.some((t) => t.fm.status === 'Active'), { start: day(-60), end: day(45), lines: SAMPLE });
   const termLink = lk(term.path, termNameFor(y, 0));
-  // Sample cutoffs for letter scales: an even spread, written on each sample course only (never a default)
-  const g = grading();
+  // A finished term before it, so overall progress has something to show
+  const g = grading(), li = Math.min(1, CFG.termPeriods.length - 1), last = await createTerm(P, y - 1, li, false, { start: day(-250), end: day(-130), lines: SAMPLE });
+  await setFm(P, last.path, { status: 'Completed' });
+  const past = (i, pct) => (g.kind === 'percentage' ? String(pct) : g.scale[Math.min(i, g.scale.length - 2)].label);
+  for (const [code, title, un, og] of [['SAMPLE 91', 'Discrete Mathematics', 3, past(2, 86)], ['SAMPLE 92', 'World History', 3, past(1, 91)], ['SAMPLE 93', 'Physics I', 4, past(3, 81)]])
+    await P.createRecord(DB.courses, code, [['course_code', code], ['course_title', title], ['term', lk(last.path, termNameFor(y - 1, li))], ['units', un], ['status', 'Completed'], ['official_grade', og], ['cutoffs', null], ...SAMPLE]);
+  // Sample minimums for letter scales: an even spread, written on each sample course only (never a default)
   const cut = g.kind === 'percentage' ? null : g.scale.slice(0, -1).map((r, i, a) => `${r.label} ${Math.round(95 - i * (40 / Math.max(1, a.length - 1)))}`).join(', ');
   const courses = [
     { code: 'SAMPLE 101', title: 'Introduction to Programming', units: 3, times: ['Tue 09:30-11:00, A102', 'Thu 09:30-11:00, A102'], limit: 6, absent: [-28, -7], comps: [['Exercises', 0.3, [[18, 20, -40], [17, 20, -26], [19, 20, -12], [null, 20, 3]]], ['Midterm exam', 0.3, [[71, 100, -20]]], ['Final project', 0.4, [[null, 100, 20]]]] },

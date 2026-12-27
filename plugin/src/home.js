@@ -44,7 +44,7 @@ function termClock(plugin, today) {
   const fm = rec.rec.fm, start = fm.start ? HQCore.parseDate(String(fm.start)) : null, end = fm.end ? HQCore.parseDate(String(fm.end)) : null;
   const out = { code: rec.code, path: rec.path, start, end };
   if (end) out.left = Math.round((end - today) / DAY_MS);
-  if (start && today >= start) out.week = Math.floor((today - start) / (7 * DAY_MS)) + 1;
+  if (start && today >= start) out.week = Math.floor(HQCore.dayDiff(today, start) / 7) + 1;
   return out;
 }
 // How much of these courses' grades is settled, by units, from 0 to 1. An official grade settles all of it.
@@ -57,7 +57,7 @@ function termScored(plugin, cs) {
 function avgSource(plugin, t) {
   const cs = coursesIn(plugin, t.path).filter((c) => c.fm.status !== 'Withdrawn');
   const off = cs.filter((c) => !blank(c.fm.official_grade)).length;
-  return off === cs.length ? 'Official' : off ? 'Partly official' : termScored(plugin, cs) > 0.999 ? 'Calculated' : 'Projected';
+  return off === cs.length ? 'Official' : off ? 'Partly official' : termScored(plugin, cs) > 0.999 ? 'Calculated' : 'So far';
 }
 // How much of the course grade one task carries, as a number of percent, or null when it is not known
 function gradeShare(res, t) { const w = parseFloat((res.fields.get(t.path) || {}).weighting); return isFinite(w) && w > 0 ? w : null; }
@@ -104,6 +104,7 @@ function termRuler(plugin, res, parent, today) {
   for (let w = 1; w <= weeks; w += step) { const mid = ((w - 0.5) * 7) / span * 100; if (mid > 100) break; wk.createSpan({ cls: Math.floor((w - 1) / step) % 2 ? 'is-odd' : '', text: String(w) }).style.left = `${mid.toFixed(2)}%`; }
   const left = c.left > 1 ? `${c.left} days left.` : c.left === 1 ? 'The last day of term is tomorrow.' : c.left === 0 ? 'Last day of term.' : 'The term has ended.';
   const wait = Math.round((c.start - today) / DAY_MS);
+  if (c.left < 0) { const e = el.createDiv({ cls: 'hq-cap' }); e.appendText('The term has ended. '); e.createEl('button', { cls: 'hq-link-btn', text: 'Enter final grades' }).addEventListener('click', () => new FinalGradesModal(plugin, activeTermRec(plugin)).open()); e.appendText(' or '); e.createEl('button', { cls: 'hq-link-btn', text: 'start your next term' }).addEventListener('click', () => new TermModal(plugin).open()); return; }
   el.createDiv({ cls: 'hq-cap', text: `${items.length ? 'Taller is worth more of the grade. ' : 'Dated class work will appear here. '}${wait > 0 ? `Classes start in ${plural(wait, 'day')}.` : left}` });
 }
 
@@ -111,7 +112,7 @@ function termRuler(plugin, res, parent, today) {
 function todayClasses(plugin, side) {
   const R = plugin.records, mine = R.courses.filter((c) => inActiveTerm(plugin, c) && c.fm.status !== 'Withdrawn');
   if (!mine.length) return;
-  const sec = side.createEl('section', { cls: 'hq-group' });
+  const sec = side.createEl('section', { cls: 'hq-group hq-today' });
   if (!mine.some((c) => HQCore.parseMeetings(c.fm.class_times).meetings.length)) {
     const b = sec.createEl('button', { cls: 'hq-link-btn', text: 'Add class times' });
     b.addEventListener('click', () => plugin.open('Academics/Courses.md')); return;
@@ -147,28 +148,28 @@ function termStanding(plugin, res, side) {
   const sec = side.createEl('section', { cls: 'hq-group' });
   const honors = honorsOn() && t.average !== null ? t.honors || null : null;
   const h = head(sec, t.average === null ? `Term ${avgName()}` : `Term ${avgName()} ${fmtAvg(t.average)}`);
-  h.createSpan({ cls: 'hq-h-note hq-h-end', text: t.average === null ? 'no grades yet' : [honors, avgSource(plugin, t).toLowerCase(), t.graded_units < t.total_units ? `${t.graded_units} of ${plural(t.total_units, 'unit')}` : null].filter(Boolean).join(', ') });
+  h.createSpan({ cls: 'hq-h-note hq-h-end', text: t.average === null ? 'no grades yet' : [honors, avgSource(plugin, t).toLowerCase(), t.graded_units < t.total_units ? `${t.graded_units} of ${units(t.total_units)}` : avgSource(plugin, t) === 'So far' ? `from ${sharePct(termScored(plugin, cs))} of the work` : null].filter(Boolean).join(', ') });
   for (const c of cs) {
     const f = res.fields.get(c.path) || {}, r = sec.createEl('a', { cls: 'hq-std', href: '#' });
     courseDot(r, c.fm.course_code || baseName(c.path), c.path);
     r.createEl('b', { cls: isFail(f.final_grade) ? 'hq-bad' : '', text: gradeNow(f) });
     r.addEventListener('click', (e) => { e.preventDefault(); openCourse(plugin, c.path); });
   }
-  if (cs.length > 1) noteLink(plugin, sec.createDiv({ cls: 'hq-cap' }), 'Compare courses', 'Academics/Academics.md');
+  if (cs.length > 1 || degreeState(plugin, res).recorded) noteLink(plugin, sec.createDiv({ cls: 'hq-cap' }), 'Progress', 'Academics/Academics.md');
 }
 
 RENDER.home = function (el, plugin, res) {
   const R = plugin.records, today = HQCore.parseDate(todayStr());
   // A new, empty vault: one way forward instead of a page of zeros
   if (!R.terms.length && !R.courses.length && !R.accounts.length) {
-    emptyState(el, 'Setup picks your grading system and currency, then creates your first term, course and account.', ['Open setup', () => new SetupModal(plugin).open()]);
+    emptyState(el, 'Say how your school grades and add one course. You can see where you stand with your first score.', ['Start', () => new SetupModal(plugin).open()]);
     const alt = el.createDiv({ cls: 'hq-setup-alt' }); alt.appendText('Or look around first: ');
     const b = alt.createEl('button', { cls: 'hq-link-btn', text: 'load sample data' }); b.addEventListener('click', () => loadSample(plugin));
     pageEnd(plugin, el); return;
   }
   termRuler(plugin, res, el, today);
   urgentLines(plugin, el, res, null);
-  const cols = el.createDiv({ cls: 'hq-cols' });
+  const cols = el.createDiv({ cls: 'hq-cols is-home' });
   const main = cols.createDiv({ cls: 'hq-col-main' }), side = cols.createDiv({ cls: 'hq-col-side' });
   dueNext(plugin, res, main, today);
   reviewPointer(plugin, main, res);

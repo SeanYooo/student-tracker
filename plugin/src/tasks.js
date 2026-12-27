@@ -37,7 +37,7 @@ RENDER.taskboard = function (el, plugin, res) {
   };
   // Finished work without a score, newest first, one run per course. It is a job for now, so it comes before what is weeks away.
   if (wait.length) {
-    const s = main.createEl('section', { cls: 'hq-group hq-scores' }); head(s, 'Scores to enter', { count: wait.length }); byCourse(s, wait);
+    const s = main.createEl('section', { cls: 'hq-group hq-scores' }); head(s, 'Waiting for a score', { count: wait.length }); byCourse(s, wait);
     if (plugin.scoresWanted > Date.now()) { 
       // Obsidian focuses the page itself once it has opened, so the score is asked for again after that
       const show = () => { if (!s.isConnected || !plugin.scoresWanted || s.contains(document.activeElement)) return; s.scrollIntoView({ block: 'start' }); const i = s.querySelector('.hq-score-cell'); if (i && !plugin.app.isMobile) i.focus({ preventScroll: true }); };
@@ -213,7 +213,7 @@ class TaskModal extends Modal {
     new Setting(c).setName('Due date').addText((x) => { x.inputEl.type = 'date'; x.setValue(v.date).onChange((s) => (v.date = s)); });
     if (v.course && !todo) {
       const comps = R.components.filter((g) => (g.fm.course || []).includes(v.course));
-      new Setting(c).setName('Grade component').setDesc('Only work in a component counts toward the grade').addDropdown((dd) => { if (comps.length) dd.addOption('?', 'Choose'); dd.addOption('', 'None (not graded)'); for (const [r, l] of options(comps, 'component')) dd.addOption(r.path, `${l}${r.fm.weight ? ' (' + Math.round(r.fm.weight * 1000) / 10 + '%)' : ''}`); dd.setValue(v.component || (comps.length && !v.ungraded ? '?' : '')).onChange((s) => { v.component = s && s !== '?' ? s : null; v.ungraded = s === ''; }); });
+      new Setting(c).setName('Counts in').setDesc('Which part of the grade').addDropdown((dd) => { if (comps.length) dd.addOption('?', 'Choose'); dd.addOption('', 'Nothing, it is not graded'); for (const [r, l] of options(comps, 'component')) dd.addOption(r.path, `${l}${r.fm.weight ? ' (' + Math.round(r.fm.weight * 1000) / 10 + '%)' : ''}`); dd.setValue(v.component || (comps.length && !v.ungraded ? '?' : '')).onChange((s) => { v.component = s && s !== '?' ? s : null; v.ungraded = s === ''; }); });
       if (CFG.submissionTypes.length) new Setting(c).setName('Submission').addDropdown((dd) => { dd.addOption('', '–'); for (const s of CFG.submissionTypes) dd.addOption(s, s); dd.setValue(v.submission).onChange((s) => (v.submission = s)); });
       new Setting(c).setName('Score').setDesc('Leave blank until it is graded').addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = 'any'; x.inputEl.setAttr('aria-label', 'Score'); x.setPlaceholder('score').setValue(v.raw).onChange((s) => (v.raw = s)); }).addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = 'any'; x.inputEl.setAttr('aria-label', 'Out of'); x.setPlaceholder('out of').setValue(v.total).onChange((s) => (v.total = s)); });
       new Setting(c).setName('Done').addToggle((t) => t.setValue(v.done).onChange((b) => { v.done = b; v.setDone = true; }));
@@ -229,7 +229,7 @@ class TaskModal extends Modal {
     else {
       const course = R.courses.find((r) => r.path === v.course), comp = R.components.find((r) => r.path === v.component);
       // Left out of the grade only when that was chosen, never because the field was missed
-      if (!comp && !v.ungraded && compsOf(this.plugin, v.course).length) { this.msg.setText('Pick a grade component, or None if it is not graded.'); return; }
+      if (!comp && !v.ungraded && compsOf(this.plugin, v.course).length) { this.msg.setText('Choose which part of the grade it counts in, or that it is not graded.'); return; }
       if (v.raw !== '' && !v.setDone) v.done = true;
       await this.plugin.createRecord(DB.tasks, `${v.date ? v.date + ' ' : ''}${v.title.trim()}`, [
         ['title', v.title.trim()], ['date', v.date || null],
@@ -253,7 +253,7 @@ class AssessmentModal extends Modal {
     const f = this.rec ? this.rec.fm : {};
     this.v = { title: f.title || '', course: this.rec ? first(f.course) : o.course && plugin.records.courses.some((r) => r.path === o.course && onOffer(plugin, r)) ? o.course : null, component: this.rec ? first(f.component) : o.component || null, date: f.date || '', submission: f.submission || '', raw: blank(f.raw_score) ? '' : String(f.raw_score), total: blank(f.total_score) ? '' : String(f.total_score), done: f.done === true, remarks: f.remarks || '' };
   }
-  onOpen() { modalBase(this, this.rec ? 'Edit assessment' : 'Add assessment'); this.draw(); }
+  onOpen() { modalBase(this, this.rec ? 'Edit task' : 'Add graded work'); this.draw(); }
   draw() {
     const c = this.contentEl; c.empty(); const v = this.v, P = this.plugin;
     const firstDraw = !this.drawn; this.drawn = true;
@@ -264,23 +264,23 @@ class AssessmentModal extends Modal {
       for (const [r, l] of options(list, 'course_code')) d.addOption(r.path, l);
       d.setValue(v.course || '').onChange((s) => { v.course = s || null; v.component = null; v.ungraded = false; this.draw(); });
     });
-    new Setting(c).setName('Grade component').setDesc(v.course ? 'Only work in a component counts toward the grade' : 'Pick a course first').addDropdown((d) => { const cs = v.course ? compsOf(P, v.course) : [], ask = !this.rec && cs.length > 0; if (ask) d.addOption('?', 'Choose'); d.addOption('', 'None (not graded)'); for (const g of cs) d.addOption(g.path, `${compShort(g)}${blank(g.fm.weight) ? '' : ' · ' + pctText(g.fm.weight) + '%'}`); d.setValue(v.component || (ask && !v.ungraded ? '?' : '')).onChange((s) => { v.component = s && s !== '?' ? s : null; v.ungraded = s === ''; }); });
+    new Setting(c).setName('Counts in').setDesc('Which part of the grade').addDropdown((d) => { const cs = v.course ? compsOf(P, v.course) : [], ask = !this.rec && cs.length > 0; if (!v.course) { d.addOption('', 'Pick a course first'); d.setDisabled(true); return; } if (ask) d.addOption('?', 'Choose'); d.addOption('', 'Nothing, it is not graded'); for (const g of cs) d.addOption(g.path, `${compShort(g)}${blank(g.fm.weight) ? '' : ' · ' + pctText(g.fm.weight) + '%'}`); d.setValue(v.component || (ask && !v.ungraded ? '?' : '')).onChange((s) => { v.component = s && s !== '?' ? s : null; v.ungraded = s === ''; }); });
     new Setting(c).setName('Date').addText((x) => { x.inputEl.type = 'date'; x.setValue(v.date).onChange((s) => (v.date = s)); });
     new Setting(c).setName('Score').setDesc('Leave blank until it is graded. A blank score never counts as zero.').addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = 'any'; x.setPlaceholder('–').setValue(v.raw).onChange((s) => (v.raw = s)); });
     new Setting(c).setName('Out of').addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = 'any'; x.setPlaceholder('e.g. 20').setValue(v.total).onChange((s) => (v.total = s)); });
     if (CFG.submissionTypes.length || v.submission) new Setting(c).setName('Submission').addDropdown((d) => { d.addOption('', '–'); for (const s of new Set(CFG.submissionTypes.concat([v.submission]).filter(Boolean))) d.addOption(s, s); d.setValue(v.submission).onChange((s) => (v.submission = s)); });
     new Setting(c).setName('Done').addToggle((t) => t.setValue(v.done).onChange((b) => { v.done = b; v.setDone = true; }));
     new Setting(c).setName('Remarks').addTextArea((x) => { x.setValue(v.remarks).onChange((s) => (v.remarks = s)); x.inputEl.rows = 2; });
-    formFoot(this, c, this.rec ? 'Save' : 'Add assessment', this.rec ? { del: () => { this.close(); deleteAssessments(P, [this.rec]); } } : { again: true });
+    formFoot(this, c, this.rec ? 'Save' : 'Add', this.rec ? { del: () => { this.close(); deleteAssessments(P, [this.rec]); } } : { again: true });
   }
   // A new assessment never drops out of the grade unnoticed: with components to choose from, one has to be picked
   mustPick() { return !this.rec && !this.v.component && !this.v.ungraded && compsOf(this.plugin, this.v.course).length > 0; }
   save(again) { return guardedSave(this, again); }
   async _save(again) {
     const P = this.plugin, v = this.v, R = P.records;
-    if (!v.title.trim()) { this.msg.setText('Give the assessment a name.'); return; }
+    if (!v.title.trim()) { this.msg.setText('Give it a name.'); return; }
     if (!v.course) { this.msg.setText('Pick a course.'); return; }
-    if (this.mustPick()) { this.msg.setText('Pick a grade component, or None if it is not graded.'); return; }
+    if (this.mustPick()) { this.msg.setText('Choose which part of the grade it counts in, or that it is not graded.'); return; }
     const raw = numOrNull(v.raw), tot = numOrNull(v.total);
     if (v.raw !== '' && raw === null) { this.msg.setText('The score must be a number.'); return; }
     if (v.total !== '' && !(tot > 0)) { this.msg.setText('"Out of" must be a number greater than zero.'); return; }
@@ -297,7 +297,7 @@ class AssessmentModal extends Modal {
 }
 function deleteAssessments(P, recs) {
   new ConfirmModal(P, {
-    title: recs.length === 1 ? `Delete "${recs[0].fm.title || baseName(recs[0].path)}"?` : `Delete ${recs.length} assessments?`, danger: true, confirm: 'Delete',
+    title: recs.length === 1 ? `Delete "${recs[0].fm.title || baseName(recs[0].path)}"?` : `Delete ${recs.length} items?`, danger: true, confirm: 'Delete',
     body: 'The note moves to the trash. Grades recalculate without it.', list: recs.length > 1 ? recs.map((t) => t.fm.title || baseName(t.path)) : [], note: 'Recoverable from the trash',
     run: async () => { const n = await trash(P, recs.map((r) => r.path)); new Notice(`Moved ${n} ${n === 1 ? 'note' : 'notes'} to the trash`); },
   }).open();
@@ -306,7 +306,7 @@ function deleteAssessments(P, recs) {
 // Paste rows from a spreadsheet: one assessment per line.
 class PasteModal extends Modal {
   constructor(plugin, course, comp) { super(plugin.app); this.plugin = plugin; this.course = course; this.comp = comp; this.text = ''; }
-  onOpen() { modalBase(this, `Paste assessments into ${this.comp ? compShort(this.comp) : this.course.fm.course_code}`); this.draw(); }
+  onOpen() { modalBase(this, `Paste scores into ${this.comp ? compShort(this.comp) : this.course.fm.course_code}`); this.draw(); }
   parse() {
     const out = [], bad = [];
     for (const line of this.text.split(/\r?\n/)) {
@@ -337,6 +337,6 @@ class PasteModal extends Modal {
     if (!out.length) { this.msg.setText('No rows to add.'); return; }
     if (bad.length) { this.msg.setText('Fix or remove the lines that were not understood first.'); return; }
     for (const r of out) await P.createRecord(DB.tasks, `${r.date ? r.date + ' ' : ''}${r.name}`, [['title', r.name], ['date', r.date], ['course', lk(this.course.path, this.course.fm.course_code)], ['component', this.comp ? lk(this.comp.path, this.comp.fm.component) : null], ['submission', null], ['done', r.raw !== null], ['raw_score', r.raw], ['total_score', r.total], ['allDay', true]]);
-    new Notice(`Added ${out.length} assessments`); this.close();
+    new Notice(`Added ${plural(out.length, 'item')}`); this.close();
   }
 }

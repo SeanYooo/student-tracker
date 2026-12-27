@@ -461,7 +461,7 @@ function limitCell(plugin, page, parent, c, name, l) {
     } });
     i.addEventListener('keydown', (e) => { if (e.key === 'Escape') { drop(); closed().focus(); } });
     // Leaving it as it was closes it, and so does leaving something that is not a limit. A changed value stays in view until the page redraws with it.
-    i.addEventListener('blur', () => window.setTimeout(() => { if (!i.isConnected || (i.ownerDocument || document).activeElement === i ) return; drop(); if (bad || i.value === String(l || '')) closed(); }, 0));
+    i.addEventListener('blur', () => window.setTimeout(() => { if (!i.isConnected || (i.ownerDocument || activeDocument).activeElement === i ) return; drop(); if (bad || i.value === String(l || '')) closed(); }, 0));
     if (now) { i.focus(); i.select(); }
   };
   if (limitOpen && limitOpen.key === key && limitOpen.page === page) field(false); else closed();
@@ -820,7 +820,7 @@ RENDER['txn-history'] = function (el, plugin, res) {
   // The same sums as Overview and Reports: a refund lowers spending, and balance corrections are neither
   const flows = (rows) => { let inn = 0, out = 0; for (const x of rows.map(HQCore.txnDerived)) { inn += x.income; out += x.expense - x.refund; } return [Math.abs(inn) > 0.004 ? `${money(inn)} in` : null, out > 0.004 ? `${money(out)} out` : out < -0.004 ? `${money(-out)} refunded` : null]; };
   // What each row can be found by: every word on it, the amount with or without its commas, and the date as written
-  const plain = (s) => String(s).toLowerCase().replace(/(\d),(?=\d{3})/g, '$1').replace(/[^\p{L}\p{N}.\/-]+/gu, ' ').trim();
+  const plain = (s) => String(s).toLowerCase().replace(/(\d),(?=\d{3})/g, '$1').replace(/[^\p{L}\p{N}./-]+/gu, ' ').trim();
   const words = (t) => { const raw = (plugin.app.metadataCache.getFileCache(t.file) || {}).frontmatter || {}, d = t.fm.date && HQCore.parseDate(t.fm.date), a = Number(raw.amount) || 0; return plain([raw.description, raw.notes, raw.type, linkLabel(raw.category), linkLabel(raw.account), linkLabel(raw.to_account), linkLabel(raw.savings_goal), raw.amount, a.toFixed(2), t.fm.date, d ? fmtDate(d, { month: 'long', day: 'numeric', year: 'numeric', weekday: 'long' }) : ''].join(' ')); };
 
   const draw = () => {

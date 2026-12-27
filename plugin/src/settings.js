@@ -321,7 +321,7 @@ class SetupModal extends Modal {
       b.addEventListener('click', () => { v.preset = k; this.draw(); const on = this.contentEl.querySelector('.hq-choice[aria-checked=true]'); if (on) on.focus(); });
       return b;
     });
-    list.addEventListener('keydown', (e) => { const n = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key], at = btns.indexOf(document.activeElement); if (!n || at < 0) return; e.preventDefault(); btns[(at + n + btns.length) % btns.length].click(); });
+    list.addEventListener('keydown', (e) => { const n = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key], at = btns.indexOf((list.ownerDocument || activeDocument).activeElement); if (!n || at < 0) return; e.preventDefault(); btns[(at + n + btns.length) % btns.length].click(); });
     if (v.preset === 'gpa4') new Setting(c).setName('Use common minimums for now').setDesc('A from 93, A- 90, B+ 87, B 83, and so on. Schools differ, so replace them with the ones in your syllabus. Off: you see percentages until you add minimums.').addToggle((t) => t.setValue(v.usual).onChange((b) => { v.usual = b; }));
     const alt = c.createDiv({ cls: 'hq-setup-alt' });
     alt.createEl('button', { cls: 'hq-link-btn', text: 'Find or paste a school setup' }).addEventListener('click', () => { v.pasting = true; this.draw(); });

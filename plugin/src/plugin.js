@@ -342,7 +342,7 @@ function watchTables(plugin) {
     if (plugin.app.isMobile) plugin.registerDomEvent(d, 'scroll', tuckAdd, { capture: true, passive: true });
     plugin.registerDomEvent(d, 'change', inside, { capture: true });
   };
-  add(document);
+  add(plugin.app.workspace.containerEl.ownerDocument); // the main window, even if a pop-out has the focus
   plugin.registerEvent(plugin.app.workspace.on('window-open', (w) => add(w.doc)));
   plugin.registerEvent(plugin.app.workspace.on('window-close', (w) => { const o = docs.get(w.doc); if (o) o.disconnect(); docs.delete(w.doc); }));
   plugin.register(() => { for (const o of docs.values()) o.disconnect(); if (timer) window.clearTimeout(timer); });

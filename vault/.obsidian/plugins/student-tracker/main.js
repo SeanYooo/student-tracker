@@ -1404,7 +1404,7 @@ function watchTables(plugin) {
     if (plugin.app.isMobile) plugin.registerDomEvent(d, 'scroll', tuckAdd, { capture: true, passive: true });
     plugin.registerDomEvent(d, 'change', inside, { capture: true });
   };
-  add(document);
+  add(plugin.app.workspace.containerEl.ownerDocument); // the main window, even if a pop-out has the focus
   plugin.registerEvent(plugin.app.workspace.on('window-open', (w) => add(w.doc)));
   plugin.registerEvent(plugin.app.workspace.on('window-close', (w) => { const o = docs.get(w.doc); if (o) o.disconnect(); docs.delete(w.doc); }));
   plugin.register(() => { for (const o of docs.values()) o.disconnect(); if (timer) window.clearTimeout(timer); });
@@ -2179,7 +2179,7 @@ class SetupModal extends Modal {
       b.addEventListener('click', () => { v.preset = k; this.draw(); const on = this.contentEl.querySelector('.hq-choice[aria-checked=true]'); if (on) on.focus(); });
       return b;
     });
-    list.addEventListener('keydown', (e) => { const n = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key], at = btns.indexOf(document.activeElement); if (!n || at < 0) return; e.preventDefault(); btns[(at + n + btns.length) % btns.length].click(); });
+    list.addEventListener('keydown', (e) => { const n = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key], at = btns.indexOf((list.ownerDocument || activeDocument).activeElement); if (!n || at < 0) return; e.preventDefault(); btns[(at + n + btns.length) % btns.length].click(); });
     if (v.preset === 'gpa4') new Setting(c).setName('Use common minimums for now').setDesc('A from 93, A- 90, B+ 87, B 83, and so on. Schools differ, so replace them with the ones in your syllabus. Off: you see percentages until you add minimums.').addToggle((t) => t.setValue(v.usual).onChange((b) => { v.usual = b; }));
     const alt = c.createDiv({ cls: 'hq-setup-alt' });
     alt.createEl('button', { cls: 'hq-link-btn', text: 'Find or paste a school setup' }).addEventListener('click', () => { v.pasting = true; this.draw(); });
@@ -2814,7 +2814,7 @@ function cell(parent, o) {
     if (e.key !== 'Enter') return;
     e.preventDefault(); commit(true); if (o.stay && o.stay()) return; // refused: the cursor stays with it
     if (o.col) { // Enter moves down the column, like a spreadsheet
-      const all = Array.from((i.closest('.hq-block') || document).querySelectorAll(`input[data-hq-col="${o.col}"]`));
+      const all = Array.from((i.closest('.hq-block') || i.ownerDocument || activeDocument).querySelectorAll(`input[data-hq-col="${o.col}"]`));
       const nx = all[all.indexOf(i) + (e.shiftKey ? -1 : 1)];
       if (nx) { nx.focus(); nx.select(); } else i.blur();
     } else if (o.onEnter) o.onEnter(); else i.blur();
@@ -3314,7 +3314,7 @@ async function exportCSV(plugin, keys, opt = {}) {
     const csv = [cols.join(','), ...rows.map((r) => cols.map((c) => esc(c === 'file' ? baseName(r.path) : r.fm[c])).join(','))].join('\n') + '\n';
     const p = normalizePath(`${dir}/${CSV_NAMES[k]} ${todayStr()}${opt.suffix || ''}.csv`);
     const ex = plugin.app.vault.getAbstractFileByPath(p);
-    if (ex instanceof TFile) await plugin.app.vault.modify(ex, csv); else await plugin.app.vault.create(p, csv);
+    if (ex instanceof TFile) await plugin.app.vault.process(ex, () => csv); else await plugin.app.vault.create(p, csv);
     made.push(p);
   }
   new Notice(`Exported ${made.length === 1 ? made[0] : made.length + ' CSV files to ' + dir}`);
@@ -3631,7 +3631,7 @@ RENDER.taskboard = function (el, plugin, res) {
     const s = main.createEl('section', { cls: 'hq-group hq-scores' }); head(s, 'Waiting for a score', { count: wait.length }); byCourse(s, wait);
     if (plugin.scoresWanted > Date.now()) { 
       // Obsidian focuses the page itself once it has opened, so the score is asked for again after that
-      const show = () => { if (!s.isConnected || !plugin.scoresWanted || s.contains(document.activeElement)) return; s.scrollIntoView({ block: 'start' }); const i = s.querySelector('.hq-score-cell'); if (i && !plugin.app.isMobile) i.focus({ preventScroll: true }); };
+      const show = () => { if (!s.isConnected || !plugin.scoresWanted || s.contains((s.ownerDocument || activeDocument).activeElement)) return; s.scrollIntoView({ block: 'start' }); const i = s.querySelector('.hq-score-cell'); if (i && !plugin.app.isMobile) i.focus({ preventScroll: true }); };
       window.setTimeout(show, 60); window.setTimeout(() => { show(); if (s.isConnected) plugin.scoresWanted = 0; }, 400);
     }
   }
@@ -4394,7 +4394,7 @@ function limitCell(plugin, page, parent, c, name, l) {
     } });
     i.addEventListener('keydown', (e) => { if (e.key === 'Escape') { drop(); closed().focus(); } });
     // Leaving it as it was closes it, and so does leaving something that is not a limit. A changed value stays in view until the page redraws with it.
-    i.addEventListener('blur', () => window.setTimeout(() => { if (!i.isConnected || (i.ownerDocument || document).activeElement === i ) return; drop(); if (bad || i.value === String(l || '')) closed(); }, 0));
+    i.addEventListener('blur', () => window.setTimeout(() => { if (!i.isConnected || (i.ownerDocument || activeDocument).activeElement === i ) return; drop(); if (bad || i.value === String(l || '')) closed(); }, 0));
     if (now) { i.focus(); i.select(); }
   };
   if (limitOpen && limitOpen.key === key && limitOpen.page === page) field(false); else closed();
@@ -4753,7 +4753,7 @@ RENDER['txn-history'] = function (el, plugin, res) {
   // The same sums as Overview and Reports: a refund lowers spending, and balance corrections are neither
   const flows = (rows) => { let inn = 0, out = 0; for (const x of rows.map(HQCore.txnDerived)) { inn += x.income; out += x.expense - x.refund; } return [Math.abs(inn) > 0.004 ? `${money(inn)} in` : null, out > 0.004 ? `${money(out)} out` : out < -0.004 ? `${money(-out)} refunded` : null]; };
   // What each row can be found by: every word on it, the amount with or without its commas, and the date as written
-  const plain = (s) => String(s).toLowerCase().replace(/(\d),(?=\d{3})/g, '$1').replace(/[^\p{L}\p{N}.\/-]+/gu, ' ').trim();
+  const plain = (s) => String(s).toLowerCase().replace(/(\d),(?=\d{3})/g, '$1').replace(/[^\p{L}\p{N}./-]+/gu, ' ').trim();
   const words = (t) => { const raw = (plugin.app.metadataCache.getFileCache(t.file) || {}).frontmatter || {}, d = t.fm.date && HQCore.parseDate(t.fm.date), a = Number(raw.amount) || 0; return plain([raw.description, raw.notes, raw.type, linkLabel(raw.category), linkLabel(raw.account), linkLabel(raw.to_account), linkLabel(raw.savings_goal), raw.amount, a.toFixed(2), t.fm.date, d ? fmtDate(d, { month: 'long', day: 'numeric', year: 'numeric', weekday: 'long' }) : ''].join(' ')); };
 
   const draw = () => {
@@ -5830,7 +5830,7 @@ function markCalendarDone(plugin, root) {
 
 // ---------- calendar: right-click an event that is an HQ task or bill ----------
 function calendarMenus(plugin) {
-  plugin.registerDomEvent(document, 'contextmenu', (e) => {
+  plugin.registerDomEvent(plugin.app.workspace.containerEl.ownerDocument, 'contextmenu', (e) => {
     const ev = e.target.closest && e.target.closest('.fc-event[data-event-id]'); if (!ev || !plugin.records || !plugin.result) return;
     let path = null;
     plugin.app.workspace.iterateAllLeaves((leaf) => { const c = leaf.view && leaf.view.fullCalendarView; if (path || !c || typeof c.getEventById !== 'function') return; try { const x = c.getEventById(ev.getAttribute('data-event-id')); const uid = x && x.extendedProps && x.extendedProps.uid; if (uid) path = String(uid); } catch (err) { /* ignore */ } });
@@ -5964,8 +5964,8 @@ function estimateCell(plugin, row, pc, t, est, wait) {
     };
     i.addEventListener('input', () => { i.dataset.hqDirty = '1'; });
     i.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); finish(true, false); } if (e.key === 'Escape') { e.preventDefault(); finish(false, true); } });
-    i.addEventListener('blur', () => window.setTimeout(() => { if (document.activeElement !== i) finish(true, true); }, 0));
-    window.setTimeout(() => { if (document.activeElement !== i) { i.focus(); i.select(); } }, 0);
+    i.addEventListener('blur', () => window.setTimeout(() => { if ((i.ownerDocument || activeDocument).activeElement !== i) finish(true, true); }, 0));
+    window.setTimeout(() => { if ((i.ownerDocument || activeDocument).activeElement !== i) { i.focus(); i.select(); } }, 0);
     return;
   }
   // A course with an official grade has nothing left to project

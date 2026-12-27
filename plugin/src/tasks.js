@@ -40,7 +40,7 @@ RENDER.taskboard = function (el, plugin, res) {
     const s = main.createEl('section', { cls: 'hq-group hq-scores' }); head(s, 'Waiting for a score', { count: wait.length }); byCourse(s, wait);
     if (plugin.scoresWanted > Date.now()) { 
       // Obsidian focuses the page itself once it has opened, so the score is asked for again after that
-      const show = () => { if (!s.isConnected || !plugin.scoresWanted || s.contains(document.activeElement)) return; s.scrollIntoView({ block: 'start' }); const i = s.querySelector('.hq-score-cell'); if (i && !plugin.app.isMobile) i.focus({ preventScroll: true }); };
+      const show = () => { if (!s.isConnected || !plugin.scoresWanted || s.contains((s.ownerDocument || activeDocument).activeElement)) return; s.scrollIntoView({ block: 'start' }); const i = s.querySelector('.hq-score-cell'); if (i && !plugin.app.isMobile) i.focus({ preventScroll: true }); };
       window.setTimeout(show, 60); window.setTimeout(() => { show(); if (s.isConnected) plugin.scoresWanted = 0; }, 400);
     }
   }

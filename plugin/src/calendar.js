@@ -178,7 +178,7 @@ function markCalendarDone(plugin, root) {
 
 // ---------- calendar: right-click an event that is an HQ task or bill ----------
 function calendarMenus(plugin) {
-  plugin.registerDomEvent(document, 'contextmenu', (e) => {
+  plugin.registerDomEvent(plugin.app.workspace.containerEl.ownerDocument, 'contextmenu', (e) => {
     const ev = e.target.closest && e.target.closest('.fc-event[data-event-id]'); if (!ev || !plugin.records || !plugin.result) return;
     let path = null;
     plugin.app.workspace.iterateAllLeaves((leaf) => { const c = leaf.view && leaf.view.fullCalendarView; if (path || !c || typeof c.getEventById !== 'function') return; try { const x = c.getEventById(ev.getAttribute('data-event-id')); const uid = x && x.extendedProps && x.extendedProps.uid; if (uid) path = String(uid); } catch (err) { /* ignore */ } });

@@ -119,8 +119,8 @@ function estimateCell(plugin, row, pc, t, est, wait) {
     };
     i.addEventListener('input', () => { i.dataset.hqDirty = '1'; });
     i.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); finish(true, false); } if (e.key === 'Escape') { e.preventDefault(); finish(false, true); } });
-    i.addEventListener('blur', () => window.setTimeout(() => { if (document.activeElement !== i) finish(true, true); }, 0));
-    window.setTimeout(() => { if (document.activeElement !== i) { i.focus(); i.select(); } }, 0);
+    i.addEventListener('blur', () => window.setTimeout(() => { if ((i.ownerDocument || activeDocument).activeElement !== i) finish(true, true); }, 0));
+    window.setTimeout(() => { if ((i.ownerDocument || activeDocument).activeElement !== i) { i.focus(); i.select(); } }, 0);
     return;
   }
   // A course with an official grade has nothing left to project

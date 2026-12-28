@@ -34,6 +34,17 @@ const form = (x) => { x.msg = new stub.El('div'); return x; };
     ok(`${p.id}: reads without problems`, !!got.settings, got.problems); ok(`${p.id}: says where it comes from`, /^https:\/\//.test(p.source) && p.note.length > 20);
     if (got.settings) ok(`${p.id}: copying it again gives the same`, C.gradingKey(got.settings) === C.gradingKey(C.settingsFromProfile(JSON.stringify(C.profileFromSettings(got.settings)), T.normalizeSettings({})).settings));
   }
+  // ---- what the Philippine setups say, once picked ----
+  { const use = (id) => C.settingsFromProfile(JSON.stringify(T.SCHOOL_PROFILES.find((p) => p.id === id).profile), T.normalizeSettings({})).settings, is = (n, got, want) => ok(n, JSON.stringify(got) === JSON.stringify(want), got);
+    const a = use('ateneo').grading, u = use('ust').grading;
+    is('ateneo: scale and average', [a.averageName, a.scale.map((r) => [r.label, r.points])], ['QPI', [['A', 4], ['B+', 3.5], ['B', 3], ['C+', 2.5], ['C', 2], ['D', 1], ['F', 0]]]);
+    is('ateneo: W counts as 0, WP is left out, D+ is not a grade', ['W', 'WP', 'D+'].map((g) => C.gradeValue(g, a)), [{ counts: true, points: 0, dropped: false }, { counts: false, points: 0, dropped: true }, { counts: false, points: 0, dropped: false }]);
+    is('ust: INC waits; FA, WP and WF are named as not on the scale, never given a value', [C.markFor('INC', u).effect, ...['FA', 'WP', 'WF'].map((g) => C.gradesLost({ courses: [{ path: 'x', fm: { official_grade: g } }] }, u).length + ':' + C.gradeValue(g, u).counts)], ['pending', '1:false', '1:false', '1:false']);
+    is('ateneo and ust: terms', ['ateneo', 'ust'].map((id) => use(id).termPeriods), [['First Semester', 'Second Semester', 'Intersession'], ['First Term', 'Second Term', 'Special Term']]);
+    { const co = (code, units, official_grade) => ({ path: code, fm: { course_code: code, term: ['T'], units, official_grade } }), R = C.degreeProgress({ courses: [co('A', 3, 'A'), co('B', 3, 'W'), co('C', 3, 'WP'), co('NSTP', 0, 'C')], terms: [{ path: 'T', fm: { term: 'T', status: 'Completed' } }], derived: new Map(), grading: a, degree: {} });
+      is('ateneo: a W pulls the QPI down without completing units, WP and a 0-unit NSTP do not count', [R.average, R.completed], [2, 3]); }
+    ok('ateneo: a percentage gives no grade until minimums are added', !C.hasCutoffs({}, a));
+    is('ust: average and grades at each minimum', [u.averageName, [100, 96, 95.9, 94, 92, 89, 87, 84, 82, 79, 75, 74.9, 0].map((n) => C.gradeFor(n, {}, u))], ['GWA', ['1.00', '1.00', '1.25', '1.25', '1.50', '1.75', '2.00', '2.25', '2.50', '2.75', '3.00', '5.00', '5.00']]); }
   // ---- importing one ----
   { const { v, P } = await setup('gpa4', (v) => { course(v, 'A1', 'T1', { official_grade: 'B+', cutoffs: 'A 90, B 80' }); }), x = form(new T.ProfileModal(P));
     await x._save(); ok('import: nothing chosen, nothing changed', /Pick a school/.test(x.msg.text()) && T.getCFG().gradingPreset === 'gpa4');
@@ -42,7 +53,7 @@ const form = (x) => { x.msg = new stub.El('div'); return x; };
     await x._save(); const old = v.files().find((f) => /System\/Exports\/School setup/.test(f.path));
     ok('import: the old setup is kept first', !!old && /"averageName": "GPA"/.test(v.map.get(old.path).raw), old);
     ok('import: the new one is in use and typed grades stay', T.getCFG().grading.averageName === 'GWA' && v.map.get(`${D}/Courses/A1.md`).fm.official_grade === 'B+');
-    T.getCFG().degree = { required: 120, priorUnits: 60, priorAverage: 1.5 }; x.got = C.settingsFromProfile(JSON.stringify(T.SCHOOL_PROFILES[1].profile), T.getCFG()); x.fx = new stub.El('div'); x.effect(); ok('import: says an earlier average is cleared', /earlier GWA of 1.5/.test(x.fx.text()), x.fx.text());
+    T.getCFG().degree = { required: 120, priorUnits: 60, priorAverage: 1.5 }; x.got = C.settingsFromProfile(JSON.stringify(T.SCHOOL_PROFILES.find((p) => p.id === 'uk-honours').profile), T.getCFG()); x.fx = new stub.El('div'); x.effect(); ok('import: says an earlier average is cleared', /earlier GWA of 1.5/.test(x.fx.text()), x.fx.text());
     await x._save(); ok('import: an average from another scale is cleared, units stay', JSON.stringify(T.getCFG().degree) === '{"required":120,"priorUnits":60}', T.getCFG().degree);
     P.share.state = 'clash'; x.msg.setText(''); await x._save(); ok('import: refused while the settings are in question', /need a decision/.test(x.msg.text())); }
   // ---- grade minimums that contradict each other are not saved ----

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **School setups for Ateneo and UST (undergraduate),** next to UP Diliman. Pick your school in setup, or later in Settings. Each links to its handbook and says what to check, and you can change anything it fills in.
+
 ## 0.3.2
 
 Nothing you see or use has changed.

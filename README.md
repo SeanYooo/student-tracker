@@ -61,14 +61,16 @@ It also lists the lecture notes for each course, unreviewed ones first.
 
 ## Does it work for my school?
 
-If your school grades from 1.00 to 5.00, by QPI, by GPA or in percentages, yes. Here is how to set it up for four of them:
+If your school grades from 1.00 to 5.00, by QPI, by GPA or in percentages, yes.
 
-- **UP Diliman:** in setup, choose **Find or paste a school setup** and pick **University of the Philippines Diliman**.
-- **Ateneo:** in setup, choose **QPI**. In Settings, remove **D+**, change **Withdrawal grades** to `WP`, and type `W conditional 0` under **Other marks**. That follows the [2024 handbook](https://www.ateneo.edu/sites/default/files/2024-08/Ateneo%20de%20Manila%20College%20Student%20Handbook%202024%20Vol%201%2022082024.pdf), where a W counts as 0.
-- **La Salle:** in setup, choose **QPI**, which has the same points from 4.0 to 0.0. When you add your first course, select the gear beside **Current term** and choose **Three terms**. In Settings, rename the average to GPA and the grades to 4.0, 3.5, 3.0 and so on.
-- **UST:** in setup, choose **GWA**. In Settings, enter the usual minimums for 1.00 down to 3.00 from the [2026 handbook](https://www.ust.edu.ph/student-handbook/): 96, 94, 92, 89, 87, 84, 82, 79 and 75.
+**UP Diliman, Ateneo and UST (undergraduate) are built in.** In setup, choose **Find or paste a school setup** and pick your school. Each one links to its source and says what to check.
 
-At UP, Ateneo and La Salle, also add each course's grade minimums from its syllabus. For pesos, set the currency to `PHP` in Settings.
+- **UP Diliman and Ateneo:** add each course's grade minimums from its syllabus.
+- **Ateneo:** a W counts as 0. Type it as the official grade and don't set the course to Withdrawn, which leaves it out of your QPI.
+- **UST:** the usual minimums are filled in. If you get an FA, WP or WF, check how it counts and add it in Settings.
+- **La Salle:** not built in yet. Choose **QPI**, which has the same points from 4.0 to 0.0. When you add your first course, select the gear beside **Current term** and choose **Three terms**. In Settings, rename the average to GPA and the grades to 4.0, 3.5, 3.0 and so on. Add each course's grade minimums from its syllabus.
+
+These are shortcuts. You can change anything they fill in, or set up any other school by hand. For pesos, set the currency to `PHP` in Settings.
 
 Rules change, so check yours against your own handbook. Set it up once and your whole block can use it: **Copy my school's setup** in Settings turns the scale, honors and term names into text that classmates paste. It never holds courses, grades or money.
 
@@ -83,7 +85,7 @@ Getting back in order started with a Google Sheet: courses, grade weights, a bud
 ## What makes it different
 
 - **It doesn't guess.** If your scores and your school's rules aren't enough to work out a grade, you see a percentage and what's missing. Grade minimums that contradict each other are refused.
-- **It fits more than one kind of school.** GWA, QPI, GPA, percentages or your own scale. Setups for UP Diliman, UK honours degrees and Germany are built in, each with its source.
+- **It fits more than one kind of school.** GWA, QPI, GPA, percentages or your own scale. Setups for UP Diliman, Ateneo, UST, UK honours degrees and Germany are built in, each with its source.
 - **Your records stay yours.** Every course, score and expense is a Markdown note you can open without the plugin. No account, no server, no tracking.
 
 ## Install

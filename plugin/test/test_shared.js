@@ -207,7 +207,7 @@ async function press(P, re) {
   { const { v, disk } = await oldVault('gwa'), a = await device(v, disk); setNote(v, a.T, (t) => t.replace(/tracker_settings: \d+/, 'tracker_settings: 99')); const raw = note(v, a.T).raw, was = grades(v); v.writes = [];
     const b = await restart(a, v), el = new stub.El('div'); b.T.shareBanner(el, b); let err = null; try { await b.saveSettings(); } catch (e) { err = e; }
     const tags = (e) => (e.children || []).flatMap((c) => [c.tagName, ...tags(c)]);
-    ok('newer note: asks for an update and has no button', b.share.state === 'newer' && /Update Student Tracker/.test(el.text()) && !tags(el).includes('BUTTON'), [b.share.state, el.text()]);
+    ok('newer note: asks for an update and has no button', b.share.state === 'newer' && /Update Launo/.test(el.text()) && !tags(el).includes('BUTTON'), [b.share.state, el.text()]);
     ok('newer note: nothing is written', !!err && note(v, a.T).raw === raw && grades(v) === was && !v.writes.length, v.writes); }
   // ---- a to-do never goes into your own Inbox note ----
   { const v = new stub.Vault(); v.add('Inbox.md', {}, 'My own inbox'); const a = await device(v, null); let asked = 0; stub.Modal.prototype.open = function () { asked++; };

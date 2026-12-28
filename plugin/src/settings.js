@@ -299,7 +299,7 @@ class SetupModal extends Modal {
     const foot = c.createDiv({ cls: 'hq-form-foot' }); formMsg(this, foot);
     const button = (text, run, main) => { const b = foot.createEl('button', { text, cls: main ? 'mod-cta' : '' }); b.addEventListener('click', async () => { b.disabled = true; try { await run(); } catch (e) { console.error(e); this.msg.setText('Could not save: ' + e.message); } finally { b.disabled = false; } }); return b; };
     if (this.step === 0) {
-      button('Later', async () => { CFG.setupLater = true; await P.saveData(P.hqData); this.close(); new Notice('You can run setup any time from Settings, Student Tracker.'); });
+      button('Later', async () => { CFG.setupLater = true; await P.saveData(P.hqData); this.close(); new Notice('You can run setup any time from Settings, Launo Grade Tracker.'); });
       button(this.short() ? 'Save' : 'Next', () => this.next(), true);
     } else {
       button('Back', () => { this.step = 0; this.draw(); });

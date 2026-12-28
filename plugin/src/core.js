@@ -1,5 +1,5 @@
 /*
- * Student Tracker: calculation core.
+ * Launo: calculation core.
  *
  * Pure JavaScript with no Obsidian APIs, so it can be tested with Node (see plugin/test).
  *
@@ -792,7 +792,7 @@ function settingsFromNote(fm) {
   const bad = [], no = (t) => { bad.push(t); };
   if (!fm || typeof fm !== 'object' || Array.isArray(fm)) return { settings: null, problems: ['The settings at the top of the note are missing or cannot be read.'], checked: false };
   if (!realNum(fm.tracker_settings)) no('"tracker_settings" is missing.');
-  else if (Number(fm.tracker_settings) > NOTE_VERSION) return { settings: null, problems: ['This note was saved by a newer version of Student Tracker. Update the plugin on this device.'], checked: false, newer: true };
+  else if (Number(fm.tracker_settings) > NOTE_VERSION) return { settings: null, problems: ['This note was saved by a newer version of Launo. Update the plugin on this device.'], checked: false, newer: true };
   if (!PRESET_KEYS.includes(fm.grading_system)) no('"grading_system" should be one of: ' + PRESET_KEYS.join(', ') + '.');
   if (!['letter', 'percentage'].includes(fm.grading_kind)) no('"grading_kind" should be letter or percentage.');
   const bool = (k) => { if (typeof fm[k] !== 'boolean') no(`"${k}" should be true or false.`); return fm[k]; };
@@ -898,7 +898,7 @@ function settingsFromProfile(text, base) {
   if (String(text || '').length > 20000) return no('This is too long to be a school profile.');
   let p; try { p = JSON.parse(String(text).trim().replace(/^```\w*\s*|\s*```$/g, '')); } catch (e) { return no('This is not a school profile. Copy the whole text, from the first { to the last }.'); }
   if (!p || typeof p !== 'object' || p.format !== PROFILE_FORMAT) return no('This is not a school profile.');
-  if (!realNum(p.version) || Number(p.version) > 1) return no('This profile was made by a newer version of Student Tracker. Update the plugin first.');
+  if (!realNum(p.version) || Number(p.version) > 1) return no('This profile was made by a newer version of Launo. Update the plugin first.');
   const bad = [], obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {}), arr = (v) => (Array.isArray(v) ? v : []);
   const word = (v, max, what) => { const t = typeof v === 'string' || typeof v === 'number' ? String(v).replace(/\s+/g, ' ').trim() : ''; if (t.length > max) bad.push(`${what} is too long.`); return t; };
   const gi = obj(p.grading), ti = obj(p.terms), pct = gi.kind === 'percentage';

@@ -19,7 +19,7 @@ async function whatIfLoad(plugin) {
     WI.broken = false;
   } catch (e) {
     // Never overwrite a file we could not read: estimates go read-only until it is fixed
-    console.warn('Student Tracker: could not read grade estimates', e);
+    console.warn('Launo: could not read grade estimates', e);
     WI.broken = true;
     new Notice('Grade estimates could not be read. Fix or remove "Academics/Grade estimates.json"; estimates are off until then.');
   }

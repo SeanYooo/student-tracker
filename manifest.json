@@ -1,6 +1,6 @@
 {
   "id": "student-tracker",
-  "name": "Student Tracker",
+  "name": "Launo Grade Tracker",
   "version": "0.3.2",
   "minAppVersion": "1.10.0",
   "description": "Track courses, grades, deadlines and a student budget in plain Markdown notes. Works with GPA, GWA, percentage, QPI or your own scale.",

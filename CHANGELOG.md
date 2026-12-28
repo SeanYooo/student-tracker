@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+**Student Tracker is now called Launo.** In Obsidian it's listed as Launo Grade Tracker. Your notes, settings and plugin page stay where they are, and the settings note is still named `Student Tracker settings.md`.
+
 ### Added
 - **School setups for Ateneo and UST (undergraduate),** next to UP Diliman. Pick your school in setup, or later in Settings. Each links to its handbook and says what to check, and you can change anything it fills in.
 

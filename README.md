@@ -1,16 +1,23 @@
-# Student Tracker
+# Launo
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/SeanYooo/student-tracker/HEAD/docs/brand/launo-logo-dark.png">
+  <img src="https://raw.githubusercontent.com/SeanYooo/student-tracker/HEAD/docs/brand/launo-logo-light.png" alt="Launo logo: an L whose foot is a wave" width="300">
+</picture>
 
 **What do you need on the finals to get that uno? Type in your scores and see.**
 
-Student Tracker keeps your grades, deadlines and allowance in one place, inside [Obsidian](https://obsidian.md), a free notes app. It was made by a Filipino student, so it knows GWA, QPI, units and pesos. Studying somewhere else? GPA, percentages and custom scales work too.
+Launo keeps your grades, deadlines and allowance in one place, inside [Obsidian](https://obsidian.md), a free notes app. It was made by a Filipino student, so it knows GWA, QPI, units and pesos. Studying somewhere else? GPA, percentages and custom scales work too.
 
 It's free, it works offline, and your records are plain notes on your own device.
 
+<sub>Launo is laude plus uno. It used to be called Student Tracker, and your notes and settings carry over.</sub>
+
 **[Add it to Obsidian](https://community.obsidian.md/plugins/student-tracker)** · [Find your school](#does-it-work-for-my-school) · [New to Obsidian? Start here](#im-new-to-obsidian) · [What it can't do](#limits)
 
-![Demo: choose a grading system, add a course from one line of its syllabus, type a midterm score, see the grade and what an A- would take, then deadlines and degree progress in week 9](docs/demo.gif)
+![Demo: pick a school, add a course from one line of its syllabus, type a midterm score, see the grade and what a 1.50 would take, then deadlines and degree progress in week 10](docs/demo.gif)
 
-<sub>Recorded in the app with a made-up semester. The second half jumps ahead to week 9.</sub>
+<sub>Recorded in the app with a made-up semester. The last part jumps ahead to week 10 in a fuller sample.</sub>
 
 ## What it answers
 
@@ -74,7 +81,7 @@ These are shortcuts. You can change anything they fill in, or set up any other s
 
 Rules change, so check yours against your own handbook. Set it up once and your whole block can use it: **Copy my school's setup** in Settings turns the scale, honors and term names into text that classmates paste. It never holds courses, grades or money.
 
-Student Tracker isn't affiliated with any of these schools.
+Launo isn't affiliated with any of these schools.
 
 ## Why I built it
 
@@ -92,10 +99,10 @@ Getting back in order started with a Google Sheet: courses, grade weights, a bud
 
 You need Obsidian 1.10 or later. Setup is two steps: how your school grades, then one course.
 
-Not sure yet? Choose **Look around with sample data** in setup. When you're done, **Settings → Student Tracker → Remove sample data** clears it.
+Not sure yet? Choose **Look around with sample data** in setup. When you're done, **Settings → Launo Grade Tracker → Remove sample data** clears it.
 
 ### I already use Obsidian
-1. Open the [plugin page](https://community.obsidian.md/plugins/student-tracker) and choose **Add to Obsidian**. You can also search for **Student Tracker** in **Settings → Community plugins → Browse**.
+1. Open the [plugin page](https://community.obsidian.md/plugins/student-tracker) and choose **Add to Obsidian**. You can also search for **Launo Grade Tracker** in **Settings → Community plugins → Browse**.
 2. Install it and turn it on.
 
 It asks before it adds its pages, and it never changes your own notes unless you link one to a course or mark it reviewed.
@@ -106,14 +113,14 @@ It asks before it adds its pages, and it never changes your own notes unless you
 1. Download `main.js`, `manifest.json` and `styles.css` from the [latest release](https://github.com/SeanYooo/student-tracker/releases/latest).
 2. In Obsidian, open **Settings → Community plugins**, turn community plugins on, and select the folder icon next to **Installed plugins**. A `plugins` folder opens.
 3. Make a folder in it named `student-tracker` and put the three files inside.
-4. Back in Obsidian, refresh the list and turn on **Student Tracker**.
+4. Back in Obsidian, refresh the list and turn on **Launo Grade Tracker**.
 
 </details>
 
 ### I'm new to Obsidian
 1. Install [Obsidian](https://obsidian.md/download).
 2. On the [latest release](https://github.com/SeanYooo/student-tracker/releases/latest) page, under **Assets**, download `student-tracker-vault.zip` and unzip it. Keep the folder somewhere safe, because your records will live in it.
-3. Open Obsidian, choose **Open folder as vault** (a vault is just the folder Obsidian keeps your notes in), and pick the folder named `Student Tracker`, the one with `Home` and `Guide` inside.
+3. Open Obsidian, choose **Open folder as vault** (a vault is just the folder Obsidian keeps your notes in), and pick the folder named `Launo`, the one with `Home` and `Guide` inside.
 4. Choose **Trust author and enable plugins**.
 5. Setup opens by itself. Say how your school grades, then add one course and a score. You see where you stand right away.
 

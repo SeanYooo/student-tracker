@@ -1,10 +1,12 @@
 # Student Tracker
 
-**What do you need on the finals to get the grade you want? Type in your scores and see.**
+**What do you need on the finals to get that uno? Type in your scores and see.**
 
-Student Tracker keeps your grades, deadlines and allowance in one place, inside [Obsidian](https://obsidian.md), a free notes app. It's free, it works offline, and your records are plain notes on your own device.
+Student Tracker keeps your grades, deadlines and allowance in one place, inside [Obsidian](https://obsidian.md), a free notes app. It was made by a Filipino student, so it knows GWA, QPI, units and pesos. Studying somewhere else? GPA, percentages and custom scales work too.
 
-**[Add it to Obsidian](https://community.obsidian.md/plugins/student-tracker)** · [New to Obsidian? Start here](#im-new-to-obsidian) · [What it can't do](#limits)
+It's free, it works offline, and your records are plain notes on your own device.
+
+**[Add it to Obsidian](https://community.obsidian.md/plugins/student-tracker)** · [Find your school](#does-it-work-for-my-school) · [New to Obsidian? Start here](#im-new-to-obsidian) · [What it can't do](#limits)
 
 ![Demo: choose a grading system, add a course from one line of its syllabus, type a midterm score, see the grade and what an A- would take, then deadlines and degree progress in week 9](docs/demo.gif)
 
@@ -16,11 +18,11 @@ Student Tracker keeps your grades, deadlines and allowance in one place, inside 
 
 Copy the grading line from your syllabus, such as `Quizzes 20, Midterm 30, Finals 50`, and type scores as they come back. One bar shows what you've earned, what's still open and what's gone.
 
-Then pick a grade to aim for. In the course below, a B+ takes an average of 87.6% on what's left. If the grade is already secured or out of reach, it tells you that too.
+Then pick a grade to aim for. In the course below, a 1.50 takes an average of 93.6% on what's left. If the grade is already secured or out of reach, it tells you that too.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/SeanYooo/student-tracker/HEAD/docs/screenshots/courses-dark.png">
-  <img src="https://raw.githubusercontent.com/SeanYooo/student-tracker/HEAD/docs/screenshots/courses.png" alt="Courses: B+ so far from 45% of the grade, with the average needed on what is left">
+  <img src="https://raw.githubusercontent.com/SeanYooo/student-tracker/HEAD/docs/screenshots/courses.png" alt="Courses: 1.75 so far from 45% of the grade, with the average needed on what is left to reach 1.50">
 </picture>
 
 ### "What should I work on first?"
@@ -32,18 +34,18 @@ Class work, exams, to-dos and bills are in one list, each graded item with how m
   <img src="https://raw.githubusercontent.com/SeanYooo/student-tracker/HEAD/docs/screenshots/home.png" alt="Home: the term as a timeline, what is due next, today's classes and money left per day">
 </picture>
 
-### "Can I still get honors?"
+### "Abot pa ba ang Latin honors?"
 
-See your overall average, the credits you've finished, and the average you still need for each honors level you set up.
+See your overall average, the units you've finished, and the average you still need for cum laude, magna or summa. You enter the cutoffs, since each school sets its own.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/SeanYooo/student-tracker/HEAD/docs/screenshots/progress-dark.png">
-  <img src="https://raw.githubusercontent.com/SeanYooo/student-tracker/HEAD/docs/screenshots/progress.png" alt="Progress: a 3.58 overall GPA, 29 of 120 credits finished, and the average needed for each honors level">
+  <img src="https://raw.githubusercontent.com/SeanYooo/student-tracker/HEAD/docs/screenshots/progress.png" alt="Progress: a 1.63 overall GWA, 29 of 140 units finished, and the average needed for cum laude and magna cum laude">
 </picture>
 
-### "How much can I spend today?"
+### "Kasya pa ba ang allowance ko?"
 
-Set your next allowance date and Money shows what you can spend per day until then, with unpaid bills and savings already taken out. Budgets, accounts and savings goals are there too.
+Set your next allowance date and Money shows what you can spend per day until then, with unpaid bills and savings already taken out. Tap once to log the jeepney fare or lunch you paid for before. Budgets, accounts and savings goals are there too.
 
 ![Money: what is left per day, budgets, bills, accounts and a savings goal](docs/screenshots/finance.png)
 
@@ -57,6 +59,21 @@ Set your next allowance date and Money shows what you can spend per day until th
 
 It also lists the lecture notes for each course, unreviewed ones first.
 
+## Does it work for my school?
+
+If your school grades from 1.00 to 5.00, by QPI, by GPA or in percentages, yes. Here is how to set it up for four of them:
+
+- **UP Diliman:** in setup, choose **Find or paste a school setup** and pick **University of the Philippines Diliman**.
+- **Ateneo:** in setup, choose **QPI**. In Settings, remove **D+**, change **Withdrawal grades** to `WP`, and type `W conditional 0` under **Other marks**. That follows the [2024 handbook](https://www.ateneo.edu/sites/default/files/2024-08/Ateneo%20de%20Manila%20College%20Student%20Handbook%202024%20Vol%201%2022082024.pdf), where a W counts as 0.
+- **La Salle:** in setup, choose **QPI**, which has the same points from 4.0 to 0.0. When you add your first course, select the gear beside **Current term** and choose **Three terms**. In Settings, rename the average to GPA and the grades to 4.0, 3.5, 3.0 and so on.
+- **UST:** in setup, choose **GWA**. In Settings, enter the usual minimums for 1.00 down to 3.00 from the [2026 handbook](https://www.ust.edu.ph/student-handbook/): 96, 94, 92, 89, 87, 84, 82, 79 and 75.
+
+At UP, Ateneo and La Salle, also add each course's grade minimums from its syllabus. For pesos, set the currency to `PHP` in Settings.
+
+Rules change, so check yours against your own handbook. Set it up once and your whole block can use it: **Copy my school's setup** in Settings turns the scale, honors and term names into text that classmates paste. It never holds courses, grades or money.
+
+Student Tracker isn't affiliated with any of these schools.
+
 ## Why I built it
 
 I used to be a Type A student. Then, for a while, I couldn't care less. Deadlines slipped, I found out my grades when they were already final, and my allowance disappeared.
@@ -66,8 +83,7 @@ Getting back in order started with a Google Sheet: courses, grade weights, a bud
 ## What makes it different
 
 - **It doesn't guess.** If your scores and your school's rules aren't enough to work out a grade, you see a percentage and what's missing. Grade minimums that contradict each other are refused.
-- **It fits more than one kind of school.** GPA, the 1.00 to 5.00 GWA, QPI, percentages or your own scale. Setups for the University of the Philippines Diliman, UK honours degrees and Germany are built in, each with its source.
-- **One classmate sets it up, the rest paste it.** A school setup is a piece of text with the scale, honors and term names. It never holds courses, grades or money.
+- **It fits more than one kind of school.** GWA, QPI, GPA, percentages or your own scale. Setups for UP Diliman, UK honours degrees and Germany are built in, each with its source.
 - **Your records stay yours.** Every course, score and expense is a Markdown note you can open without the plugin. No account, no server, no tracking.
 
 ## Install

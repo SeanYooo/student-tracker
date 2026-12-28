@@ -3517,7 +3517,7 @@ RENDER.home = function (el, plugin, res) {
   const main = cols.createDiv({ cls: 'hq-col-main' }), side = cols.createDiv({ cls: 'hq-col-side' });
   dueNext(plugin, res, main, today);
   reviewPointer(plugin, main, res);
-  todayClasses(plugin, side);
+  todayClasses(plugin, side); cols.toggleClass('has-today', !!side.querySelector('.hq-today'));
   if (R.accounts.length) { const m = side.createEl('section', { cls: 'hq-group' }); head(m, 'Money', { link: ['Details', 'Finance/Finance Overview.md'], plugin }); moneyToday(plugin, res, m); }
   termStanding(plugin, res, side);
   pageEnd(plugin, el);
@@ -4232,7 +4232,7 @@ function ledgerRow(plugin, res, parent, t, today, opt = {}) {
   const ty = t.fm.type || '', amt = Number(t.fm.amount) || 0;
   const flow = ty === 'Income' || ty === 'Refund' ? 'in' : ty === 'Expense' ? 'out' : 'move';
   const fix = (res.fields.get(t.path) || {}).fix_needed;
-  const row = parent.createDiv({ cls: 'hq-lr is-' + flow + (fix && fix !== 'OK' ? ' is-fix' : ''), attr: { role: 'button', tabindex: '0' } });
+  const row = parent.createDiv({ cls: 'hq-lr is-' + flow + (fix && fix !== 'OK' ? ' is-fix' : '') + (opt.date ? ' has-date' : ''), attr: { role: 'button', tabindex: '0' } });
   if (opt.date) row.createSpan({ cls: 'hq-lr-date', text: t.fm.date ? shortDate(HQCore.parseDate(t.fm.date), today, { plain: true }) : 'No date' });
   row.createSpan({ cls: 'hq-lr-desc', text: t.fm.description || ty || 'Untitled transaction' });
   const cat = linkLabel(raw.category), a1 = linkLabel(raw.account), a2 = linkLabel(raw.to_account);

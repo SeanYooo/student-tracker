@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.2
+
+Nothing you see or use has changed.
+
+### Changed
+- Obsidian can now check that a release was built from this code.
+- Styles use fewer rules that force their way over your theme.
+
 ## 0.3.1
 
 Your notes and settings work as they did in 0.3.0.

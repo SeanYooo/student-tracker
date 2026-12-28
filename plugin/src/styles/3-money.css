@@ -71,7 +71,7 @@
 /* On Transactions there is room to line up what it was, where it came from and how much */
 @container hq (min-width: 861px) {
   .hq-txn-list2 .hq-lr { display: grid; grid-template-columns: minmax(0, 1fr) 216px 176px 128px; gap: 0 16px; }
-  .hq-txn-list2 .hq-lr:has(> .hq-lr-date) { grid-template-columns: 56px minmax(0, 1fr) 216px 176px 128px; gap: 0; }
+  .hq-txn-list2 .hq-lr.has-date { grid-template-columns: 56px minmax(0, 1fr) 216px 176px 128px; gap: 0; }
   .hq-txn-list2 .hq-lr-meta:not(.hq-bad) { display: contents; }
   .hq-txn-list2 .hq-lr-meta.hq-bad { grid-column: span 2; white-space: normal; }
   .hq-txn-list2 .hq-lr-dot { display: none; }
@@ -103,7 +103,7 @@
 .hq-limit { flex: 1; min-width: 0; }
 .hq-block .hq-limit-btn { justify-content: flex-start; width: 100%; height: var(--hq-hit); padding: 0 8px; border: 1px solid transparent; border-radius: 6px; background: none; color: var(--hq-mute); font-size: var(--hq-fs-s); font-weight: 400; text-align: left; }
 .hq-block .hq-limit-btn:is(:hover, :focus-visible) { border-color: var(--hq-line-field); background: var(--hq-paper); color: var(--hq-ink); }
-.is-loose .hq-limit-btn { text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+.is-loose .hq-limit-btn { text-decoration: underline; text-underline-offset: 3px; }
 .hq-mlist:is(.is-bills, .is-goals) { --hq-acts: 136px; }
 .hq-mlist.is-accounts { --hq-acts: 160px; }
 .hq-mrow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 224px) minmax(112px, max-content) var(--hq-acts); grid-template-areas: "main note amt acts" "bar bar bar bar"; align-items: center; gap: 0 16px; padding: 10px 0; border-top: 1px solid var(--hq-line); }

@@ -68,16 +68,16 @@ body.is-mobile { --hq-hit: 44px; --hq-row: 56px; }
   font-variant-numeric: tabular-nums;
 }
 /* Obsidian and most themes show these with later or stronger rules; our pages replace them */
-.markdown-preview-view.hq-page { padding-inline: 32px !important; } /* some themes, such as Minimal, set this to zero */
-body.is-mobile .markdown-preview-view.hq-page { padding-inline: 24px !important; }
+.markdown-preview-view.hq-page.hq-page.hq-page.hq-page { padding-inline: 32px; } /* some themes, such as Minimal, set this to zero; the repeats outrank them */
+body.is-mobile .markdown-preview-view.hq-page.hq-page.hq-page.hq-page { padding-inline: 24px; }
 .markdown-preview-view.hq-page.hq-page.hq-page .markdown-preview-sizer.markdown-preview-sizer > div { width: auto !important; max-width: 100% !important; margin-inline: 0 !important; padding-inline: 0 !important; } /* Minimal moves blocks that hold a table; the repeats outrank its rule */
-.hq-page :is(.metadata-container, .inline-title, .embedded-backlinks, .mod-header .inline-title) { display: none !important; }
+.hq-page.hq-page.hq-page.hq-page :is(.metadata-container, .inline-title, .embedded-backlinks, .mod-header .inline-title) { display: none; }
 .markdown-preview-view.hq-page .markdown-preview-sizer { padding-bottom: 64px !important; /* set inline by Obsidian */ }
 .is-phone .markdown-preview-view.hq-page .markdown-preview-sizer { padding-bottom: calc(var(--view-bottom-spacing, 86px) + 104px) !important; /* set inline by Obsidian; the last row clears the Add button */ }
 .hq-page :is(p, li) { font-size: var(--hq-fs-m); max-width: 70ch; }
 .hq-page h2 { margin: 32px 0 8px; font-size: var(--hq-fs-l); font-weight: 650; }
 .hq-page .callout { margin: 0; padding: 0; background: none; border: 0; border-top: 1px solid var(--hq-line); border-radius: 0; }
-.hq-page .markdown-preview-sizer > div:has(> .callout):not(div:has(> .callout) + div) { margin-top: 40px; }
+.hq-page .markdown-preview-sizer > :not(.el-div) + .el-div { margin-top: 40px; } /* the first of the collapsible boxes; Obsidian wraps each in .el-div */
 .hq-page .callout-title { padding: 0; min-height: 44px; align-items: center; font-size: var(--hq-fs-s); color: var(--hq-mute); }
 .hq-page .callout-title:hover { color: var(--hq-ink); }
 .hq-page .callout-title-inner { color: inherit; font-weight: 500; }
@@ -128,7 +128,7 @@ body.is-mobile .markdown-preview-view.hq-page { padding-inline: 24px !important;
 .hq-block .hq-urgent-detail .hq-textbtn { max-width: 100%; height: auto; min-height: var(--hq-hit); padding-block: 6px; white-space: normal; text-align: left; }
 :is(.hq-block, .hq-modal) button:is(:disabled, [aria-disabled=true]) { opacity: .5; cursor: default; }
 /* Text that acts: underlined, no box */
-:is(.hq-block, .hq-modal) :is(.hq-link-btn, .hq-h-link, .hq-est-add, .hq-plain-link) { display: inline-flex; align-items: center; min-height: 0; height: auto; padding: 0; border: 0; background: none; color: var(--hq-mute); font-size: var(--hq-fs-s); font-weight: 400; line-height: 1.4; text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+:is(.hq-block, .hq-modal) :is(.hq-link-btn, .hq-h-link, .hq-est-add, .hq-plain-link) { display: inline-flex; align-items: center; min-height: 0; height: auto; padding: 0; border: 0; background: none; color: var(--hq-mute); font-size: var(--hq-fs-s); font-weight: 400; line-height: 1.4; text-decoration: underline; text-underline-offset: 3px; }
 :is(.hq-block, .hq-modal) :is(.hq-link-btn, .hq-h-link, .hq-est-add, .hq-plain-link):hover { color: var(--hq-ink); background: none; }
 .is-mobile :is(.hq-block, .hq-modal) :is(.hq-link-btn, .hq-h-link, .hq-est-add, .hq-plain-link) { min-height: 44px; }
 :is(.hq-block, .hq-modal) .hq-icon-btn { flex: none; width: var(--hq-hit); height: var(--hq-hit); padding: 0; border: 0; background: none; color: var(--hq-mute); border-radius: 6px; }
@@ -164,7 +164,7 @@ body.is-mobile .markdown-preview-view.hq-page { padding-inline: 24px !important;
 .hq-faint, .hq-dim, .hq-zero { color: var(--hq-mute); }
 .hq-quiet a, .hq-reviewptr a, .hq-ritem-links a { text-decoration: underline; text-underline-offset: 3px; }
 .hq-cap { margin: 8px 0 0; }
-.hq-block .hq-cap a { text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+.hq-block .hq-cap a { text-decoration: underline; text-underline-offset: 3px; }
 .hq-bad { color: var(--hq-bad); }
 .hq-strong, .hq-warn, .hq-warn-text { font-weight: 650; color: var(--hq-ink); }
 .hq-sep { color: var(--hq-mute); }
@@ -230,7 +230,8 @@ body.is-mobile .markdown-preview-view.hq-page { padding-inline: 24px !important;
 
 /* ---------- tables ---------- */
 .hq-scroll, .hq-t-wrap, .hq-cgrid-wrap { overflow-x: auto; }
-.hq-block table { width: 100% !important; margin: 0 !important; border-collapse: collapse; }
+.hq-block.hq-block.hq-block.hq-block table { width: 100%; margin: 0; }
+.hq-block table { border-collapse: collapse; }
 .hq-block table :is(th, td) { min-width: 0; padding: 8px 12px; border: 0; border-top: 1px solid var(--hq-line); font-size: var(--hq-fs-m); line-height: 1.4; vertical-align: middle; white-space: nowrap; }
 .hq-block table th { border-top: 0; color: var(--hq-mute); font-size: var(--hq-fs-s); font-weight: 500; background: none; }
 .hq-block table :is(th, td):first-child { padding-left: 0; }
@@ -417,7 +418,7 @@ body.is-mobile .markdown-preview-view.hq-page { padding-inline: 24px !important;
 /* The label sits level with the first line of its field, also when there is a note under it */
 body:not(.is-phone) .hq-modal .setting-item-info { padding-top: 6px; }
 .hq-modal .setting-item-control :is(input:not([type=checkbox]), select, textarea) { width: 280px; max-width: 100%; border: 1px solid var(--hq-line-field); font-size: var(--hq-fs-m); }
-.hq-modal .setting-item-control input:not([type=checkbox]):is(:has(+ input), input + input) { width: 112px; }
+.hq-modal .setting-item-control input:not([type=checkbox]):not(:only-of-type) { width: 112px; }
 .hq-modal .hq-seg { margin-bottom: 8px; }
 .hq-modal :is(.hq-preview, .hq-setup-alt) { padding-bottom: 12px; }
 .hq-modal .setting-item [aria-invalid=true] { border-color: var(--hq-bad); }

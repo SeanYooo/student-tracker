@@ -173,7 +173,7 @@ RENDER.home = function (el, plugin, res) {
   const main = cols.createDiv({ cls: 'hq-col-main' }), side = cols.createDiv({ cls: 'hq-col-side' });
   dueNext(plugin, res, main, today);
   reviewPointer(plugin, main, res);
-  todayClasses(plugin, side);
+  todayClasses(plugin, side); cols.toggleClass('has-today', !!side.querySelector('.hq-today'));
   if (R.accounts.length) { const m = side.createEl('section', { cls: 'hq-group' }); head(m, 'Money', { link: ['Details', 'Finance/Finance Overview.md'], plugin }); moneyToday(plugin, res, m); }
   termStanding(plugin, res, side);
   pageEnd(plugin, el);

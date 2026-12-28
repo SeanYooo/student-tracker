@@ -2449,10 +2449,10 @@ function registerSettings(plugin) {
 // =====================================================================
 // School profiles: how a school grades, as text a classmate can paste.
 //
-// The three below come from pages the schools publish (see `source`). To add
+// The ones below come from pages the schools publish (see `source`). To add
 // one, use "Copy my school's setup" in Settings, link where the grades are
 // published, and leave out anything the page does not say: a blank minimum
-// is safe, a guessed one is not. test_grading.js reads every profile here.
+// is safe, a guessed one is not. test_ui.js reads every profile here.
 // =====================================================================
 const profileOf = (school, grading, terms) => ({ format: HQCore.PROFILE_FORMAT, version: 1, school, grading, retakes: 'all', terms });
 const steps = (list) => list.map((l) => ({ label: l, points: Number(l) }));
@@ -2465,6 +2465,24 @@ const SCHOOL_PROFILES = [
       scale: steps(['1.00', '1.25', '1.50', '1.75', '2.00', '2.25', '2.50', '2.75', '3.00', '5.00']),
       dropped: ['W', 'DRP'], marks: ['4.00 conditional', 'INC pending', 'P credit', 'F no credit', 'S credit', 'U no credit'], honors: [],
     }, { structure: 'semesters', periods: TERM_PRESETS.semesters.periods, name: '{period} {year}', yearSpans: true }),
+  },
+  {
+    id: 'ateneo', label: 'Ateneo de Manila University (college)', source: 'https://www.ateneo.edu/sites/default/files/2024-08/Ateneo%20de%20Manila%20College%20Student%20Handbook%202024%20Vol%201%2022082024.pdf',
+    note: 'A to F by QPI, with no D+. A W counts as 0 and a WP is left out. For a W, type it as the official grade and do not set the course to Withdrawn, which leaves it out. NSTP is not part of the QPI, so give it 0 units to leave it out. Percent minimums are left blank, so add them from each syllabus. Check the term names against your calendar.',
+    profile: profileOf('Ateneo de Manila', {
+      kind: 'letter', averageName: 'QPI', higherIsBetter: true, decimals: 2,
+      scale: [['A', 4], ['B+', 3.5], ['B', 3], ['C+', 2.5], ['C', 2], ['D', 1], ['F', 0]].map(([label, points]) => ({ label, points })),
+      dropped: ['WP'], marks: ['W conditional 0'], honors: [],
+    }, { structure: 'custom', periods: ['First Semester', 'Second Semester', 'Intersession'], name: '{period} {year}', yearSpans: true }),
+  },
+  {
+    id: 'ust', label: 'University of Santo Tomas (undergraduate)', source: 'https://www.ust.edu.ph/wp-content/uploads/2026/08/UST-Student-Handbook-Revised-2026.pdf',
+    note: '1.00 to 5.00, with the usual percent minimums from page 52 of the 2026 handbook. INC is not graded yet. FA, WP and WF are not set, so they are left out of your average until you add them in Settings. Check the average and term names too. The Graduate School and Graduate School of Law use another scale.',
+    profile: profileOf('UST', {
+      kind: 'letter', averageName: 'GWA', higherIsBetter: false, decimals: 2,
+      scale: [['1.00', 96], ['1.25', 94], ['1.50', 92], ['1.75', 89], ['2.00', 87], ['2.25', 84], ['2.50', 82], ['2.75', 79], ['3.00', 75], ['5.00']].map(([label, min]) => Object.assign({ label, points: Number(label) }, min ? { min } : {})),
+      dropped: [], marks: ['INC pending'], honors: [],
+    }, { structure: 'custom', periods: ['First Term', 'Second Term', 'Special Term'], name: '{period} {year}', yearSpans: true }),
   },
   {
     id: 'uk-honours', label: 'United Kingdom, honours degree (first, 2:1, 2:2, third)', source: 'https://www.ucl.ac.uk/study/current-students/certificates-and-results/uk-honours-degree-system-undergraduates',

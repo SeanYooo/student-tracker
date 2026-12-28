@@ -18,7 +18,7 @@
   .is-home > .hq-col-side { display: contents; }
   .is-home .hq-today { order: -1; margin-top: 0; }
   .is-home .hq-today + .hq-group, .is-home > .hq-col-side > .hq-group:not(.hq-today) { margin-top: 40px; }
-  .is-home:has(.hq-today) > .hq-col-main { margin-top: 32px; }
+  .is-home.has-today > .hq-col-main { margin-top: 32px; }
   .hq-block .hq-cc-jump { display: inline-flex; align-self: flex-start; margin: -12px 0 12px; }
 }
 @container hq (max-width: 600px) {

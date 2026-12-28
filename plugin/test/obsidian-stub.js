@@ -117,7 +117,7 @@ function attach(plugin, vault) {
       trashFile: async (f) => { vault.map.delete(f.path); },
       renameFile: async (f, np) => { const x = vault.map.get(f.path); vault.map.delete(f.path); const nf = new TFile(np); vault.map.set(np, { file: nf, fm: x.fm, body: x.body }); },
     },
-    workspace: { on() { return {}; }, onLayoutReady() {}, getActiveViewOfType: () => null, getLeaf: () => ({ openFile() {} }), openLinkText() {}, iterateAllLeaves() {}, getActiveFile: () => null },
+    workspace: { containerEl: { get ownerDocument() { return global.document; } }, on() { return {}; }, onLayoutReady() {}, getActiveViewOfType: () => null, getLeaf: () => ({ openFile() {} }), openLinkText() {}, iterateAllLeaves() {}, getActiveFile: () => null },
     plugins: { plugins: {} }, commands: { commands: {}, executeCommandById() {} },
   };
   plugin.saved = null;

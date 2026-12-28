@@ -425,7 +425,7 @@ async function exportCSV(plugin, keys, opt = {}) {
     const csv = [cols.join(','), ...rows.map((r) => cols.map((c) => esc(c === 'file' ? baseName(r.path) : r.fm[c])).join(','))].join('\n') + '\n';
     const p = normalizePath(`${dir}/${CSV_NAMES[k]} ${todayStr()}${opt.suffix || ''}.csv`);
     const ex = plugin.app.vault.getAbstractFileByPath(p);
-    if (ex instanceof TFile) await plugin.app.vault.modify(ex, csv); else await plugin.app.vault.create(p, csv);
+    if (ex instanceof TFile) await plugin.app.vault.process(ex, () => csv); else await plugin.app.vault.create(p, csv);
     made.push(p);
   }
   new Notice(`Exported ${made.length === 1 ? made[0] : made.length + ' CSV files to ' + dir}`);

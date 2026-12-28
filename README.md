@@ -74,16 +74,27 @@ You need Obsidian 1.10 or later. Setup is two steps: how your school grades, the
 Want to look first? Choose **Look around with sample data** in setup. **Remove sample data** in **Settings → Student Tracker** clears it again.
 
 ### I already have a vault
+In Obsidian, open **Settings → Community plugins → Browse**, search for **Student Tracker**, then install and turn it on. It asks before it adds its pages, and it never changes your own notes unless you link one to a course or mark it reviewed.
+
+If it isn't in the list, install it by hand:
 1. Download `main.js`, `manifest.json` and `styles.css` from the [latest release](https://github.com/SeanYooo/student-tracker/releases/latest).
 2. In Obsidian, open **Settings → Community plugins**, turn community plugins on, and select the folder icon next to **Installed plugins**. A `plugins` folder opens.
 3. Make a folder in it named `student-tracker` and put the three files inside.
-4. Back in Obsidian, refresh the list and turn on **Student Tracker**. It asks before it adds its pages, and it never changes your own notes unless you link one to a course or mark it reviewed.
+4. Back in Obsidian, refresh the list and turn on **Student Tracker**.
 
 ### On your phone
 Set it up on a computer first, then bring the vault to your phone with the sync you use, such as Obsidian Sync or iCloud. The sync has to include the hidden `.obsidian` folder, plugins too. Then open the vault in the Obsidian app and turn on community plugins.
 
 ### Updating
 Back up your vault, then update every device before you use the tracker again. [Steps for 0.2 and 0.1](docs/updating.md).
+
+## Privacy
+
+- **No network use.** The plugin never connects to the internet. There is no account, payment, ads or tracking.
+- **It works inside your vault only.** It adds its pages, such as `Home` and `Guide`, once you agree. Records are notes in `Academics` and `Finance`, shared settings are in `Student Tracker settings.md`, and exports and saved school setups go in `System/Exports`. It reads the properties and links of your other notes to list the ones that belong to a course.
+- **This device also remembers** the last working settings, in the plugin's own data file, and small choices such as the course you last viewed.
+- **Deleted records go to the trash** you chose in Obsidian's settings.
+- If you use the Full Calendar Remastered plugin, its events are read so they can be shown. They are never changed.
 
 ## Limits
 

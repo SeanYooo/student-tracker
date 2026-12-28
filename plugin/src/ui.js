@@ -265,7 +265,7 @@ function cell(parent, o) {
     if (e.key !== 'Enter') return;
     e.preventDefault(); commit(true); if (o.stay && o.stay()) return; // refused: the cursor stays with it
     if (o.col) { // Enter moves down the column, like a spreadsheet
-      const all = Array.from((i.closest('.hq-block') || document).querySelectorAll(`input[data-hq-col="${o.col}"]`));
+      const all = Array.from((i.closest('.hq-block') || i.ownerDocument || activeDocument).querySelectorAll(`input[data-hq-col="${o.col}"]`));
       const nx = all[all.indexOf(i) + (e.shiftKey ? -1 : 1)];
       if (nx) { nx.focus(); nx.select(); } else i.blur();
     } else if (o.onEnter) o.onEnter(); else i.blur();

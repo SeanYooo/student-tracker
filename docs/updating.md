@@ -2,6 +2,8 @@
 
 The new files are on the [latest release](https://github.com/SeanYooo/student-tracker/releases/latest) page.
 
+If you installed it from **Settings → Community plugins → Browse**, choose **Check for updates** there instead of replacing files. Coming from 0.1, still follow the steps below in order.
+
 ## From 0.2
 
 Back up your vault folder first. On each computer, open **Settings → Community plugins**, select the folder icon next to **Installed plugins**, open `student-tracker`, replace `main.js`, `manifest.json` and `styles.css` with the new ones, and restart Obsidian. Your phone gets them through your sync. A device still on 0.2 stops and asks for the update; it changes nothing. Scores and official grades stay as they are. A course with only some of its minimums may now show a calculated grade, using the ones in Settings for the rest, and that can move your average. To get the new Guide, follow step 7 of the next section.

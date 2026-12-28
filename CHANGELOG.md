@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.1
+
+Your notes and settings work as they did in 0.3.0.
+
+### Fixed
+- In a separate Obsidian window, an estimated score could close while you were still in it.
+- Exporting to CSV twice on one day replaces the first file in a single safe step.
+
+### Changed
+- Releases are built and checked on GitHub, each with a record of the commit it came from.
+
 ## 0.3.0
 
 **Update every device before you use the tracker again.** The settings note has a new version. A device still on 0.2 stops and asks for the update instead of changing anything.

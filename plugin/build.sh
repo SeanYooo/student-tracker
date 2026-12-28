@@ -8,7 +8,7 @@ cd "$(dirname "$0")"
   cat src/core.js
   echo "return module.exports; })();"
   cat src/plugin.js
-  node src/pages.js
+  node scripts/pages.js
   cat src/shared.js
   cat src/settings.js
   cat src/profiles.js
@@ -33,4 +33,5 @@ node --check main.js || exit 1
 cp ../manifest.json manifest.json # the root copy is the one to edit; the plugin directory reads it there
 dest=../vault/.obsidian/plugins/student-tracker
 mkdir -p "$dest" && cp main.js manifest.json styles.css "$dest/"
+cp main.js styles.css ../ # next to manifest.json, where a release and the plugin directory look. Not committed.
 echo "built main.js and copied it to vault/.obsidian/plugins/student-tracker"

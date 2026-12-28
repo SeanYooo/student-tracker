@@ -26,5 +26,9 @@ vault/Finance/Data/**/*.md
 vault/Academics/Grade estimates.json
 vault/System/Exports/
 
+# Built for a release by plugin/build.sh; the committed copies are in plugin/ and vault/
+/main.js
+/styles.css
+
 # Tool state
 node_modules/

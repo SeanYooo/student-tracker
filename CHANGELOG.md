@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 **Student Tracker is now called Launo.** In Obsidian it's listed as Launo Grade Tracker. Your notes, settings and plugin page stay where they are, and the settings note is still named `Student Tracker settings.md`.
 

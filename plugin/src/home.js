@@ -24,7 +24,7 @@ function homeWeek(plugin, res, today) {
 function homeHeadline(plugin, res) {
   const R = plugin.records, today = HQCore.parseDate(todayStr());
   const date = `Today is ${fmtDate(today, { weekday: 'long', month: 'long', day: 'numeric' })}.`;
-  if (!R.terms.length && !R.courses.length && !R.accounts.length) return { title: 'Welcome to Student Tracker', sub: '' };
+  if (!R.terms.length && !R.courses.length && !R.accounts.length) return { title: 'Welcome to Launo', sub: '' };
   const open = R.tasks.filter((t) => !t.fm.done && t.fm.date && taskInActiveTerm(plugin, t)).map((t) => ({ t, d: taskDate(t) })).filter((o) => o.d).sort((a, b) => a.d - b.d);
   const late = open.filter((o) => o.d < today), next = open.filter((o) => o.d >= today);
   const days = (d) => Math.round((d - today) / DAY_MS);

@@ -17,7 +17,7 @@
 // =====================================================================
 const SHARED_PATH = 'Student Tracker settings.md';
 const SHARED_BODY = `
-Student Tracker keeps the settings that all your devices share in this note. Change them in **Settings → Student Tracker**, not here.
+Launo keeps the settings that all your devices share in this note. Change them in **Settings → Launo Grade Tracker**, not here.
 
 If this note is deleted or edited by mistake, your grades stay as they are. Open any tracker page and choose what to do.
 `;
@@ -105,7 +105,7 @@ async function shareJudge(P, got) {
 }
 async function shareStart(P) {
   keepGood(P);
-  try { await shareDecide(P); } catch (e) { console.error('Student Tracker: settings note', e); P.share.state = 'broken'; P.share.problems = e.problems || ['The note could not be opened.']; }
+  try { await shareDecide(P); } catch (e) { console.error('Launo: settings note', e); P.share.state = 'broken'; P.share.problems = e.problems || ['The note could not be opened.']; }
 }
 async function shareDecide(P) {
   const got = await shareRead(P);
@@ -127,7 +127,7 @@ function shareChanged(P) {
     if (got && got.text === P.share.text && shareReady(P)) return; // our own save
     if (got) await shareJudge(P, got); else if (P.share.state !== 'new') { P.share.state = CFG.noteSeen ? 'missing' : 'unknown'; P.share.problems = []; P.share.pending = null; P.share.text = null; }
     await P.recompute();
-  }).catch((e) => { console.error('Student Tracker: settings note', e); P.share.state = 'broken'; P.share.problems = ['The note could not be opened.']; });
+  }).catch((e) => { console.error('Launo: settings note', e); P.share.state = 'broken'; P.share.problems = ['The note could not be opened.']; });
   return P.shareQ;
 }
 // A calculated grade typed over in a note is worked out again, and the person is told where to type it instead
@@ -149,10 +149,10 @@ async function shareRecheck(P) {
 }
 
 const SHARE_TEXT = {
-  unknown: ['This device does not know your grading settings yet', 'Your grades are safe and nothing has been changed. If you use Student Tracker on another device, update it there, open it once, and let your vault sync. Otherwise choose your settings here.'],
+  unknown: ['This device does not know your grading settings yet', 'Your grades are safe and nothing has been changed. If you use Launo on another device, update it there, open it once, and let your vault sync. Otherwise choose your settings here.'],
   missing: ['The settings note is missing', 'Your grades are safe. If your vault is still syncing, wait a moment. If the note was deleted, put it back.'],
   broken: ['The settings note cannot be read', 'Your grades are safe and stay as they are until this is fixed.'],
-  newer: ['Update Student Tracker on this device', 'Another device saved the settings with a newer version. Your grades are safe and stay as they are here until you update.'],
+  newer: ['Update Launo on this device', 'Another device saved the settings with a newer version. Your grades are safe and stay as they are here until you update.'],
   edited: ['The grading settings were edited by hand', 'Your grades have not been recalculated. Was this change on purpose?'],
   clash: ['Your settings do not match your stored grades', 'Two devices may have used different settings, or a course lost its grade minimums. Nothing has been changed. Choose which settings are right. Grades that do not fit them will be worked out again or left blank.'],
 };

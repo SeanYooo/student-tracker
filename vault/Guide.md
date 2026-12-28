@@ -12,7 +12,7 @@ title: Guide
 3. Type scores as they come back. Work you have finished but have no score for is listed under **Waiting for a score**.
 4. For money, start with **Money → Accounts → Add account**, then **Money → Budget → Add category** for what you spend on.
 
-To look around first, run **Student Tracker: Load sample data** from the command palette. **Remove sample data** moves only the sample notes to the trash.
+To look around first, run **Launo Grade Tracker: Load sample data** from the command palette. **Remove sample data** moves only the sample notes to the trash.
 
 ## How grades are worked out
 - **Earned, still open, missed:** the grade bar on a course. Earned is what your scores have secured, still open is what unscored work can add, and missed can't come back. A blank score never counts as zero, and neither does one that isn't a plain number, such as `88/100`.

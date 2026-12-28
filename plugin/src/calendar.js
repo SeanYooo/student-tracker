@@ -150,7 +150,7 @@ function externalEvents(plugin, from, to) {
       }
     }
     return out;
-  } catch (e) { console.warn('Student Tracker: could not read calendar cache', e); return []; }
+  } catch (e) { console.warn('Launo: could not read calendar cache', e); return []; }
 }
 
 // ---------- Full Calendar: show a task's own `done` on its event (display only) ----------

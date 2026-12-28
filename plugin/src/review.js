@@ -116,7 +116,7 @@ function gradeSetupIssues(plugin, res) {
   const R = plugin.records, out = [], g = grading(), nm = (c) => c.fm.course_code || baseName(c.path), live = (c) => c.fm.status !== 'Withdrawn', bad = (v) => !blank(v) && !(isFinite(Number(v)) && Number(v) >= 0);
   const push = (title, note, links, extra) => out.push(Object.assign({ sev: 'warning', scope: 'acad', affects: 'avg', short: title, title, note, links }, extra));
   const scale = HQCore.scaleProblems(g);
-  if (scale.length) push('Your grading scale contradicts itself', `${scale[0]} Fix it in Settings, Student Tracker.`, []);
+  if (scale.length) push('Your grading scale contradicts itself', `${scale[0]} Fix it in Settings, Launo Grade Tracker.`, []);
   const cuts = R.courses.filter((c) => live(c) && blank(c.fm.official_grade) && HQCore.cutoffProblems(c.fm.cutoffs, g).length);
   if (cuts.length) push(`${plural(cuts.length, 'course has', 'courses have')} grade minimums that don’t work`, HQCore.cutoffProblems(cuts[0].fm.cutoffs, g)[0], cuts.map((c) => [nm(c), c.path]));
   const us = R.courses.filter((c) => bad(c.fm.units));

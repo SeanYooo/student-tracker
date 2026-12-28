@@ -109,7 +109,7 @@ async function saveProfileFile(P) {
   for (const part of dir.split('/')) { folder = folder ? `${folder}/${part}` : part; if (!P.app.vault.getAbstractFileByPath(folder)) await P.app.vault.createFolder(folder); }
   const base = `${dir}/School setup ${todayStr()}`; let p = `${base}.md`, i = 2;
   while (P.app.vault.getAbstractFileByPath(p)) p = `${base} (${i++}).md`;
-  await P.app.vault.create(p, `To use this setup again: Settings, Student Tracker, Use a school setup, and paste the text below.\n\n\`\`\`json\n${profileText(HQCore.profileFromSettings(CFG))}\n\`\`\`\n`);
+  await P.app.vault.create(p, `To use this setup again: Settings, Launo Grade Tracker, Use a school setup, and paste the text below.\n\n\`\`\`json\n${profileText(HQCore.profileFromSettings(CFG))}\n\`\`\`\n`);
   return p;
 }
 async function copyProfile(P) {

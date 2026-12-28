@@ -1,5 +1,5 @@
 /*
- * Student Tracker: Obsidian adapter, page sections and quick-add forms.
+ * Launo: Obsidian adapter, page sections and quick-add forms.
  * The calculations live in core.js (HQCore), bundled above this file by build.sh;
  * settings, formatting and first-run setup live in settings.js.
  */
@@ -64,7 +64,7 @@ module.exports = class StudentTrackerPlugin extends Plugin {
     this.addCommand({ id: 'create-pages', name: 'Create missing tracker pages', callback: () => offerPages(this, true) });
     this.addCommand({ id: 'open-calendar', name: 'Open Calendar', callback: () => this.open('Academics/Calendar.md') });
     this.addCommand({ id: 'open-finance', name: 'Open Money', callback: () => this.open('Finance/Finance Overview.md') });
-    this.addRibbonIcon('graduation-cap', 'Open Student Tracker', () => this.open('Home.md'));
+    this.addRibbonIcon('graduation-cap', 'Open Launo', () => this.open('Home.md'));
     this.addRibbonIcon('wallet', 'Add transaction', () => new TransactionModal(this).open());
     registerManage(this);
     registerSettings(this);
@@ -200,8 +200,8 @@ module.exports = class StudentTrackerPlugin extends Plugin {
       // Every grade is on the chosen scale now, so the guard is back on
       if (CFG.rescale && !wrote && !this.again && !HQCore.gradesFit(R, CFG.grading).clash.length) { CFG.rescale = null; await this.saveData(this.hqData); }
     } catch (e) {
-      console.error('Student Tracker: calculation error', e);
-      new Notice('Student Tracker: calculation error, see the developer console');
+      console.error('Launo: calculation error', e);
+      new Notice('Launo: calculation error, see the developer console');
     } finally {
       window.setTimeout(() => { this.writing = false; if (this.missed) { this.missed = false; this.queue(); } }, 400);
       this.running = false;
@@ -330,7 +330,7 @@ function keepFolds(el) {
 const TABLES = '.bases-view, .fc';
 function watchTables(plugin) {
   const docs = new Map(); let timer = 0;
-  const tick = () => { timer = 0; for (const d of docs.keys()) if (d.querySelector(TABLES)) try { polishBases(d.body); markCalendarDone(plugin, d.body); } catch (e) { console.warn('Student Tracker: display polish', e); } };
+  const tick = () => { timer = 0; for (const d of docs.keys()) if (d.querySelector(TABLES)) try { polishBases(d.body); markCalendarDone(plugin, d.body); } catch (e) { console.warn('Launo: display polish', e); } };
   plugin.tickDecor = () => { if (!timer) timer = window.setTimeout(tick, 120); };
   const touches = (n) => n.nodeType === 1 && (n.closest(TABLES) || n.querySelector(TABLES));
   const add = (d) => {
@@ -486,7 +486,7 @@ const RENDER = {
     const path = pageOf((ctx && ctx.sourcePath) || '');
     const section = sectionOf(path);
     el.addClass('hq-shell');
-    const nav = el.createEl('nav', { cls: 'hq-nav', attr: { 'aria-label': 'Student Tracker' } });
+    const nav = el.createEl('nav', { cls: 'hq-nav', attr: { 'aria-label': 'Launo' } });
     for (const [label, p] of NAV) navItem(plugin, nav, label, p, section === label);
     navItem(plugin, nav, 'Guide', 'Guide.md', path === 'Guide.md', 'hq-nav-end');
     try { shareBanner(el, plugin); } catch (e) { console.error(e); }

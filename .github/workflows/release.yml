@@ -25,7 +25,7 @@ jobs:
       - run: npm run check
       - run: npm test
       - name: Pack the starter vault
-        run: git archive --format=zip --prefix="Student Tracker/" -o student-tracker-vault.zip HEAD:vault
+        run: git archive --format=zip --prefix="Launo/" -o student-tracker-vault.zip HEAD:vault
       - uses: actions/attest@v4
         with:
           subject-path: |
@@ -36,4 +36,4 @@ jobs:
       - name: Make the draft release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$TAG" --verify-tag --draft --title "Student Tracker $TAG" --notes-file docs/release-notes.md main.js manifest.json styles.css student-tracker-vault.zip
+        run: gh release create "$TAG" --verify-tag --draft --title "Launo $TAG" --notes-file docs/release-notes.md main.js manifest.json styles.css student-tracker-vault.zip

@@ -109,9 +109,12 @@ class TermModal extends Modal {
       if (last && last.start) { start = last.start; idx = last.idx + 1; if (last.idx === 99 || idx >= CFG.termPeriods.length) { idx = 0; start = last.start + 1; } }
       this.v = { start, key: String(idx), active: termOver(plugin), start_date: '', end_date: '' };
     }
+    // Each row remembers the text it came from, so only what is changed here is written
+    this.v.breaks = [].concat((rec && rec.fm.breaks) || []).flatMap(offParts).flatMap((src) => HQCore.breaksOf(src).map((b) => ({ from: b.from, to: b.to === b.from ? '' : b.to, src, was: breakLine(b) })));
+    this.had = [...this.v.breaks];
   }
-  onOpen() { modalBase(this, this.rec ? `Term ${this.rec.fm.term}` : 'New term'); this.draw(); }
-  draw() {
+  onOpen() { modalBase(this, this.rec ? `Term ${this.rec.fm.term}` : 'New term'); this.draw(true); }
+  draw(first) {
     const c = this.contentEl; c.empty(); const v = this.v;
     if (this.rec) {
       const t = termInfo(this.plugin, this.rec);
@@ -119,13 +122,20 @@ class TermModal extends Modal {
       new Setting(c).setName('Status').setDesc('Home and Courses follow the term marked Active. Archived terms keep every record and grade.').addDropdown((d) => { TERM_STATUS.forEach((s) => d.addOption(s, s)); d.setValue(v.status).onChange((s) => (v.status = s)); });
     } else {
       if (this.hint) c.createDiv({ cls: 'hq-form-hint', text: this.hint });
-      new Setting(c).setName('School year').setDesc(CFG.yearSpans ? `The year it starts, e.g. ${new Date().getFullYear()}` : 'The year').addText((x) => { x.inputEl.type = 'number'; x.setValue(String(v.start)).onChange((s) => { v.start = s; this.preview(); }); window.setTimeout(() => x.inputEl.focus(), 30); });
+      new Setting(c).setName('School year').setDesc(CFG.yearSpans ? `The year it starts, e.g. ${new Date().getFullYear()}` : 'The year').addText((x) => { x.inputEl.type = 'number'; x.setValue(String(v.start)).onChange((s) => { v.start = s; this.preview(); }); if (first) window.setTimeout(() => x.inputEl.focus(), 30); });
       new Setting(c).setName('Period').addDropdown((d) => { CFG.termPeriods.forEach((p, i) => d.addOption(String(i), p)); if (CFG.termPeriods.length > 1) d.addOption('year', 'Every period in that school year'); d.setValue(v.key).onChange((s) => { v.key = s; this.preview(); }); });
       new Setting(c).setName('Make this my current term').setDesc('Home and new tasks follow the current term. The one before it is marked completed.').addToggle((t) => t.setValue(v.active).onChange((b) => (v.active = b)));
       this.pv = c.createDiv({ cls: 'hq-form-hint hq-preview' }); this.preview();
     }
     new Setting(c).setName('Classes start').addText((x) => { x.inputEl.type = 'date'; x.setValue(v.start_date).onChange((s) => (v.start_date = s)); });
     new Setting(c).setName('Classes end').addText((x) => { x.inputEl.type = 'date'; x.setValue(v.end_date).onChange((s) => (v.end_date = s)); });
+    const b = new Setting(c).setName('Breaks and holidays').setDesc('Days without classes, such as a semester break. They get no reminders. For one day, leave the second date empty.');
+    b.addButton((x) => { x.setButtonText(v.breaks.length ? 'Add another' : 'Add a break').onClick(() => { v.breaks.push({ from: '', to: '' }); this.draw(); const all = this.contentEl.querySelectorAll('.hq-break input'); if (all.length > 1) all[all.length - 2].focus(); }); if (x.buttonEl) { x.buttonEl.addClass('hq-textbtn'); x.buttonEl.addClass('hq-break-add'); } });
+    v.breaks.forEach((r, i) => {
+      const row = c.createDiv({ cls: 'hq-break' });
+      for (const [k, l] of [['from', 'First day off'], ['to', 'Last day off']]) { if (k === 'to') row.createSpan({ cls: 'hq-quiet', text: 'to' }); const x = row.createEl('input', { type: 'date', attr: { 'aria-label': `${l}, break ${i + 1}` } }); x.value = r[k]; x.addEventListener('input', () => { r[k] = x.value; }); }
+      iconBtn(row, 'x', `Remove break ${i + 1}`, () => { v.breaks.splice(i, 1); this.draw(); const l = this.contentEl.querySelectorAll('.hq-break button'), next = l[Math.min(i, l.length - 1)] || this.contentEl.querySelector('.hq-break-add'); if (next) next.focus(); });
+    });
     const courses = this.rec ? coursesIn(this.plugin, this.rec.path).length : 0;
     formFoot(this, c, this.rec ? 'Save term' : 'Create', this.rec && !courses ? { del: () => this.remove(), delLabel: 'Delete empty term' } : {});
   }
@@ -143,9 +153,23 @@ class TermModal extends Modal {
   async _save() {
     const P = this.plugin, v = this.v;
     if (v.start_date && v.end_date && v.end_date <= v.start_date) { refuse(this, 'Classes must end after they start.', 'Classes end'); return; }
+    const breaks = [];
+    for (const [i, r] of v.breaks.entries()) {
+      const field = (k) => `${k === 'from' ? 'First' : 'Last'} day off, break ${i + 1}`;
+      if (!r.from && !r.to) continue; if (!r.from) { refuse(this, 'Enter the first day of this break.', field('from')); return; }
+      if (r.to && r.to < r.from) { refuse(this, 'A break must end after it starts.', field('to')); return; }
+      if ((v.end_date && r.from > v.end_date) || (v.start_date && (r.to || r.from) < v.start_date)) { refuse(this, 'This break is outside the term.', field('from')); return; }
+      breaks.push({ line: breakLine({ from: r.from, to: r.to || r.from }), row: r });
+    }
+    // Rows left as they were are not written, and neither is a holiday that reached the note meanwhile
+    const kept = new Set(breaks.filter((b) => b.line === b.row.was).map((b) => b.row)), add = breaks.filter((b) => !kept.has(b.row)).map((b) => b.line), drop = this.had.filter((r) => !kept.has(r)).map((r) => r.src);
+    const saveBreaks = async (path) => {
+      if (!add.length && !drop.length) return; const f = fileOf(P, path); if (!f) throw new Error('that note is no longer there');
+      await P.app.fileManager.processFrontMatter(f, (fm) => { const now = dropParts([].concat(fm.breaks || []), drop); for (const a of add) if (!now.includes(a)) now.push(a); fm.breaks = now.length ? now.sort() : null; });
+    };
     if (this.rec) {
       if (v.status === 'Active') await demoteActive(P, this.rec.path);
-      await setFm(P, this.rec.path, { status: v.status, start: v.start_date || null, end: v.end_date || null });
+      await setFm(P, this.rec.path, { status: v.status, start: v.start_date || null, end: v.end_date || null }); await saveBreaks(this.rec.path);
       new Notice(`Saved ${this.rec.fm.term}`); this.close(); return;
     }
     const cs = this.codes();
@@ -155,7 +179,7 @@ class TermModal extends Modal {
     let firstPath = null;
     for (const [i, x] of cs.entries()) {
       const f = await createTerm(P, Number(v.start), x.idx, v.active && i === 0, { start: i === 0 ? v.start_date || null : null, end: i === 0 ? v.end_date || null : null });
-      if (!firstPath) firstPath = f.path;
+      if (!firstPath) { firstPath = f.path; await saveBreaks(f.path); }
     }
     store.set('view-term', firstPath); store.set('view-course', null);
     new Notice(`Created ${cs.map((x) => x.name).join(', ')}`); this.close();
@@ -449,11 +473,15 @@ async function exportCSV(plugin, keys, opt = {}) {
   const dir = 'System/Exports';
   if (!plugin.app.vault.getAbstractFileByPath(dir)) await plugin.app.vault.createFolder(dir);
   const esc = (v) => { if (v === null || v === undefined) return ''; if (Array.isArray(v)) v = v.map((x) => linkLabel(x) || x).join('; '); else if (typeof v === 'string' && /^\[\[/.test(v)) v = linkLabel(v); const s = String(v); return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+  // A link keeps the name its note had when it was written, so the name it has now is looked up
+  const names = new Map(); for (const [k, key] of Object.entries({ courses: 'course_code', components: 'component', terms: 'term', accounts: 'account', categories: 'category', goals: 'goal' })) for (const r of R[k]) if (r.fm[key]) names.set(r.path, String(r.fm[key]));
+  const linkKeys = ['course', 'component', 'term', 'account', 'to_account', 'category', 'savings_goal', 'pay_from', 'budget_category'];
+  const cell = (r, c) => { if (c === 'file') return baseName(r.path); const v = r.fm[c]; if (!linkKeys.includes(c) || !/\[\[/.test(String([].concat(v || [])[0] || ''))) return v; return [].concat(v).map((x) => { const t = linkTarget(x), d = t && mc.getFirstLinkpathDest(t, r.path); return (d && names.get(d.path)) || linkLabel(x) || x; }); };
   const made = [];
   for (const k of keys) {
     const rows = R[k].filter((r) => !opt.only || opt.only.has(r.path)).map((r) => ({ path: r.path, fm: (mc.getFileCache(r.file) || {}).frontmatter || {} }));
     const cols = ['file']; for (const r of rows) for (const c of Object.keys(r.fm)) if (!cols.includes(c) && c !== 'position') cols.push(c);
-    const csv = [cols.join(','), ...rows.map((r) => cols.map((c) => esc(c === 'file' ? baseName(r.path) : r.fm[c])).join(','))].join('\n') + '\n';
+    const csv = [cols.join(','), ...rows.map((r) => cols.map((c) => esc(cell(r, c))).join(','))].join('\n') + '\n';
     // Two filtered exports on one day are two different lists, so the second gets its own name
     let p = normalizePath(`${dir}/${CSV_NAMES[k]} ${todayStr()}${opt.suffix || ''}.csv`), i = 2;
     while (opt.only && plugin.app.vault.getAbstractFileByPath(p)) p = normalizePath(`${dir}/${CSV_NAMES[k]} ${todayStr()}${opt.suffix || ''} (${i++}).csv`);

@@ -134,7 +134,7 @@ function todayClasses(plugin, side) {
     }
     if (!list.length) {
       const n = HQCore.nextClass(mine, now, R.terms);
-      sec.createDiv({ cls: 'hq-quiet', text: `No classes today.${n ? ` Next is ${n.code}, ${fmtDate(n.date, { weekday: 'long' })} at ${clock(n.start)}.` : ''}` });
+      sec.createDiv({ cls: 'hq-quiet', text: `No classes today.${n ? ` Next is ${n.code}, ${dayOrDate(n.date)} at ${clock(n.start)}.` : ''}` });
     }
   };
   draw();

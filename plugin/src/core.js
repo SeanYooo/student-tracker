@@ -632,8 +632,14 @@ function parseMeetings(v) {
   meetings.sort((a, b) => ((a.day + 6) % 7) - ((b.day + 6) % 7) || a.start - b.start);
   return { meetings, problems };
 }
+// A term's days without classes: "2026-12-19 to 2027-01-04" for a break, one date for a holiday. An entry with a date
+// that does not exist is not read at all, since half a break would be wrong without a word. The longest comes first.
+function breaksOf(v) {
+  return listOf(v).flatMap((x) => x.split(/[,;]/)).map((x) => { const all = x.match(/\d{4}-\d{1,2}-\d{1,2}/g) || [], ok = all.filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && parseDate(d)); return ok.length === all.length ? ok.sort() : []; }).filter((d) => d.length).map((d) => ({ from: d[0], to: d[d.length - 1] })).sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : a.to > b.to ? -1 : 1));
+}
+const breakOn = (fm, day) => (fm ? breaksOf(fm.breaks).find((b) => day >= b.from && day <= b.to) || null : null);
 // Classes on one date, for courses that are running then
-// `all` also gives the ones called off that day, marked `off`
+// `all` also gives the ones called off that day, marked `off`, with the term's `rest` when it is a break or a holiday
 function classesOn(courses, date, terms, all) {
   const day = startOfDay(date), byPath = new Map((terms || []).map((t) => [t.path, t.fm])), out = [];
   for (const c of courses) {
@@ -644,15 +650,15 @@ function classesOn(courses, date, terms, all) {
       if ((s && day < s) || (e && day > e)) continue;
       if (!s && !e && ['Completed', 'Planned'].includes(t.status)) continue;
     }
-    const off = dateList(c.fm.no_class).includes(ymd(day)); if (off && !all) continue;
-    for (const m of parseMeetings(c.fm.class_times).meetings) if (m.day === day.getDay()) out.push({ ...(off ? { off } : {}), path: c.path, code: c.fm.course_code || '', start: m.start, end: m.end, room: m.room });
+    const rest = t ? breakOn(t, ymd(day)) : null, off = !!rest || dateList(c.fm.no_class).includes(ymd(day)); if (off && !all) continue;
+    for (const m of parseMeetings(c.fm.class_times).meetings) if (m.day === day.getDay()) out.push({ ...(off ? { off, rest } : {}), path: c.path, code: c.fm.course_code || '', start: m.start, end: m.end, room: m.room });
   }
   return out.sort((a, b) => a.start - b.start || a.end - b.end);
 }
-// The next class to start, looking up to a week ahead
+// The next class to start, looking far enough ahead to see past a break
 function nextClass(courses, now, terms) {
   const mins = now.getHours() * 60 + now.getMinutes();
-  for (let i = 0; i <= 7; i++) {
+  for (let i = 0; i <= 45; i++) {
     const d = addDays(startOfDay(now), i), hit = classesOn(courses, d, terms).find((c) => i > 0 || c.start > mins);
     if (hit) return Object.assign({ date: d }, hit);
   }
@@ -1073,7 +1079,7 @@ function degreeProgress(o) {
 const HQCore = {
   MARK_EFFECTS, COMMON_MARKS, RETAKES, sameMeasure, markFor, parseMarks, formatMark, cutoffProblems, scaleProblems, componentMath, cleanDegree,
   PROFILE_FORMAT, profileFromSettings, settingsFromProfile, gradesLost, parseWeights, degreeProgress,
-  DAY_NAMES, clockText, formatMeeting, parseMeetings, classesOn, dateList, nextClass, absenceInfo, ALLOWANCE_EVERY, dailyMoney, missedDue, paymentDues, lastLogged, repeatExpenses,
+  DAY_NAMES, clockText, formatMeeting, parseMeetings, classesOn, dateList, breaksOf, breakOn, nextClass, absenceInfo, ALLOWANCE_EVERY, dailyMoney, missedDue, paymentDues, lastLogged, repeatExpenses,
   isScored, NOTE_VERSION, noteFromSettings, settingsFromNote, gradingKey, gradingCheck, gradesFit, handEdits, isConflictCopy,
   computeAll, defaultConfig, GRADING_PRESETS, parseCutoffs, formatCutoffs, cutoffsFor, gradeFor, gradeValue, hasCutoffs, isFailing, honorsFor,
   parseDate, ymd, ym, daysBetween, dayDiff, addMonths, monthsBetween, nextDue, txnDerived, plainMoney,

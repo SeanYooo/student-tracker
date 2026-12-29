@@ -132,15 +132,20 @@ function dayPanel(plugin, res, box, d, items, today, go) {
   for (const c of classes) {
     const r = s.createDiv({ cls: 'hq-class has-more' + (c.off ? ' is-off' : '') }); r.createSpan({ cls: 'hq-class-at', text: clockShort(c.start) });
     const m = r.createDiv(), a = m.createEl('a', { href: '#' }); courseDot(a, c.code, c.path); a.addEventListener('click', (e) => { e.preventDefault(); openCourse(plugin, c.path); });
-    m.createDiv({ cls: 'hq-quiet', text: c.off ? 'No class this day' : [roomText(c.room), `until ${clockShort(c.end)}`].filter(Boolean).join(', ') });
+    m.createDiv({ cls: 'hq-quiet', text: c.rest && c.rest.from !== c.rest.to ? `Break until ${fmtDate(HQCore.parseDate(c.rest.to), { month: 'short', day: 'numeric' })}` : c.off ? 'No class this day' : [roomText(c.room), `until ${clockShort(c.end)}`].filter(Boolean).join(', ') });
     const rec = R.courses.find((x) => x.path === c.path), menu = (x) => {
-      menuItem(x, c.off ? 'Class is on after all' : 'No class this day', c.off ? 'rotate-ccw' : 'calendar-x', () => setNoClass(plugin, c.path, key, !c.off));
+      // A day off for the whole term is changed for the whole term
+      if (c.rest) menuItem(x, 'Edit breaks and holidays…', 'pencil', () => new TermModal(plugin, R.terms.find((t) => t.path === courseTerm(rec))).open());
+      else menuItem(x, c.off ? 'Class is on after all' : 'No class this day', c.off ? 'rotate-ccw' : 'calendar-x', () => setNoClass(plugin, c.path, key, !c.off));
       menuItem(x, remindsFor(rec) ? `Mute reminders for ${c.code}` : `Remind me before ${c.code}`, remindsFor(rec) ? 'bell-off' : 'bell', () => setFmUndoable(plugin, c.path, { class_reminders: remindsFor(rec) ? false : null }, remindsFor(rec) ? `No reminders for ${c.code}` : `Reminders on for ${c.code}`));
       menuItem(x, 'Edit class times…', 'pencil', () => new CourseModal(plugin, { rec, focus: 'times' }).open());
     };
     moreButton(r, `More for ${c.code}`, menu); rowMenu(r, menu);
   }
-  s.createEl('button', { cls: 'hq-link-btn', text: 'Reminders and sync' }).addEventListener('click', () => new ScheduleModal(plugin).open());
+  const acts = s.createDiv({ cls: 'hq-links' }), on = classes.filter((c) => !c.off), day = classes.filter((c) => c.rest && c.rest.from === c.rest.to);
+  if (new Set(on.map((c) => c.path)).size > 1) acts.createEl('button', { cls: 'hq-link-btn', text: 'No classes this day' }).addEventListener('click', () => setDayOff(plugin, key, true, on));
+  else if (day.length) acts.createEl('button', { cls: 'hq-link-btn', text: 'Classes are on after all' }).addEventListener('click', () => setDayOff(plugin, key, false, day));
+  acts.createEl('button', { cls: 'hq-link-btn', text: 'Reminders and sync' }).addEventListener('click', () => new ScheduleModal(plugin).open());
 }
 
 // External calendar events from Full Calendar Remastered's in-memory cache (read-only).

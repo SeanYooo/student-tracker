@@ -34,7 +34,10 @@ function classSeries(plugin, now = new Date()) {
       const days = g.days.sort((a, b) => a - b), at = (n) => new Date(from.getFullYear(), from.getMonth(), from.getDate() + n);
       let n = 0; while (n < 7 && !days.includes(at(n).getDay())) n++;
       if (at(n) > to) continue;
-      const off = HQCore.dateList(c.fm.no_class).filter((x) => { const d = HQCore.parseDate(x); return d >= at(n) && d <= to && days.includes(d.getDay()); });
+      // Cancelled days and the term's breaks, as the dates this class would have met
+      const gone = new Set(HQCore.dateList(c.fm.no_class)), off = []; let met = 0;
+      for (let i = n; at(i) <= to && i < 800; i++) { const d = at(i), k = HQCore.ymd(d); if (!days.includes(d.getDay())) continue; if (gone.has(k) || HQCore.breakOn(t, k)) off.push(k); else met++; }
+      if (!met) continue;
       list.push({ path: c.path, code: String(c.fm.course_code || baseName(c.path)), title: String(c.fm.course_title || ''), room: g.room || String(c.fm.room || ''), days, start: g.start, end: g.end, first: HQCore.ymd(at(n)), last: HQCore.ymd(to), off, remind: remindsFor(c) });
     }
   }
@@ -145,11 +148,39 @@ async function setNoClass(plugin, path, day, off) {
   const put = async (gone) => {
     const f = fileOf(plugin, path); if (!f) throw new Error('that note is no longer there');
     await plugin.app.fileManager.processFrontMatter(f, (fm) => {
-      const was = HQCore.dateList(fm.no_class).filter((x) => x !== day), odd = [].concat(fm.no_class || []).filter((x) => !HQCore.dateList(x).length), now = [...(gone ? [...was, day].sort() : was), ...odd]; // anything unreadable is kept as typed
+      const was = HQCore.dateList(fm.no_class).filter((x) => x !== day), odd = oddDates(fm.no_class), now = [...(gone ? [...was, day].sort() : was), ...odd]; // anything unreadable is kept as typed
       fm.no_class = now.length ? now : null; });
   };
   try { await put(off); } catch (e) { new Notice('Could not save: ' + e.message); return; }
   toast(off ? `No ${c.fm.course_code} class on ${when}` : `${c.fm.course_code} meets on ${when}`, () => put(!off));
+}
+
+// What a note says that is not a date is left as typed
+const oddDates = (v) => [].concat(v || []).filter((x) => !HQCore.dateList(x).length), breakLine = (b) => (b.from === b.to ? b.from : `${b.from} to ${b.to}`);
+// A holiday or a suspension: every class of that day at once. It is kept on the term, so a course added later has it too.
+// "2026-03-10, midterm week" is two parts. A change takes out only the parts it is about, once each; the rest stays as typed.
+const offParts = (x) => (typeof x === 'string' ? x.split(/[,;]/).map((p) => p.trim()).filter(Boolean) : [x]);
+function dropParts(list, drops) {
+  const out = [...list];
+  for (const d of drops) { const i = out.findIndex((x) => offParts(x).includes(d)); if (i < 0) continue; const rest = offParts(out[i]); rest.splice(rest.indexOf(d), 1); out.splice(i, 1, ...rest); }
+  return out;
+}
+async function setDayOff(plugin, day, off, classes) {
+  const terms = new Set(), loose = new Set(), when = fmtDate(HQCore.parseDate(day), { month: 'long', day: 'numeric' });
+  for (const x of classes) { const c = plugin.records.courses.find((r) => r.path === x.path), t = c && courseTerm(c); if (t && fileOf(plugin, t)) terms.add(t); else if (c) loose.add(c.path); }
+  // Other entries stay exactly as they were typed, and Undo puts back what this one said
+  const taken = new Map(), only = (x) => { const b = HQCore.breaksOf(x); return b.length === 1 && b[0].from === day && b[0].to === day; };
+  const write = (path, key, gone) => {
+    const f = fileOf(plugin, path); if (!f) throw new Error('that note is no longer there');
+    return plugin.app.fileManager.processFrontMatter(f, (fm) => {
+      let list = [].concat(fm[key] || []); const same = list.flatMap(offParts).filter(only);
+      if (!gone) { taken.set(path, same); list = dropParts(list, same); } else if (!same.length) list = [...list, ...(taken.get(path) || [day])].sort();
+      fm[key] = list.length ? list : null;
+    });
+  };
+  const put = async (gone) => { for (const p of terms) await write(p, 'breaks', gone); for (const p of loose) await write(p, 'no_class', gone); };
+  try { await put(off); } catch (e) { new Notice('Could not save: ' + e.message); return; }
+  toast(off ? `No classes on ${when}` : `Classes are on again on ${when}`, () => put(!off));
 }
 
 // ---------- one place for reminders and other calendars ----------
@@ -182,7 +213,7 @@ function scheduleSettings(plugin, c, redraw) {
     const s = new Setting(c).setName('When does the term end?').setDesc(`${joinAnd(undated.map((x) => x.fm.course_code || baseName(x.path)))} can be added to another calendar once the term has dates.`);
     if (t) s.addButton((b) => b.setButtonText('Add term dates').onClick(() => new TermModal(plugin, t).open()));
   }
-  if (!n) { if (!undated.length) c.createDiv({ cls: 'hq-form-hint', text: 'Add class times to a course and they can be sent to Google or Apple Calendar from here.' }); if (!(G && G.on())) return; }
+  if (!n) { if (!undated.length) c.createDiv({ cls: 'hq-form-hint', text: plugin.records.courses.some((x) => inActiveTerm(plugin, x) && !/^(withdrawn|completed)$/i.test(String(x.fm.status || '')) && HQCore.parseMeetings(x.fm.class_times).meetings.length) ? 'There are no classes left to send: the term is over, or every class falls on a break.' : 'Add class times to a course and they can be sent to Google or Apple Calendar from here.' }); if (!(G && G.on())) return; }
 
   // Google: kept in step by itself where this build can connect, otherwise the file
   if (G && G.can()) {

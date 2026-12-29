@@ -15,9 +15,9 @@ It's free, it works offline, and your records are plain notes on your own device
 
 **[Add it to Obsidian](https://community.obsidian.md/plugins/student-tracker)** · [Find your school](#does-it-work-for-my-school) · [New to Obsidian? Start here](#im-new-to-obsidian) · [What it can't do](#limits)
 
-![Demo: pick a school, add a course from one line of its syllabus, type a midterm score, see the grade and what a 1.50 would take, then deadlines and degree progress in week 10](docs/demo.gif)
+![Demo: pick a school, add a course from one line of its syllabus, type a midterm score, see the grade and what a 1.50 would take, then deadlines, the class calendar and degree progress in week 9](docs/demo.gif)
 
-<sub>Recorded in the app with a made-up semester. The last part jumps ahead to week 10 in a fuller sample.</sub>
+<sub>Recorded in the app with a made-up semester. The last part jumps ahead to week 9 in a fuller sample.</sub>
 
 ## What it answers
 
@@ -25,7 +25,7 @@ It's free, it works offline, and your records are plain notes on your own device
 
 Copy the grading line from your syllabus, such as `Quizzes 20, Midterm 30, Finals 50`, and type scores as they come back. One bar shows what you've earned, what's still open and what's gone.
 
-Then pick a grade to aim for. In the course below, a 1.50 takes an average of 93.6% on what's left. If the grade is already secured or out of reach, it tells you that too.
+Then pick a grade to aim for. In the course below, a 1.50 takes an average of 93% on what's left. If the grade is already secured or out of reach, it tells you that too.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/SeanYooo/student-tracker/HEAD/docs/screenshots/courses-dark.png">
@@ -47,7 +47,7 @@ See your overall average, the units you've finished, and the average you still n
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/SeanYooo/student-tracker/HEAD/docs/screenshots/progress-dark.png">
-  <img src="https://raw.githubusercontent.com/SeanYooo/student-tracker/HEAD/docs/screenshots/progress.png" alt="Progress: a 1.63 overall GWA, 29 of 140 units finished, and the average needed for cum laude and magna cum laude">
+  <img src="https://raw.githubusercontent.com/SeanYooo/student-tracker/HEAD/docs/screenshots/progress.png" alt="Progress: a 1.57 overall GWA, 29 of 140 units finished, and the average needed for cum laude and magna cum laude">
 </picture>
 
 ### "Kasya pa ba ang allowance ko?"
@@ -59,14 +59,14 @@ Set your next allowance date and Money shows what you can spend per day until th
 <details>
 <summary>See the calendar and the phone view</summary>
 
-![Calendar: a month of class work, exams and bills](docs/screenshots/calendar.png)
+![Calendar: a month of classes, class work, exams and bills](docs/screenshots/calendar.png)
 ![Home, Courses and Progress in Obsidian's phone view](docs/screenshots/phone.png)
 
 </details>
 
 It also lists the lecture notes for each course, unreviewed ones first.
 
-Add a course's class times once and its classes repeat on the calendar, with a reminder 10 minutes before each one. You can send them to Google or Apple Calendar too.
+Add a course's class times once and its classes repeat on the calendar, with a reminder 10 minutes before each one while Obsidian is open. Semester breaks and holidays are skipped once you add them. You can also make a calendar file to import into Google or Apple Calendar.
 
 ## Does it work for my school?
 
@@ -77,7 +77,7 @@ If your school grades from 1.00 to 5.00, by QPI, by GPA or in percentages, yes.
 - **UP Diliman and Ateneo:** add each course's grade minimums from its syllabus.
 - **Ateneo:** a W counts as 0. Type it as the official grade and don't set the course to Withdrawn, which leaves it out of your QPI.
 - **UST:** the usual minimums are filled in. If you get an FA, WP or WF, check how it counts and add it in Settings.
-- **La Salle:** not built in yet. Choose **QPI**, which has the same points from 4.0 to 0.0. When you add your first course, select the gear beside **Current term** and choose **Three terms**. In Settings, rename the average to GPA and the grades to 4.0, 3.5, 3.0 and so on. Add each course's grade minimums from its syllabus.
+- **La Salle:** not built in yet. Choose **QPI**, which has the same points from 4.0 to 0.0. When you add your first course, select the settings icon beside **Current term** and choose **Three terms**. In Settings, rename the average to GPA and the grades to 4.0, 3.5, 3.0 and so on. Add each course's grade minimums from its syllabus.
 
 These are shortcuts. You can change anything they fill in, or set up any other school by hand. For pesos, set the currency to `PHP` in Settings.
 
@@ -148,7 +148,7 @@ Back up your vault, then update every device before you use the tracker again. [
 - Letter grades and targets need your course's grade minimums. Until you add them, you see a percentage. If your school grades in percentages, the only target is your pass mark, once you set one.
 - It doesn't know a course's special rules, such as a required pass on the final.
 - The UK and German setups each follow one university's published scale. Others can differ.
-- It's tested in Obsidian's phone view on a computer, not yet on a real phone. Please [report anything that looks wrong](https://github.com/SeanYooo/student-tracker/issues).
+- It's tested in Obsidian's phone view on a computer, not yet on a real phone. The calendar file hasn't been tried in every calendar app either, so check your classes after importing. Please [report anything that looks wrong](https://github.com/SeanYooo/student-tracker/issues).
 
 The [Guide](vault/Guide.md) explains how every number is worked out.
 
@@ -160,7 +160,7 @@ The [Guide](vault/Guide.md) explains how every number is worked out.
 
 - **No dependencies.** Plain JavaScript, with Markdown properties as the database and Obsidian Bases as the tables.
 - **Calculations kept apart.** [`plugin/src/core.js`](plugin/src/core.js) uses no Obsidian code, so grades and money are tested on their own.
-- **More than 950 checks, each run in two time zones.** GitHub runs them on every pull request and every push to `main`, and checks that the built plugin matches its source.
+- **More than 1,100 checks, each run in two time zones.** GitHub runs them on every pull request and every push to `main`, and checks that the built plugin matches its source.
 - **Careful with your notes.** Copies a sync labels as conflicts are left out of your totals and listed for you to sort out, pasted setups are checked before they're used, and a setup that fails halfway takes back the notes it made.
 - Built with Claude Code, with [Impeccable](https://github.com/pbakaus/impeccable) for the design.
 

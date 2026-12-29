@@ -2,9 +2,9 @@ Images for the main README. All of them show the real app with a made-up semeste
 
 - `courses.png`, `courses-dark.png`: the grade bar, and what you need on the rest.
 - `home.png`, `home-dark.png`: the term timeline, what is due, today's classes and money.
-- `progress.png`, `progress-dark.png`: overall average, credits finished and honors.
+- `progress.png`, `progress-dark.png`: overall average, units finished and honors.
 - `finance.png`: Money, with the amount per day, budgets, bills and accounts.
-- `calendar.png`: a month with class work, exams and bills.
+- `calendar.png`: a month with classes, class work, exams and bills.
 - `phone.png`: Home, Courses and Progress in Obsidian's phone view on a computer.
 
-`../demo.gif` is recorded the same way, with a drawn cursor, captions and shortened waits. `../social-preview.png` is the image for links to the repository (GitHub, **Settings → General → Social preview**).
+`../demo.gif` is recorded the same way, with captions and shortened waits. `../social-preview.png` is the image for links to the repository (GitHub, **Settings → General → Social preview**).

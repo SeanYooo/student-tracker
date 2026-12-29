@@ -1,19 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
 Launo has a new look, and your classes now have a calendar and reminders. Your existing notes and settings don't change.
 
 ### Added
-- **Classes on the Calendar.** Give a course its class times and every class shows on the Calendar until the term ends. **Hide classes** leaves only what is due.
-- **Reminders 10 minutes before each class,** while Obsidian is open. Choose 5, 15 or 30 minutes or turn them off, for every course or just one.
+- **Classes on the Calendar.** Give a course its class times and every class shows on the Calendar until the term ends. **Hide classes** takes them off the month.
+- **Reminders 10 minutes before each class,** while Obsidian is open. Choose 5, 15 or 30 minutes instead, turn them off, or mute just one course.
 - **Google and Apple Calendar.** **Reminders and sync**, beside your week, makes a calendar file with repeating classes. Apple Calendar keeps the reminders in it; Google uses its own.
-- **No class this day,** in the menu beside a class on the Calendar, for holidays and cancelled classes.
+- **Breaks and holidays.** Add a semester break or a holiday to a term, and its classes and reminders stop for those days. For a sudden suspension, open the day on the Calendar and choose **No classes this day**. To cancel one class, or when only one course meets that day, choose **No class this day** in its menu.
 - The course form asks for the term's first and last day when they're missing.
 
 ### Changed
 - **Each main page opens with one tinted panel** that holds what you came to find out: the term so far, what you can spend, where a course stands.
-- **Colours now mean one thing each.** Plum (cream in dark themes) is what you press, what you have chosen and how full a bar is. Orange is where you are now: this page, this week, today. Red is still only overdue, over budget or failing.
+- **Colours now mean one thing each.** Plum (cream in dark themes) is what you press, what you have chosen and how full a budget or progress bar is. Orange is where you are now: this page, this week, today. Red still means something is wrong, such as overdue, over budget or failing.
 - The main tabs have icons, and links to another page end in an arrow. Underlined text does something where you are.
 - A grade that isn't official yet has the wavy line from the logo under it.
 - Ticking something off fills the box and strikes the line through at once.
@@ -22,10 +22,11 @@ Launo has a new look, and your classes now have a calendar and reminders. Your e
 ### Fixed
 - On a phone, the course grade sits at the top of its panel, and the minimums on the grade bar no longer overlap.
 - Work waiting for a score lines up with the lists around it.
-- **Grades and terms:** a course with minimums from another grading scale can be saved again. Add task no longer accepts a score without "out of", which never counted. The average you still need is rounded up, so reaching it is always enough. When a term ends, the next planned term leads instead of the last one of the year. A term can't end before it starts, and an official grade over 100% is questioned first.
-- **Money:** paying a bill early counts right away, and an expense without an amount no longer marks a bill paid. Renamed accounts and categories show their new name everywhere, search included. Accounts without a kind are counted. A savings goal can't be edited below zero.
+- **Grades and terms:** a course with minimums from another grading scale can be saved again. Add task no longer accepts a score without "out of", which never counted. The average you still need is rounded to the safe side, so reaching it is always enough. When a term ends, the next planned term leads instead of the last one of the year. A term can't end before it starts, and an official grade over 100% is questioned first.
+- **Money:** paying a bill early counts right away, and an expense without an amount no longer marks a bill paid. Renamed accounts and categories show their new name everywhere, search included. Accounts without a kind are counted. A savings goal can't be left below zero by editing or deleting a deposit. CSV exports use the names your accounts, categories and courses have now.
 - **Nothing typed is lost:** a click outside a form you've started no longer closes it, and if a save fails your text stays. Two notes whose names differ only in capitals no longer clash.
 - **Forms:** the cursor goes to the field that needs attention, the message clears when you change it, and screen readers hear each field's name.
+- On a break, Home and Courses show when classes start again.
 - Putting setup off and adding an account no longer leaves Money blank, or picks a grading system for you.
 - Replacing a grade scale you typed asks first. Two filtered CSV exports on one day are kept as two files.
 - Open course in a task's menu opens the right course from any term. Unscored work from earlier terms has its own list on Tasks.

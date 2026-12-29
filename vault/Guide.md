@@ -41,8 +41,8 @@ Any note that links to a course is listed on it, the ones you haven't reviewed f
 ## Classes and absences
 - Add class times when you add a course, or later in **Edit course**. Its classes then repeat on the Calendar, in your week on Courses and under today's classes on Home, from the first to the last day of the term. Absences show on the course after that.
 - **Reminders** come 10 minutes before each class while Obsidian is open. Change the time or turn them off with **Reminders and sync**, beside your week. To mute one course, use **Edit course**.
-- **No class on a holiday?** Pick the day on the Calendar, open the menu beside the class and choose **No class this day**. It gets no reminder.
-- **Google or Apple Calendar:** **Reminders and sync** can copy your classes there, so your phone reminds you with Obsidian closed. The copy doesn't follow later changes: when it's out of date, the link beside your week says so, and you replace it with a new one.
+- **Breaks and holidays** go on the term: open **Edit term** on Courses and choose **Add a break**. For one day off, pick the day on the Calendar and choose **No classes this day**. To cancel one class, or when only one course meets that day, use the menu beside it and choose **No class this day**. None of these days get reminders.
+- **Google or Apple Calendar:** **Reminders and sync** makes a calendar file of your classes to import there. If that calendar is also on your phone, it can remind you with Obsidian closed. Apple Calendar uses the reminders in the file; Google uses its own, so set them there. The copy doesn't follow later changes: when it's out of date, the link beside your week says so, and you replace it with a new one.
 - **Mark absent** adds today to a course, and **Another date** adds any other day. The limit is the one you type; nothing is assumed about your school's rule.
 
 ## Money

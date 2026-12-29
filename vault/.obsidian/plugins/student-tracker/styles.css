@@ -157,11 +157,11 @@ body.is-mobile .markdown-preview-view.hq-page.hq-page.hq-page.hq-page { padding-
 /* ---------- buttons ---------- */
 :is(.hq-block, .hq-modal, .hq-fab) :is(button, a, input, select) { transition: background-color .12s ease-out, border-color .12s ease-out, color .12s ease-out; }
 :is(.hq-block, .hq-modal) button { font-family: inherit; }
-:is(.hq-block, .hq-modal) :is(.hq-action, .hq-textbtn, .hq-hold-acts button, .hq-form-foot button, .hq-sched .setting-item-control button) {
+:is(.hq-block, .hq-modal) :is(.hq-action, .hq-textbtn, .hq-hold-acts button, .hq-form-foot button, :where(.hq-sched .setting-item-control) button) {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: auto; min-height: var(--hq-hit); padding: 4px 16px;
   border: 1px solid var(--hq-line-field); border-radius: var(--hq-r-m); background: var(--hq-paper); color: var(--hq-ink); font-size: var(--hq-fs-s); font-weight: 550; line-height: 1.25; white-space: nowrap;
 }
-:is(.hq-block, .hq-modal) :is(.hq-action, .hq-textbtn, .hq-hold-acts button, .hq-form-foot button, .hq-sched .setting-item-control button):not(:disabled):hover { background: linear-gradient(var(--hq-soft) 0 0) var(--hq-paper); border-color: var(--hq-accent); }
+:is(.hq-block, .hq-modal) :is(.hq-action, .hq-textbtn, .hq-hold-acts button, .hq-form-foot button, :where(.hq-sched .setting-item-control) button):not(:disabled):hover { background: linear-gradient(var(--hq-soft) 0 0) var(--hq-paper); border-color: var(--hq-accent); }
 .hq-btn-icon { display: inline-flex; margin-left: -4px; }
 .hq-btn-icon svg { width: 16px; height: 16px; stroke-width: 2.25; }
 .hq-block .hq-head .hq-action { min-height: max(36px, var(--hq-hit)); font-size: var(--hq-fs-m); }
@@ -182,7 +182,7 @@ body.is-mobile .markdown-preview-view.hq-page.hq-page.hq-page.hq-page { padding-
 :is(.hq-block, .hq-modal) .hq-icon-btn { flex: none; width: var(--hq-hit); height: var(--hq-hit); padding: 0; border: 0; background: none; color: var(--hq-mute); border-radius: var(--hq-r-m); }
 :is(.hq-block, .hq-modal) .hq-icon-btn:not(:disabled):hover { background: var(--hq-hover); color: var(--hq-ink); }
 .hq-icon-btn svg { width: 16px; height: 16px; }
-.hq-modal .hq-danger-link { margin-right: auto; color: var(--hq-bad); }
+.hq-modal button.hq-danger-link { margin-right: auto; color: var(--hq-bad); }
 .hq-clickable { cursor: pointer; }
 /* Quiet row menus appear when the row is in use; on touch the row opens instead */
 @media (hover: hover) {
@@ -577,6 +577,15 @@ body:not(.is-phone) .hq-modal .setting-item-info { padding-top: 8px; }
 .hq-modal .hq-term-dates { flex-wrap: wrap; gap: 8px; }
 .hq-modal .hq-term-dates > * { flex: 1 0 100%; }
 .hq-modal .hq-term-dates input { flex: 1; min-width: 0; }
+/* A break on the term form: first day, last day, remove */
+.hq-break { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.hq-modal .hq-break input { flex: 1; min-width: 0; }
+@media (max-width: 500px) { /* one date per line, so the year is never cut off */
+  .hq-break { display: grid; grid-template-columns: auto 1fr auto; margin-bottom: 16px; }
+  .hq-break input:first-child { grid-column: 1 / 3; }
+  .hq-break button { grid-area: 1 / 3; }
+  .hq-break input:not(:first-child) { grid-area: 2 / 2; }
+}
 /* ---------- work rows (score lists) ---------- */
 .hq-say { max-width: 70ch; margin: 0 0 32px; color: var(--hq-mute); }
 .hq-say.hq-answer { max-width: none; padding: 16px 24px; color: var(--hq-ink); }

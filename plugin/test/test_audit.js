@@ -8,7 +8,7 @@ global.window = { localStorage: stub.storage, setTimeout: (f) => { f(); return 0
 global.document = { activeElement: null, body: new stub.El('body'), querySelectorAll: () => [] };
 global.createDiv = (o) => new stub.El('div', o); global.createFragment = (fn) => { const f = new stub.El('fragment'); fn(f); return f; };
 const file = path.join(__dirname, '..', 'main.js');
-const src = fs.readFileSync(file, 'utf8') + '\n;module.exports.__t = { HQCore, RENDER, CourseModal, TaskModal, TermModal, FinalGradesModal, AccountModal, ConfirmModal, activeTermRec, weakFirst, needPct, fileSafe, exportCSV, loadSample, setFm, normalizeSettings, get CFG() { return CFG; }, setCFG: (c) => { CFG = c; }, getCFG: () => CFG };';
+const src = fs.readFileSync(file, 'utf8') + '\n;module.exports.__t = { HQCore, goalShort, askDeleteTxn, RENDER, CourseModal, TaskModal, TermModal, FinalGradesModal, AccountModal, ConfirmModal, activeTermRec, weakFirst, needPct, fileSafe, exportCSV, loadSample, setFm, normalizeSettings, get CFG() { return CFG; }, setCFG: (c) => { CFG = c; }, getCFG: () => CFG };';
 const m = new Module(file); m.filename = file; m.paths = Module._nodeModulePaths(path.dirname(file)); m._compile(src, file);
 const Plugin = m.exports, T = m.exports.__t, C = T.HQCore;
 let pass = 0, fail = 0;
@@ -49,6 +49,10 @@ const form = (x) => { x.msg = new stub.El('div'); return x; };
     ok('an account before setup does not choose a grading system', !v.map.has('Student Tracker settings.md') && T.CFG.currency === 'PHP', P.share.state);
     const el = new stub.El('div'); T.RENDER.accounts(el, P, P.result); ok('and Money shows it', /Wallet/.test(el.text())); }
   { const { v, P } = await setup('gpa4'); await Promise.all([T.loadSample(P), T.loadSample(P)]); ok('sample data loads once when pressed twice', !v.files().some((f) => / \(2\)\.md$/.test(f.path)) && v.files().length > 20); }
+  { const { v, P } = await setup('gpa4', (v) => { v.add('Finance/Data/Accounts/Old.md', { account: 'New name', kind: 'Liquid', starting_balance: 10 }); v.add('Finance/Data/Savings Goals/G.md', { goal: 'Laptop', target: 500 }); const tx = (n, type, amount) => v.add(`Finance/Data/Transactions/${n}.md`, { description: n, date: '2026-01-05', type, amount, account: L('Finance/Data/Accounts/Old', 'Old'), savings_goal: L('Finance/Data/Savings Goals/G', 'G') }); tx('D1', 'Savings Deposit', 100); tx('D2', 'Savings Deposit', 50); tx('W', 'Savings Withdrawal', 120); });
+    const t = (n) => P.records.transactions.find((x) => x.fm.description === n), s = T.goalShort(P, t('D1')); ok('a deposit already spent cannot be deleted', s && Math.abs(s.by - 70) < 0.01 && s.name === 'Laptop', [s, P.records.goals.length]); ok('a withdrawal can', T.goalShort(P, t('W')) === null); ok('and the edit form refuses it the same way', T.askDeleteTxn(P, t('D1')) === false && /askDeleteTxn\(this\.plugin, this\.rec\)/.test(require('fs').readFileSync(require('path').join(__dirname, '../src/money.js'), 'utf8')));
+    v.add('Finance/Data/Transactions/X.md', { description: 'X', date: '2026-01-06', type: 'Expense', amount: 1, account: '[[Finance/Data/Accounts/Deleted|My Bank]]' });
+    const [p] = await T.exportCSV(P, ['transactions']), csv = JSON.stringify([...v.map.entries()].filter(([k]) => k === p)); ok('CSV keeps the name of an account that was deleted', /My Bank/.test(csv)); ok('CSV uses the names accounts and goals have now', /New name/.test(csv) && /Laptop/.test(csv) && !/,Old,/.test(csv), csv.slice(0, 500)); }
   { const pays = ['2026-06-02', '2026-06-05'], due = C.paymentDues('2026-01-01', 'Monthly', pays, [false, false]); ok('two halves of one payment do not pay the next bill', due.join() === '2026-06-01,2026-06-01', due); ok('paying the next one early does', C.paymentDues('2026-01-01', 'Monthly', pays, [true, true]).join() === '2026-06-01,2026-07-01'); }
   console.log(`${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

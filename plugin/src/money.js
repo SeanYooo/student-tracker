@@ -787,7 +787,7 @@ class TxnEditModal extends TransactionModal {
     const foot = this.contentEl.querySelector('.hq-form-foot'); if (!foot) return;
     foot.empty(); formMsg(this, foot);
     const del = foot.createEl('button', { text: 'Delete', cls: 'hq-danger-link' });
-    del.addEventListener('click', () => { this.close(); new ConfirmModal(this.plugin, { title: 'Delete this transaction?', danger: true, confirm: 'Delete', body: `${this.rec.fm.type} ${fmtMoney(Number(this.rec.fm.amount) || 0)} on ${this.rec.fm.date}: ${this.rec.fm.description || ''}. Balances recalculate without it.`, note: 'Recoverable from the trash', run: async () => { await trash(this.plugin, [this.rec.path]); new Notice('Transaction moved to the trash'); } }).open(); });
+    del.addEventListener('click', () => { if (askDeleteTxn(this.plugin, this.rec)) this.close(); });
     foot.createSpan({ cls: 'hq-faint hq-kbd', text: '⌘↵ to save' });
     foot.createEl('button', { text: 'Log again' , attr: { title: 'The same transaction, dated today' } }).addEventListener('click', () => { this.close(); copyTxn(this.plugin, this.rec); });
     foot.createEl('button', { text: 'Save changes', cls: 'mod-cta' }).addEventListener('click', () => this.save(false));
@@ -921,12 +921,24 @@ class PrefilledTxnModal extends TransactionModal {
 function copyTxn(plugin, t) {
   new PrefilledTxnModal(plugin, { type: t.fm.type || 'Expense', amount: blank(t.fm.amount) ? '' : String(t.fm.amount), description: t.fm.description || '', account: first(t.fm.account), to_account: first(t.fm.to_account), category: first(t.fm.category), savings_goal: first(t.fm.savings_goal), notes: '' }, 'Log again').open();
 }
+// Deleting a deposit whose money was already taken out would leave the goal below zero
+function goalShort(plugin, t) {
+  const g = first(t.fm.savings_goal); if (!g || !plugin.records.goals.some((x) => x.path === g)) return null;
+  const net = (l) => l.map(HQCore.txnDerived).reduce((a, x) => a + x.savingsNet, 0), all = plugin.records.transactions.filter((x) => first(x.fm.savings_goal) === g), left = net(all.filter((x) => x.path !== t.path));
+  return left < -0.004 && left < net(all) - 0.004 ? { name: linkedName(plugin, t, 'savings_goal') || 'its goal', by: -left } : null;
+}
+function askDeleteTxn(plugin, t) {
+  const s = goalShort(plugin, t), what = t.fm.description || 'transaction';
+  if (s) { new Notice(`${what} has to stay for now: ${money(s.by)} of it was already taken out of ${s.name}. Delete or lower that withdrawal first.`, 9000); return false; }
+  new ConfirmModal(plugin, { title: 'Delete this transaction?', danger: true, confirm: 'Delete', body: `${t.fm.type || ''} ${fmtMoney(Number(t.fm.amount) || 0)} on ${t.fm.date || 'no date'}: ${t.fm.description || ''}. Balances recalculate without it.`, note: 'Recoverable from the trash', run: async () => { await trash(plugin, [t.path]); toast(`Deleted ${what}; balances recalculated`); } }).open();
+  return true;
+}
 function txnMenu(plugin, t, m) {
   menuItem(m, 'Edit…', 'pencil', () => new TxnEditModal(plugin, t).open());
   menuItem(m, 'Log again today…', 'copy', () => copyTxn(plugin, t));
   menuItem(m, 'Open note', 'file-text', () => plugin.open(t.path));
   m.addSeparator();
-  menuItem(m, 'Delete…', 'trash-2', () => new ConfirmModal(plugin, { title: 'Delete this transaction?', danger: true, confirm: 'Delete', body: `${t.fm.type || ''} ${fmtMoney(Number(t.fm.amount) || 0)} on ${t.fm.date || 'no date'}: ${t.fm.description || ''}. Balances recalculate without it.`, note: 'Recoverable from the trash', run: async () => { await trash(plugin, [t.path]); toast(`Deleted ${t.fm.description || 'transaction'}; balances recalculated`); } }).open(), { warning: true });
+  menuItem(m, 'Delete…', 'trash-2', () => askDeleteTxn(plugin, t), { warning: true });
 }
 
 // ---------- bills ----------

@@ -62,12 +62,12 @@ RENDER['acad-manager'] = function (el, plugin, res) {
 // Which term is shown, and what can be done with it
 function termTools(plugin, res, parent, terms, view, active) {
   const sec = parent.createEl('section', { cls: 'hq-group hq-term' }), status = statusOf(plugin, view), vt = res.terms.find((t) => t.path === view.path);
-  head(sec, 'Term', { note: status === 'Active' ? null : status.toLowerCase() });
+  head(sec, 'Term', { note: status === 'Active' ? null : String(status).toLowerCase() });
   if (terms.length > 1) {
     const pick = sec.createEl('select', { cls: 'dropdown hq-term-pick', attr: { 'aria-label': 'Term shown', 'data-hq-key': 'sem-select' } });
     for (const y of [...new Set(terms.map((t) => t.year))].reverse()) {
       const og = pick.createEl('optgroup', { attr: { label: String(y) } });
-      for (const t of terms.filter((x) => x.year === y).reverse()) { const s = statusOf(plugin, t); og.createEl('option', { value: t.path, text: `${t.code}${s === 'Active' ? '' : `, ${s.toLowerCase()}`}` }); }
+      for (const t of terms.filter((x) => x.year === y).reverse()) { const s = statusOf(plugin, t); og.createEl('option', { value: t.path, text: `${t.code}${s === 'Active' ? '' : `, ${String(s).toLowerCase()}`}` }); }
     }
     pick.value = view.path;
     pick.addEventListener('change', () => { store.set('view-term', pick.value); store.set('view-course', null); rerender(plugin); });
@@ -94,6 +94,8 @@ function shortCodes(courses) {
   return new Map(courses.map((c) => [c.path, String(c.fm.course_code || '').length > 5 && last(c) && n.get(last(c)) === 1 ? last(c) : c.fm.course_code || baseName(c.path)]));
 }
 const dayName = (d, weekday) => fmtDate(new Date(2023, 0, 1 + d), { weekday }); // January 1, 2023 was a Sunday
+// A weekday when that is enough to go by, the date when it is a week or more away
+const dayOrDate = (d, w = 'long') => fmtDate(d, HQCore.dayDiff(d, new Date()) < 7 ? { weekday: w } : { month: w, day: 'numeric' });
 const joinAnd = (l) => (l.length < 2 ? l.join('') : `${l.slice(0, -1).join(', ')} and ${l[l.length - 1]}`);
 // "Tue and Thu 9:30 to 11:00, Room A102"
 function meetingText(meetings) {
@@ -113,7 +115,7 @@ function weekTable(plugin, parent, courses, view, active) {
   const next = view.path === (active && active.path) ? HQCore.nextClass(running, now, plugin.records.terms) : null;
   const h = head(sec, 'Week');
   const sync = () => { const old = view.path === (active && active.path) && fileIsOld(classSeries(plugin).list); sec.createEl('button', { cls: 'hq-link-btn hq-week-sync', text: old ? 'Update your calendar’s copy' : 'Reminders and sync' }).addEventListener('click', () => new ScheduleModal(plugin).open()); };
-  if (next) h.createSpan({ cls: 'hq-h-note hq-h-end', text: `next: ${(courses.find((x) => x.path === next.path) || { fm: {} }).fm.course_code || names.get(next.path)}, ${HQCore.ymd(next.date) === todayStr() ? '' : fmtDate(next.date, { weekday: 'short' }) + ' '}${clockShort(next.start)}` });
+  if (next) h.createSpan({ cls: 'hq-h-note hq-h-end', text: `next: ${(courses.find((x) => x.path === next.path) || { fm: {} }).fm.course_code || names.get(next.path)}, ${HQCore.ymd(next.date) === todayStr() ? '' : dayOrDate(next.date, 'short') + ' '}${clockShort(next.start)}` });
   const days = [1, 2, 3, 4, 5]; if (all.some((m) => m.day === 6 || m.day === 0)) days.push(6); if (all.some((m) => m.day === 0)) { if ((CFG.weekStart || 0) === 0) days.unshift(0); else days.push(0); }
   const from = Math.floor(Math.min(...all.map((m) => m.start)) / 60), to = Math.ceil(Math.max(...all.map((m) => m.end)) / 60), hours = to - from;
   const tt = sec.createDiv({ cls: 'hq-tt' }); tt.style.setProperty('--hq-hours', String(hours));

@@ -634,8 +634,14 @@ function parseMeetings(v) {
   meetings.sort((a, b) => ((a.day + 6) % 7) - ((b.day + 6) % 7) || a.start - b.start);
   return { meetings, problems };
 }
+// A term's days without classes: "2026-12-19 to 2027-01-04" for a break, one date for a holiday. An entry with a date
+// that does not exist is not read at all, since half a break would be wrong without a word. The longest comes first.
+function breaksOf(v) {
+  return listOf(v).flatMap((x) => x.split(/[,;]/)).map((x) => { const all = x.match(/\d{4}-\d{1,2}-\d{1,2}/g) || [], ok = all.filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && parseDate(d)); return ok.length === all.length ? ok.sort() : []; }).filter((d) => d.length).map((d) => ({ from: d[0], to: d[d.length - 1] })).sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : a.to > b.to ? -1 : 1));
+}
+const breakOn = (fm, day) => (fm ? breaksOf(fm.breaks).find((b) => day >= b.from && day <= b.to) || null : null);
 // Classes on one date, for courses that are running then
-// `all` also gives the ones called off that day, marked `off`
+// `all` also gives the ones called off that day, marked `off`, with the term's `rest` when it is a break or a holiday
 function classesOn(courses, date, terms, all) {
   const day = startOfDay(date), byPath = new Map((terms || []).map((t) => [t.path, t.fm])), out = [];
   for (const c of courses) {
@@ -646,15 +652,15 @@ function classesOn(courses, date, terms, all) {
       if ((s && day < s) || (e && day > e)) continue;
       if (!s && !e && ['Completed', 'Planned'].includes(t.status)) continue;
     }
-    const off = dateList(c.fm.no_class).includes(ymd(day)); if (off && !all) continue;
-    for (const m of parseMeetings(c.fm.class_times).meetings) if (m.day === day.getDay()) out.push({ ...(off ? { off } : {}), path: c.path, code: c.fm.course_code || '', start: m.start, end: m.end, room: m.room });
+    const rest = t ? breakOn(t, ymd(day)) : null, off = !!rest || dateList(c.fm.no_class).includes(ymd(day)); if (off && !all) continue;
+    for (const m of parseMeetings(c.fm.class_times).meetings) if (m.day === day.getDay()) out.push({ ...(off ? { off, rest } : {}), path: c.path, code: c.fm.course_code || '', start: m.start, end: m.end, room: m.room });
   }
   return out.sort((a, b) => a.start - b.start || a.end - b.end);
 }
-// The next class to start, looking up to a week ahead
+// The next class to start, looking far enough ahead to see past a break
 function nextClass(courses, now, terms) {
   const mins = now.getHours() * 60 + now.getMinutes();
-  for (let i = 0; i <= 7; i++) {
+  for (let i = 0; i <= 45; i++) {
     const d = addDays(startOfDay(now), i), hit = classesOn(courses, d, terms).find((c) => i > 0 || c.start > mins);
     if (hit) return Object.assign({ date: d }, hit);
   }
@@ -1075,7 +1081,7 @@ function degreeProgress(o) {
 const HQCore = {
   MARK_EFFECTS, COMMON_MARKS, RETAKES, sameMeasure, markFor, parseMarks, formatMark, cutoffProblems, scaleProblems, componentMath, cleanDegree,
   PROFILE_FORMAT, profileFromSettings, settingsFromProfile, gradesLost, parseWeights, degreeProgress,
-  DAY_NAMES, clockText, formatMeeting, parseMeetings, classesOn, dateList, nextClass, absenceInfo, ALLOWANCE_EVERY, dailyMoney, missedDue, paymentDues, lastLogged, repeatExpenses,
+  DAY_NAMES, clockText, formatMeeting, parseMeetings, classesOn, dateList, breaksOf, breakOn, nextClass, absenceInfo, ALLOWANCE_EVERY, dailyMoney, missedDue, paymentDues, lastLogged, repeatExpenses,
   isScored, NOTE_VERSION, noteFromSettings, settingsFromNote, gradingKey, gradingCheck, gradesFit, handEdits, isConflictCopy,
   computeAll, defaultConfig, GRADING_PRESETS, parseCutoffs, formatCutoffs, cutoffsFor, gradeFor, gradeValue, hasCutoffs, isFailing, honorsFor,
   parseDate, ymd, ym, daysBetween, dayDiff, addMonths, monthsBetween, nextDue, txnDerived, plainMoney,
@@ -1661,7 +1667,7 @@ const PAGES = {
  "Finance/Reports.md": "---\ncssclasses: [hq-page, hq-fin, wide]\n---\n```tracker\nheader\ntitle: Reports\nsubtitle: Month by month: what came in, what went out, and where it went\n```\n\n```tracker\nreport-summary\n```\n\n```tracker\ncategory-trend\n```\n\n```tracker\ncashflow-chart\n```\n\n```tracker\ncashflow\n```\n",
  "Finance/Savings Goals.md": "---\ncssclasses: [hq-page, hq-fin, wide]\n---\n```tracker\nheader\ntitle: Savings goals\nsubtitle: Money set aside stays in its account but is not free to spend\nactions: goal, transaction\n```\n\n```tracker\ngoals\n```\n",
  "Finance/Transactions.md": "---\ncssclasses: [hq-page, hq-fin, wide]\n---\n```tracker\nheader\ntitle: Transactions\nsubtitle: Search, filter, or click one to edit\nactions: transaction\n```\n\n```tracker\ntxn-history\n```\n\n> [!summary]- Every transaction as a table\n> ![[Transactions.base#All transactions]]\n",
- "Guide.md": "---\ncssclasses: [hq-page]\n---\n```tracker\nheader\ntitle: Guide\n```\n\n## Getting started\n1. Setup asks how your school grades, then for one course. Add what makes up the grade and one score, and you see where you stand.\n2. On **Courses**, use **Add course** for the rest. Setup makes your current term; use **New term** when the next one starts.\n3. Type scores as they come back. Work you have finished but have no score for is listed under **Waiting for a score**.\n4. For money, start with **Money → Accounts → Add account**, then **Money → Budget → Add category** for what you spend on.\n\nTo look around first, run **Launo Grade Tracker: Load sample data** from the command palette. **Remove sample data** moves only the sample notes to the trash.\n\n## How grades are worked out\n- **Earned, still open, missed:** the grade bar on a course. Earned is what your scores have secured, still open is what unscored work can add, and missed can't come back. A blank score never counts as zero, and neither does one that isn't a plain number, such as `88/100`.\n- **So far:** your average on scored work, weighted and scaled to 100%. It assumes the rest goes the same way, so early in a term it can move a lot.\n- **Parts of the grade:** quizzes, exams and so on, each with a weight. Items in a part count equally. Under **Edit weights**, **Total items** is how many there will be in all, and **Drop lowest** leaves out the lowest scores, as your syllabus says.\n- **Grade minimums:** the lowest percentage for each grade. Type the ones in your syllabus in **Edit course**. Courses without their own use the usual minimums in Settings. No grade is shown where the minimums can't decide it.\n- **Official:** the grade your school records. It replaces the calculated one. When a term ends, **Enter final grades** takes them all in one form.\n- **Term average** (GPA, GWA, QPI or whatever you call it): grade points × units, divided by graded units. Withdrawals leave a course out entirely.\n- **Marks that aren't grades:** incomplete, pass, credit and audit already work. Add your school's own in **Settings → Other marks**.\n- **Estimates** for work not yet returned live in `Academics/Grade estimates.json`. They're never copied into your notes, and they're ignored once a real score is recorded.\n\n## Your degree\n**Progress** is linked from Courses once you have two courses or a finished one. It shows your overall average and how much of your degree is done.\n- Press **Edit** there to add what your degree requires and what you finished before you started tracking, from your transcript.\n- A course counts in the overall average once it has an official grade, or once it or its term is completed. Without an official grade, the calculated one is used. The line under it says what it becomes if this term's grades stay as they are.\n- Retaking a course? Turn on **This is a retake** in **Edit course**, which appears when another course has the same code, and say in **Edit** which attempts your school counts.\n- Honors come from the numbers you add in Settings, for one term or the whole degree. They go by average alone; your school may have other rules.\n- All of it is unofficial. Your registrar's record is the one that counts.\n\n## Notes for a course\nAny note that links to a course is listed on it, the ones you haven't reviewed first. Use **New note** or **Link a note**. **Mark reviewed** writes the date in the note's `reviewed` property.\n\n## Sharing your school's setup\n**Settings → Copy my school's setup** copies your grading scale, honors and term names as text. A classmate pastes it under **Use a school setup**. It never holds courses, grades or money.\n\n## Classes and absences\n- Add class times when you add a course, or later in **Edit course**. Its classes then repeat on the Calendar, in your week on Courses and under today's classes on Home, from the first to the last day of the term. Absences show on the course after that.\n- **Reminders** come 10 minutes before each class while Obsidian is open. Change the time or turn them off with **Reminders and sync**, beside your week. To mute one course, use **Edit course**.\n- **No class on a holiday?** Pick the day on the Calendar, open the menu beside the class and choose **No class this day**. It gets no reminder.\n- **Google or Apple Calendar:** **Reminders and sync** can copy your classes there, so your phone reminds you with Obsidian closed. The copy doesn't follow later changes: when it's out of date, the link beside your week says so, and you replace it with a new one.\n- **Mark absent** adds today to a course, and **Another date** adds any other day. The limit is the one you type; nothing is assumed about your school's rule.\n\n## Money\n- **Balance:** starting balance + income + refunds − expenses + transfers in − transfers out, plus or minus balance adjustments.\n- **Not set aside:** balance minus the money in savings goals. Money owed to you is kept apart.\n- **Transfers** between your own accounts are never income or spending.\n- **Balance adjustments** (a category of kind Adjustment) correct an account to match its app. They're never income, spending or budget.\n- **Check balance** on Accounts compares an account with what your bank or e-wallet app shows. It changes no balance. Don't store passwords, PINs or card numbers in this vault.\n- **Bills** roll their next due date forward from the first due date and how often they repeat. **Mark paid** logs a normal expense. A repeating bill you missed shows as overdue until halfway to the next one, then the tracker assumes you settled it and stops counting it.\n- **A day until your next allowance:** the money not set aside, minus unpaid bills due before that date, divided by the days left, counting today. Without a date there is no daily figure.\n- **Budget** has its own daily figure: what is left of this month's limits, divided by the days left in the month.\n\n## Dates and the calendar\n- To type a to-do in the Inbox yourself, start a line with `- [ ]`. For a date, end it with `due` and the date, such as `due 2030-03-10`.\n- Items with a date show on the Calendar: class work, exams, to-dos from the Inbox with a due date, and each bill at its next due date.\n- Days left and due status are worked out when a page is shown and aren't saved. A few saved figures do move with the date, such as a bill's next due date and this month's spending.\n- Pasting scores reads dates as set in Settings; `2030-03-04` always works.\n\n## More than one device\nYour grading system, terms and currency are kept in `Student Tracker settings.md`, so every device works out the same grades. You don't need to edit it. If it is deleted, can't be read, doesn't match your grades, or has its grading part edited by hand, the tracker stops updating calculated grades and balances and tells you what to do. What you type is still saved. Keep the plugin at the same version on every device.\n\n## Your data\nEvery record is a Markdown note with properties in `Academics/Data` and `Finance/Data`. The plugin writes calculated properties (grades, balances) and updates them when their inputs change; edit the inputs, not those. **Export all data as CSV** writes one file per table to `System/Exports`.\n",
+ "Guide.md": "---\ncssclasses: [hq-page]\n---\n```tracker\nheader\ntitle: Guide\n```\n\n## Getting started\n1. Setup asks how your school grades, then for one course. Add what makes up the grade and one score, and you see where you stand.\n2. On **Courses**, use **Add course** for the rest. Setup makes your current term; use **New term** when the next one starts.\n3. Type scores as they come back. Work you have finished but have no score for is listed under **Waiting for a score**.\n4. For money, start with **Money → Accounts → Add account**, then **Money → Budget → Add category** for what you spend on.\n\nTo look around first, run **Launo Grade Tracker: Load sample data** from the command palette. **Remove sample data** moves only the sample notes to the trash.\n\n## How grades are worked out\n- **Earned, still open, missed:** the grade bar on a course. Earned is what your scores have secured, still open is what unscored work can add, and missed can't come back. A blank score never counts as zero, and neither does one that isn't a plain number, such as `88/100`.\n- **So far:** your average on scored work, weighted and scaled to 100%. It assumes the rest goes the same way, so early in a term it can move a lot.\n- **Parts of the grade:** quizzes, exams and so on, each with a weight. Items in a part count equally. Under **Edit weights**, **Total items** is how many there will be in all, and **Drop lowest** leaves out the lowest scores, as your syllabus says.\n- **Grade minimums:** the lowest percentage for each grade. Type the ones in your syllabus in **Edit course**. Courses without their own use the usual minimums in Settings. No grade is shown where the minimums can't decide it.\n- **Official:** the grade your school records. It replaces the calculated one. When a term ends, **Enter final grades** takes them all in one form.\n- **Term average** (GPA, GWA, QPI or whatever you call it): grade points × units, divided by graded units. Withdrawals leave a course out entirely.\n- **Marks that aren't grades:** incomplete, pass, credit and audit already work. Add your school's own in **Settings → Other marks**.\n- **Estimates** for work not yet returned live in `Academics/Grade estimates.json`. They're never copied into your notes, and they're ignored once a real score is recorded.\n\n## Your degree\n**Progress** is linked from Courses once you have two courses or a finished one. It shows your overall average and how much of your degree is done.\n- Press **Edit** there to add what your degree requires and what you finished before you started tracking, from your transcript.\n- A course counts in the overall average once it has an official grade, or once it or its term is completed. Without an official grade, the calculated one is used. The line under it says what it becomes if this term's grades stay as they are.\n- Retaking a course? Turn on **This is a retake** in **Edit course**, which appears when another course has the same code, and say in **Edit** which attempts your school counts.\n- Honors come from the numbers you add in Settings, for one term or the whole degree. They go by average alone; your school may have other rules.\n- All of it is unofficial. Your registrar's record is the one that counts.\n\n## Notes for a course\nAny note that links to a course is listed on it, the ones you haven't reviewed first. Use **New note** or **Link a note**. **Mark reviewed** writes the date in the note's `reviewed` property.\n\n## Sharing your school's setup\n**Settings → Copy my school's setup** copies your grading scale, honors and term names as text. A classmate pastes it under **Use a school setup**. It never holds courses, grades or money.\n\n## Classes and absences\n- Add class times when you add a course, or later in **Edit course**. Its classes then repeat on the Calendar, in your week on Courses and under today's classes on Home, from the first to the last day of the term. Absences show on the course after that.\n- **Reminders** come 10 minutes before each class while Obsidian is open. Change the time or turn them off with **Reminders and sync**, beside your week. To mute one course, use **Edit course**.\n- **Breaks and holidays** go on the term: open **Edit term** on Courses and choose **Add a break**. For one day off, pick the day on the Calendar and choose **No classes this day**. To cancel one class, or when only one course meets that day, use the menu beside it and choose **No class this day**. None of these days get reminders.\n- **Google or Apple Calendar:** **Reminders and sync** makes a calendar file of your classes to import there. If that calendar is also on your phone, it can remind you with Obsidian closed. Apple Calendar uses the reminders in the file; Google uses its own, so set them there. The copy doesn't follow later changes: when it's out of date, the link beside your week says so, and you replace it with a new one.\n- **Mark absent** adds today to a course, and **Another date** adds any other day. The limit is the one you type; nothing is assumed about your school's rule.\n\n## Money\n- **Balance:** starting balance + income + refunds − expenses + transfers in − transfers out, plus or minus balance adjustments.\n- **Not set aside:** balance minus the money in savings goals. Money owed to you is kept apart.\n- **Transfers** between your own accounts are never income or spending.\n- **Balance adjustments** (a category of kind Adjustment) correct an account to match its app. They're never income, spending or budget.\n- **Check balance** on Accounts compares an account with what your bank or e-wallet app shows. It changes no balance. Don't store passwords, PINs or card numbers in this vault.\n- **Bills** roll their next due date forward from the first due date and how often they repeat. **Mark paid** logs a normal expense. A repeating bill you missed shows as overdue until halfway to the next one, then the tracker assumes you settled it and stops counting it.\n- **A day until your next allowance:** the money not set aside, minus unpaid bills due before that date, divided by the days left, counting today. Without a date there is no daily figure.\n- **Budget** has its own daily figure: what is left of this month's limits, divided by the days left in the month.\n\n## Dates and the calendar\n- To type a to-do in the Inbox yourself, start a line with `- [ ]`. For a date, end it with `due` and the date, such as `due 2030-03-10`.\n- Items with a date show on the Calendar: class work, exams, to-dos from the Inbox with a due date, and each bill at its next due date.\n- Days left and due status are worked out when a page is shown and aren't saved. A few saved figures do move with the date, such as a bill's next due date and this month's spending.\n- Pasting scores reads dates as set in Settings; `2030-03-04` always works.\n\n## More than one device\nYour grading system, terms and currency are kept in `Student Tracker settings.md`, so every device works out the same grades. You don't need to edit it. If it is deleted, can't be read, doesn't match your grades, or has its grading part edited by hand, the tracker stops updating calculated grades and balances and tells you what to do. What you type is still saved. Keep the plugin at the same version on every device.\n\n## Your data\nEvery record is a Markdown note with properties in `Academics/Data` and `Finance/Data`. The plugin writes calculated properties (grades, balances) and updates them when their inputs change; edit the inputs, not those. **Export all data as CSV** writes one file per table to `System/Exports`.\n",
  "Home.md": "---\ncssclasses: [hq-page, wide, hq-home-page]\n---\n```tracker\nheader\ntitle: {status}\nactions: expense, task\nbuttons: split\n```\n\n```tracker\nhome\n```\n",
  "Inbox.md": "---\ncssclasses: [hq-page, hq-editable]\n---\n```tracker\nheader\ntitle: Inbox\nsubtitle: Personal to-dos. Graded work goes in Add task\nactions: task\n```\nAdd to-dos on Tasks and they show up here. The Guide says how to type them yourself.\n\n\n",
  "Review.md": "---\ncssclasses: [hq-page, wide]\n---\n```tracker\nheader\ntitle: Review\nsubtitle: Things that need a decision\n```\n\n```tracker\nreview\n```\n"
@@ -3096,9 +3102,12 @@ class TermModal extends Modal {
       if (last && last.start) { start = last.start; idx = last.idx + 1; if (last.idx === 99 || idx >= CFG.termPeriods.length) { idx = 0; start = last.start + 1; } }
       this.v = { start, key: String(idx), active: termOver(plugin), start_date: '', end_date: '' };
     }
+    // Each row remembers the text it came from, so only what is changed here is written
+    this.v.breaks = [].concat((rec && rec.fm.breaks) || []).flatMap(offParts).flatMap((src) => HQCore.breaksOf(src).map((b) => ({ from: b.from, to: b.to === b.from ? '' : b.to, src, was: breakLine(b) })));
+    this.had = [...this.v.breaks];
   }
-  onOpen() { modalBase(this, this.rec ? `Term ${this.rec.fm.term}` : 'New term'); this.draw(); }
-  draw() {
+  onOpen() { modalBase(this, this.rec ? `Term ${this.rec.fm.term}` : 'New term'); this.draw(true); }
+  draw(first) {
     const c = this.contentEl; c.empty(); const v = this.v;
     if (this.rec) {
       const t = termInfo(this.plugin, this.rec);
@@ -3106,13 +3115,20 @@ class TermModal extends Modal {
       new Setting(c).setName('Status').setDesc('Home and Courses follow the term marked Active. Archived terms keep every record and grade.').addDropdown((d) => { TERM_STATUS.forEach((s) => d.addOption(s, s)); d.setValue(v.status).onChange((s) => (v.status = s)); });
     } else {
       if (this.hint) c.createDiv({ cls: 'hq-form-hint', text: this.hint });
-      new Setting(c).setName('School year').setDesc(CFG.yearSpans ? `The year it starts, e.g. ${new Date().getFullYear()}` : 'The year').addText((x) => { x.inputEl.type = 'number'; x.setValue(String(v.start)).onChange((s) => { v.start = s; this.preview(); }); window.setTimeout(() => x.inputEl.focus(), 30); });
+      new Setting(c).setName('School year').setDesc(CFG.yearSpans ? `The year it starts, e.g. ${new Date().getFullYear()}` : 'The year').addText((x) => { x.inputEl.type = 'number'; x.setValue(String(v.start)).onChange((s) => { v.start = s; this.preview(); }); if (first) window.setTimeout(() => x.inputEl.focus(), 30); });
       new Setting(c).setName('Period').addDropdown((d) => { CFG.termPeriods.forEach((p, i) => d.addOption(String(i), p)); if (CFG.termPeriods.length > 1) d.addOption('year', 'Every period in that school year'); d.setValue(v.key).onChange((s) => { v.key = s; this.preview(); }); });
       new Setting(c).setName('Make this my current term').setDesc('Home and new tasks follow the current term. The one before it is marked completed.').addToggle((t) => t.setValue(v.active).onChange((b) => (v.active = b)));
       this.pv = c.createDiv({ cls: 'hq-form-hint hq-preview' }); this.preview();
     }
     new Setting(c).setName('Classes start').addText((x) => { x.inputEl.type = 'date'; x.setValue(v.start_date).onChange((s) => (v.start_date = s)); });
     new Setting(c).setName('Classes end').addText((x) => { x.inputEl.type = 'date'; x.setValue(v.end_date).onChange((s) => (v.end_date = s)); });
+    const b = new Setting(c).setName('Breaks and holidays').setDesc('Days without classes, such as a semester break. They get no reminders. For one day, leave the second date empty.');
+    b.addButton((x) => { x.setButtonText(v.breaks.length ? 'Add another' : 'Add a break').onClick(() => { v.breaks.push({ from: '', to: '' }); this.draw(); const all = this.contentEl.querySelectorAll('.hq-break input'); if (all.length > 1) all[all.length - 2].focus(); }); if (x.buttonEl) { x.buttonEl.addClass('hq-textbtn'); x.buttonEl.addClass('hq-break-add'); } });
+    v.breaks.forEach((r, i) => {
+      const row = c.createDiv({ cls: 'hq-break' });
+      for (const [k, l] of [['from', 'First day off'], ['to', 'Last day off']]) { if (k === 'to') row.createSpan({ cls: 'hq-quiet', text: 'to' }); const x = row.createEl('input', { type: 'date', attr: { 'aria-label': `${l}, break ${i + 1}` } }); x.value = r[k]; x.addEventListener('input', () => { r[k] = x.value; }); }
+      iconBtn(row, 'x', `Remove break ${i + 1}`, () => { v.breaks.splice(i, 1); this.draw(); const l = this.contentEl.querySelectorAll('.hq-break button'), next = l[Math.min(i, l.length - 1)] || this.contentEl.querySelector('.hq-break-add'); if (next) next.focus(); });
+    });
     const courses = this.rec ? coursesIn(this.plugin, this.rec.path).length : 0;
     formFoot(this, c, this.rec ? 'Save term' : 'Create', this.rec && !courses ? { del: () => this.remove(), delLabel: 'Delete empty term' } : {});
   }
@@ -3130,9 +3146,23 @@ class TermModal extends Modal {
   async _save() {
     const P = this.plugin, v = this.v;
     if (v.start_date && v.end_date && v.end_date <= v.start_date) { refuse(this, 'Classes must end after they start.', 'Classes end'); return; }
+    const breaks = [];
+    for (const [i, r] of v.breaks.entries()) {
+      const field = (k) => `${k === 'from' ? 'First' : 'Last'} day off, break ${i + 1}`;
+      if (!r.from && !r.to) continue; if (!r.from) { refuse(this, 'Enter the first day of this break.', field('from')); return; }
+      if (r.to && r.to < r.from) { refuse(this, 'A break must end after it starts.', field('to')); return; }
+      if ((v.end_date && r.from > v.end_date) || (v.start_date && (r.to || r.from) < v.start_date)) { refuse(this, 'This break is outside the term.', field('from')); return; }
+      breaks.push({ line: breakLine({ from: r.from, to: r.to || r.from }), row: r });
+    }
+    // Rows left as they were are not written, and neither is a holiday that reached the note meanwhile
+    const kept = new Set(breaks.filter((b) => b.line === b.row.was).map((b) => b.row)), add = breaks.filter((b) => !kept.has(b.row)).map((b) => b.line), drop = this.had.filter((r) => !kept.has(r)).map((r) => r.src);
+    const saveBreaks = async (path) => {
+      if (!add.length && !drop.length) return; const f = fileOf(P, path); if (!f) throw new Error('that note is no longer there');
+      await P.app.fileManager.processFrontMatter(f, (fm) => { const now = dropParts([].concat(fm.breaks || []), drop); for (const a of add) if (!now.includes(a)) now.push(a); fm.breaks = now.length ? now.sort() : null; });
+    };
     if (this.rec) {
       if (v.status === 'Active') await demoteActive(P, this.rec.path);
-      await setFm(P, this.rec.path, { status: v.status, start: v.start_date || null, end: v.end_date || null });
+      await setFm(P, this.rec.path, { status: v.status, start: v.start_date || null, end: v.end_date || null }); await saveBreaks(this.rec.path);
       new Notice(`Saved ${this.rec.fm.term}`); this.close(); return;
     }
     const cs = this.codes();
@@ -3142,7 +3172,7 @@ class TermModal extends Modal {
     let firstPath = null;
     for (const [i, x] of cs.entries()) {
       const f = await createTerm(P, Number(v.start), x.idx, v.active && i === 0, { start: i === 0 ? v.start_date || null : null, end: i === 0 ? v.end_date || null : null });
-      if (!firstPath) firstPath = f.path;
+      if (!firstPath) { firstPath = f.path; await saveBreaks(f.path); }
     }
     store.set('view-term', firstPath); store.set('view-course', null);
     new Notice(`Created ${cs.map((x) => x.name).join(', ')}`); this.close();
@@ -3436,11 +3466,15 @@ async function exportCSV(plugin, keys, opt = {}) {
   const dir = 'System/Exports';
   if (!plugin.app.vault.getAbstractFileByPath(dir)) await plugin.app.vault.createFolder(dir);
   const esc = (v) => { if (v === null || v === undefined) return ''; if (Array.isArray(v)) v = v.map((x) => linkLabel(x) || x).join('; '); else if (typeof v === 'string' && /^\[\[/.test(v)) v = linkLabel(v); const s = String(v); return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+  // A link keeps the name its note had when it was written, so the name it has now is looked up
+  const names = new Map(); for (const [k, key] of Object.entries({ courses: 'course_code', components: 'component', terms: 'term', accounts: 'account', categories: 'category', goals: 'goal' })) for (const r of R[k]) if (r.fm[key]) names.set(r.path, String(r.fm[key]));
+  const linkKeys = ['course', 'component', 'term', 'account', 'to_account', 'category', 'savings_goal', 'pay_from', 'budget_category'];
+  const cell = (r, c) => { if (c === 'file') return baseName(r.path); const v = r.fm[c]; if (!linkKeys.includes(c) || !/\[\[/.test(String([].concat(v || [])[0] || ''))) return v; return [].concat(v).map((x) => { const t = linkTarget(x), d = t && mc.getFirstLinkpathDest(t, r.path); return (d && names.get(d.path)) || linkLabel(x) || x; }); };
   const made = [];
   for (const k of keys) {
     const rows = R[k].filter((r) => !opt.only || opt.only.has(r.path)).map((r) => ({ path: r.path, fm: (mc.getFileCache(r.file) || {}).frontmatter || {} }));
     const cols = ['file']; for (const r of rows) for (const c of Object.keys(r.fm)) if (!cols.includes(c) && c !== 'position') cols.push(c);
-    const csv = [cols.join(','), ...rows.map((r) => cols.map((c) => esc(c === 'file' ? baseName(r.path) : r.fm[c])).join(','))].join('\n') + '\n';
+    const csv = [cols.join(','), ...rows.map((r) => cols.map((c) => esc(cell(r, c))).join(','))].join('\n') + '\n';
     // Two filtered exports on one day are two different lists, so the second gets its own name
     let p = normalizePath(`${dir}/${CSV_NAMES[k]} ${todayStr()}${opt.suffix || ''}.csv`), i = 2;
     while (opt.only && plugin.app.vault.getAbstractFileByPath(p)) p = normalizePath(`${dir}/${CSV_NAMES[k]} ${todayStr()}${opt.suffix || ''} (${i++}).csv`);
@@ -3609,7 +3643,7 @@ function todayClasses(plugin, side) {
     }
     if (!list.length) {
       const n = HQCore.nextClass(mine, now, R.terms);
-      sec.createDiv({ cls: 'hq-quiet', text: `No classes today.${n ? ` Next is ${n.code}, ${fmtDate(n.date, { weekday: 'long' })} at ${clock(n.start)}.` : ''}` });
+      sec.createDiv({ cls: 'hq-quiet', text: `No classes today.${n ? ` Next is ${n.code}, ${dayOrDate(n.date)} at ${clock(n.start)}.` : ''}` });
     }
   };
   draw();
@@ -4859,7 +4893,7 @@ class TxnEditModal extends TransactionModal {
     const foot = this.contentEl.querySelector('.hq-form-foot'); if (!foot) return;
     foot.empty(); formMsg(this, foot);
     const del = foot.createEl('button', { text: 'Delete', cls: 'hq-danger-link' });
-    del.addEventListener('click', () => { this.close(); new ConfirmModal(this.plugin, { title: 'Delete this transaction?', danger: true, confirm: 'Delete', body: `${this.rec.fm.type} ${fmtMoney(Number(this.rec.fm.amount) || 0)} on ${this.rec.fm.date}: ${this.rec.fm.description || ''}. Balances recalculate without it.`, note: 'Recoverable from the trash', run: async () => { await trash(this.plugin, [this.rec.path]); new Notice('Transaction moved to the trash'); } }).open(); });
+    del.addEventListener('click', () => { if (askDeleteTxn(this.plugin, this.rec)) this.close(); });
     foot.createSpan({ cls: 'hq-faint hq-kbd', text: '⌘↵ to save' });
     foot.createEl('button', { text: 'Log again' , attr: { title: 'The same transaction, dated today' } }).addEventListener('click', () => { this.close(); copyTxn(this.plugin, this.rec); });
     foot.createEl('button', { text: 'Save changes', cls: 'mod-cta' }).addEventListener('click', () => this.save(false));
@@ -4993,12 +5027,24 @@ class PrefilledTxnModal extends TransactionModal {
 function copyTxn(plugin, t) {
   new PrefilledTxnModal(plugin, { type: t.fm.type || 'Expense', amount: blank(t.fm.amount) ? '' : String(t.fm.amount), description: t.fm.description || '', account: first(t.fm.account), to_account: first(t.fm.to_account), category: first(t.fm.category), savings_goal: first(t.fm.savings_goal), notes: '' }, 'Log again').open();
 }
+// Deleting a deposit whose money was already taken out would leave the goal below zero
+function goalShort(plugin, t) {
+  const g = first(t.fm.savings_goal); if (!g || !plugin.records.goals.some((x) => x.path === g)) return null;
+  const net = (l) => l.map(HQCore.txnDerived).reduce((a, x) => a + x.savingsNet, 0), all = plugin.records.transactions.filter((x) => first(x.fm.savings_goal) === g), left = net(all.filter((x) => x.path !== t.path));
+  return left < -0.004 && left < net(all) - 0.004 ? { name: linkedName(plugin, t, 'savings_goal') || 'its goal', by: -left } : null;
+}
+function askDeleteTxn(plugin, t) {
+  const s = goalShort(plugin, t), what = t.fm.description || 'transaction';
+  if (s) { new Notice(`${what} has to stay for now: ${money(s.by)} of it was already taken out of ${s.name}. Delete or lower that withdrawal first.`, 9000); return false; }
+  new ConfirmModal(plugin, { title: 'Delete this transaction?', danger: true, confirm: 'Delete', body: `${t.fm.type || ''} ${fmtMoney(Number(t.fm.amount) || 0)} on ${t.fm.date || 'no date'}: ${t.fm.description || ''}. Balances recalculate without it.`, note: 'Recoverable from the trash', run: async () => { await trash(plugin, [t.path]); toast(`Deleted ${what}; balances recalculated`); } }).open();
+  return true;
+}
 function txnMenu(plugin, t, m) {
   menuItem(m, 'Edit…', 'pencil', () => new TxnEditModal(plugin, t).open());
   menuItem(m, 'Log again today…', 'copy', () => copyTxn(plugin, t));
   menuItem(m, 'Open note', 'file-text', () => plugin.open(t.path));
   m.addSeparator();
-  menuItem(m, 'Delete…', 'trash-2', () => new ConfirmModal(plugin, { title: 'Delete this transaction?', danger: true, confirm: 'Delete', body: `${t.fm.type || ''} ${fmtMoney(Number(t.fm.amount) || 0)} on ${t.fm.date || 'no date'}: ${t.fm.description || ''}. Balances recalculate without it.`, note: 'Recoverable from the trash', run: async () => { await trash(plugin, [t.path]); toast(`Deleted ${t.fm.description || 'transaction'}; balances recalculated`); } }).open(), { warning: true });
+  menuItem(m, 'Delete…', 'trash-2', () => askDeleteTxn(plugin, t), { warning: true });
 }
 
 // ---------- bills ----------
@@ -5407,12 +5453,12 @@ RENDER['acad-manager'] = function (el, plugin, res) {
 // Which term is shown, and what can be done with it
 function termTools(plugin, res, parent, terms, view, active) {
   const sec = parent.createEl('section', { cls: 'hq-group hq-term' }), status = statusOf(plugin, view), vt = res.terms.find((t) => t.path === view.path);
-  head(sec, 'Term', { note: status === 'Active' ? null : status.toLowerCase() });
+  head(sec, 'Term', { note: status === 'Active' ? null : String(status).toLowerCase() });
   if (terms.length > 1) {
     const pick = sec.createEl('select', { cls: 'dropdown hq-term-pick', attr: { 'aria-label': 'Term shown', 'data-hq-key': 'sem-select' } });
     for (const y of [...new Set(terms.map((t) => t.year))].reverse()) {
       const og = pick.createEl('optgroup', { attr: { label: String(y) } });
-      for (const t of terms.filter((x) => x.year === y).reverse()) { const s = statusOf(plugin, t); og.createEl('option', { value: t.path, text: `${t.code}${s === 'Active' ? '' : `, ${s.toLowerCase()}`}` }); }
+      for (const t of terms.filter((x) => x.year === y).reverse()) { const s = statusOf(plugin, t); og.createEl('option', { value: t.path, text: `${t.code}${s === 'Active' ? '' : `, ${String(s).toLowerCase()}`}` }); }
     }
     pick.value = view.path;
     pick.addEventListener('change', () => { store.set('view-term', pick.value); store.set('view-course', null); rerender(plugin); });
@@ -5439,6 +5485,8 @@ function shortCodes(courses) {
   return new Map(courses.map((c) => [c.path, String(c.fm.course_code || '').length > 5 && last(c) && n.get(last(c)) === 1 ? last(c) : c.fm.course_code || baseName(c.path)]));
 }
 const dayName = (d, weekday) => fmtDate(new Date(2023, 0, 1 + d), { weekday }); // January 1, 2023 was a Sunday
+// A weekday when that is enough to go by, the date when it is a week or more away
+const dayOrDate = (d, w = 'long') => fmtDate(d, HQCore.dayDiff(d, new Date()) < 7 ? { weekday: w } : { month: w, day: 'numeric' });
 const joinAnd = (l) => (l.length < 2 ? l.join('') : `${l.slice(0, -1).join(', ')} and ${l[l.length - 1]}`);
 // "Tue and Thu 9:30 to 11:00, Room A102"
 function meetingText(meetings) {
@@ -5458,7 +5506,7 @@ function weekTable(plugin, parent, courses, view, active) {
   const next = view.path === (active && active.path) ? HQCore.nextClass(running, now, plugin.records.terms) : null;
   const h = head(sec, 'Week');
   const sync = () => { const old = view.path === (active && active.path) && fileIsOld(classSeries(plugin).list); sec.createEl('button', { cls: 'hq-link-btn hq-week-sync', text: old ? 'Update your calendar’s copy' : 'Reminders and sync' }).addEventListener('click', () => new ScheduleModal(plugin).open()); };
-  if (next) h.createSpan({ cls: 'hq-h-note hq-h-end', text: `next: ${(courses.find((x) => x.path === next.path) || { fm: {} }).fm.course_code || names.get(next.path)}, ${HQCore.ymd(next.date) === todayStr() ? '' : fmtDate(next.date, { weekday: 'short' }) + ' '}${clockShort(next.start)}` });
+  if (next) h.createSpan({ cls: 'hq-h-note hq-h-end', text: `next: ${(courses.find((x) => x.path === next.path) || { fm: {} }).fm.course_code || names.get(next.path)}, ${HQCore.ymd(next.date) === todayStr() ? '' : dayOrDate(next.date, 'short') + ' '}${clockShort(next.start)}` });
   const days = [1, 2, 3, 4, 5]; if (all.some((m) => m.day === 6 || m.day === 0)) days.push(6); if (all.some((m) => m.day === 0)) { if ((CFG.weekStart || 0) === 0) days.unshift(0); else days.push(0); }
   const from = Math.floor(Math.min(...all.map((m) => m.start)) / 60), to = Math.ceil(Math.max(...all.map((m) => m.end)) / 60), hours = to - from;
   const tt = sec.createDiv({ cls: 'hq-tt' }); tt.style.setProperty('--hq-hours', String(hours));
@@ -5945,15 +5993,20 @@ function dayPanel(plugin, res, box, d, items, today, go) {
   for (const c of classes) {
     const r = s.createDiv({ cls: 'hq-class has-more' + (c.off ? ' is-off' : '') }); r.createSpan({ cls: 'hq-class-at', text: clockShort(c.start) });
     const m = r.createDiv(), a = m.createEl('a', { href: '#' }); courseDot(a, c.code, c.path); a.addEventListener('click', (e) => { e.preventDefault(); openCourse(plugin, c.path); });
-    m.createDiv({ cls: 'hq-quiet', text: c.off ? 'No class this day' : [roomText(c.room), `until ${clockShort(c.end)}`].filter(Boolean).join(', ') });
+    m.createDiv({ cls: 'hq-quiet', text: c.rest && c.rest.from !== c.rest.to ? `Break until ${fmtDate(HQCore.parseDate(c.rest.to), { month: 'short', day: 'numeric' })}` : c.off ? 'No class this day' : [roomText(c.room), `until ${clockShort(c.end)}`].filter(Boolean).join(', ') });
     const rec = R.courses.find((x) => x.path === c.path), menu = (x) => {
-      menuItem(x, c.off ? 'Class is on after all' : 'No class this day', c.off ? 'rotate-ccw' : 'calendar-x', () => setNoClass(plugin, c.path, key, !c.off));
+      // A day off for the whole term is changed for the whole term
+      if (c.rest) menuItem(x, 'Edit breaks and holidays…', 'pencil', () => new TermModal(plugin, R.terms.find((t) => t.path === courseTerm(rec))).open());
+      else menuItem(x, c.off ? 'Class is on after all' : 'No class this day', c.off ? 'rotate-ccw' : 'calendar-x', () => setNoClass(plugin, c.path, key, !c.off));
       menuItem(x, remindsFor(rec) ? `Mute reminders for ${c.code}` : `Remind me before ${c.code}`, remindsFor(rec) ? 'bell-off' : 'bell', () => setFmUndoable(plugin, c.path, { class_reminders: remindsFor(rec) ? false : null }, remindsFor(rec) ? `No reminders for ${c.code}` : `Reminders on for ${c.code}`));
       menuItem(x, 'Edit class times…', 'pencil', () => new CourseModal(plugin, { rec, focus: 'times' }).open());
     };
     moreButton(r, `More for ${c.code}`, menu); rowMenu(r, menu);
   }
-  s.createEl('button', { cls: 'hq-link-btn', text: 'Reminders and sync' }).addEventListener('click', () => new ScheduleModal(plugin).open());
+  const acts = s.createDiv({ cls: 'hq-links' }), on = classes.filter((c) => !c.off), day = classes.filter((c) => c.rest && c.rest.from === c.rest.to);
+  if (new Set(on.map((c) => c.path)).size > 1) acts.createEl('button', { cls: 'hq-link-btn', text: 'No classes this day' }).addEventListener('click', () => setDayOff(plugin, key, true, on));
+  else if (day.length) acts.createEl('button', { cls: 'hq-link-btn', text: 'Classes are on after all' }).addEventListener('click', () => setDayOff(plugin, key, false, day));
+  acts.createEl('button', { cls: 'hq-link-btn', text: 'Reminders and sync' }).addEventListener('click', () => new ScheduleModal(plugin).open());
 }
 
 // External calendar events from Full Calendar Remastered's in-memory cache (read-only).
@@ -6054,7 +6107,10 @@ function classSeries(plugin, now = new Date()) {
       const days = g.days.sort((a, b) => a - b), at = (n) => new Date(from.getFullYear(), from.getMonth(), from.getDate() + n);
       let n = 0; while (n < 7 && !days.includes(at(n).getDay())) n++;
       if (at(n) > to) continue;
-      const off = HQCore.dateList(c.fm.no_class).filter((x) => { const d = HQCore.parseDate(x); return d >= at(n) && d <= to && days.includes(d.getDay()); });
+      // Cancelled days and the term's breaks, as the dates this class would have met
+      const gone = new Set(HQCore.dateList(c.fm.no_class)), off = []; let met = 0;
+      for (let i = n; at(i) <= to && i < 800; i++) { const d = at(i), k = HQCore.ymd(d); if (!days.includes(d.getDay())) continue; if (gone.has(k) || HQCore.breakOn(t, k)) off.push(k); else met++; }
+      if (!met) continue;
       list.push({ path: c.path, code: String(c.fm.course_code || baseName(c.path)), title: String(c.fm.course_title || ''), room: g.room || String(c.fm.room || ''), days, start: g.start, end: g.end, first: HQCore.ymd(at(n)), last: HQCore.ymd(to), off, remind: remindsFor(c) });
     }
   }
@@ -6165,11 +6221,39 @@ async function setNoClass(plugin, path, day, off) {
   const put = async (gone) => {
     const f = fileOf(plugin, path); if (!f) throw new Error('that note is no longer there');
     await plugin.app.fileManager.processFrontMatter(f, (fm) => {
-      const was = HQCore.dateList(fm.no_class).filter((x) => x !== day), odd = [].concat(fm.no_class || []).filter((x) => !HQCore.dateList(x).length), now = [...(gone ? [...was, day].sort() : was), ...odd]; // anything unreadable is kept as typed
+      const was = HQCore.dateList(fm.no_class).filter((x) => x !== day), odd = oddDates(fm.no_class), now = [...(gone ? [...was, day].sort() : was), ...odd]; // anything unreadable is kept as typed
       fm.no_class = now.length ? now : null; });
   };
   try { await put(off); } catch (e) { new Notice('Could not save: ' + e.message); return; }
   toast(off ? `No ${c.fm.course_code} class on ${when}` : `${c.fm.course_code} meets on ${when}`, () => put(!off));
+}
+
+// What a note says that is not a date is left as typed
+const oddDates = (v) => [].concat(v || []).filter((x) => !HQCore.dateList(x).length), breakLine = (b) => (b.from === b.to ? b.from : `${b.from} to ${b.to}`);
+// A holiday or a suspension: every class of that day at once. It is kept on the term, so a course added later has it too.
+// "2026-03-10, midterm week" is two parts. A change takes out only the parts it is about, once each; the rest stays as typed.
+const offParts = (x) => (typeof x === 'string' ? x.split(/[,;]/).map((p) => p.trim()).filter(Boolean) : [x]);
+function dropParts(list, drops) {
+  const out = [...list];
+  for (const d of drops) { const i = out.findIndex((x) => offParts(x).includes(d)); if (i < 0) continue; const rest = offParts(out[i]); rest.splice(rest.indexOf(d), 1); out.splice(i, 1, ...rest); }
+  return out;
+}
+async function setDayOff(plugin, day, off, classes) {
+  const terms = new Set(), loose = new Set(), when = fmtDate(HQCore.parseDate(day), { month: 'long', day: 'numeric' });
+  for (const x of classes) { const c = plugin.records.courses.find((r) => r.path === x.path), t = c && courseTerm(c); if (t && fileOf(plugin, t)) terms.add(t); else if (c) loose.add(c.path); }
+  // Other entries stay exactly as they were typed, and Undo puts back what this one said
+  const taken = new Map(), only = (x) => { const b = HQCore.breaksOf(x); return b.length === 1 && b[0].from === day && b[0].to === day; };
+  const write = (path, key, gone) => {
+    const f = fileOf(plugin, path); if (!f) throw new Error('that note is no longer there');
+    return plugin.app.fileManager.processFrontMatter(f, (fm) => {
+      let list = [].concat(fm[key] || []); const same = list.flatMap(offParts).filter(only);
+      if (!gone) { taken.set(path, same); list = dropParts(list, same); } else if (!same.length) list = [...list, ...(taken.get(path) || [day])].sort();
+      fm[key] = list.length ? list : null;
+    });
+  };
+  const put = async (gone) => { for (const p of terms) await write(p, 'breaks', gone); for (const p of loose) await write(p, 'no_class', gone); };
+  try { await put(off); } catch (e) { new Notice('Could not save: ' + e.message); return; }
+  toast(off ? `No classes on ${when}` : `Classes are on again on ${when}`, () => put(!off));
 }
 
 // ---------- one place for reminders and other calendars ----------
@@ -6202,7 +6286,7 @@ function scheduleSettings(plugin, c, redraw) {
     const s = new Setting(c).setName('When does the term end?').setDesc(`${joinAnd(undated.map((x) => x.fm.course_code || baseName(x.path)))} can be added to another calendar once the term has dates.`);
     if (t) s.addButton((b) => b.setButtonText('Add term dates').onClick(() => new TermModal(plugin, t).open()));
   }
-  if (!n) { if (!undated.length) c.createDiv({ cls: 'hq-form-hint', text: 'Add class times to a course and they can be sent to Google or Apple Calendar from here.' }); if (!(G && G.on())) return; }
+  if (!n) { if (!undated.length) c.createDiv({ cls: 'hq-form-hint', text: plugin.records.courses.some((x) => inActiveTerm(plugin, x) && !/^(withdrawn|completed)$/i.test(String(x.fm.status || '')) && HQCore.parseMeetings(x.fm.class_times).meetings.length) ? 'There are no classes left to send: the term is over, or every class falls on a break.' : 'Add class times to a course and they can be sent to Google or Apple Calendar from here.' }); if (!(G && G.on())) return; }
 
   // Google: kept in step by itself where this build can connect, otherwise the file
   if (G && G.can()) {

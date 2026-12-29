@@ -77,7 +77,7 @@ function termRuler(plugin, res, parent, today) {
     .filter((o) => o.d && o.d >= c.start && o.d <= c.end).sort((a, b) => a.d - b.d);
   const ahead = items.filter((o) => o.d >= today && !o.t.fm.done);
   const max = Math.max(40, ...items.map((o) => o.w || 0)), weeks = Math.ceil(span / 7);
-  const el = parent.createDiv({ cls: 'hq-ruler' });
+  const el = answerBox(parent, 'hq-ruler');
   const plot = el.createDiv({ cls: 'hq-ruler-plot', attr: { role: 'img', 'aria-label': `Your term: ${plural(items.length, 'graded item')} over ${plural(weeks, 'week')}, ${ahead.length} still ahead${ahead.length ? `. Next: ${ahead.slice(0, 3).map((o) => `${titleOf(o.t)}, ${fmtDate(o.d, { month: 'short', day: 'numeric' })}`).join('; ')}` : ''}` } });
   // Work due the same day stands side by side, centred on that day and never past the end of the term
   const onDay = new Map(), dayCount = new Map(); for (const o of items) dayCount.set(+o.d, (dayCount.get(+o.d) || 0) + 1);
@@ -124,7 +124,7 @@ function todayClasses(plugin, side) {
     const next = list.find((c) => c.start > m);
     for (const c of list) {
       const over = c.end <= m, on = c.start <= m && !over;
-      const r = sec.createDiv({ cls: 'hq-class' + (over ? ' is-past' : '') });
+      const r = sec.createDiv({ cls: 'hq-class' + (over ? ' is-past' : on ? ' is-now' : '') });
       r.createSpan({ cls: 'hq-class-at', text: clockShort(c.start) });
       const d = r.createDiv(), a = d.createEl('a', { href: '#' }); courseDot(a, c.code, c.path);
       a.addEventListener('click', (e) => { e.preventDefault(); openCourse(plugin, c.path); });
@@ -155,13 +155,14 @@ function termStanding(plugin, res, side) {
     r.createEl('b', { cls: isFail(f.final_grade) ? 'hq-bad' : '', text: gradeNow(f) });
     r.addEventListener('click', (e) => { e.preventDefault(); openCourse(plugin, c.path); });
   }
-  if (cs.length > 1 || degreeState(plugin, res).recorded) noteLink(plugin, sec.createDiv({ cls: 'hq-cap' }), 'Progress', 'Academics/Academics.md');
+  if (cs.length > 1 || degreeState(plugin, res).recorded) goLink(plugin, sec.createDiv({ cls: 'hq-cap' }), 'Progress', 'Academics/Academics.md');
 }
 
 RENDER.home = function (el, plugin, res) {
   const R = plugin.records, today = HQCore.parseDate(todayStr());
   // A new, empty vault: one way forward instead of a page of zeros
   if (!R.terms.length && !R.courses.length && !R.accounts.length) {
+    setIcon(el.createDiv({ cls: 'hq-mark-launo', attr: { 'aria-hidden': 'true' } }), 'launo');
     emptyState(el, 'Say how your school grades and add one course. You can see where you stand with your first score.', ['Start', () => new SetupModal(plugin).open()]);
     const alt = el.createDiv({ cls: 'hq-setup-alt' }); alt.appendText('Or look around first: ');
     const b = alt.createEl('button', { cls: 'hq-link-btn', text: 'load sample data' }); b.addEventListener('click', () => loadSample(plugin));
@@ -203,13 +204,13 @@ function dueNext(plugin, res, main, today) {
   const MAXIMUM = 14;
   for (const it of items.slice(0, MAXIMUM)) {
     const n = Math.round((it.d - today) / DAY_MS);
-    group(String(+it.d), n === 0 ? 'Today' : n < 0 || n > 7 ? fmtDate(it.d, { month: 'short' }) : fmtDate(it.d, { weekday: 'short' }), String(it.d.getDate()), n < 0 ? 'is-late' : '', fmtDate(it.d, { weekday: 'long', month: 'long', day: 'numeric' }));
+    group(String(+it.d), n === 0 ? 'Today' : n < 0 || n > 7 ? fmtDate(it.d, { month: 'short' }) : fmtDate(it.d, { weekday: 'short' }), String(it.d.getDate()), n < 0 ? 'is-late' : n === 0 ? 'is-today' : '', fmtDate(it.d, { weekday: 'long', month: 'long', day: 'numeric' }));
     if (it.task) dueRow(plugin, res, list, it.task, n);
     else if (it.bill) billRow(plugin, res, list, it.bill, today);
     else if (it.todo) todoLine(plugin, list, it.todo, n);
     else { const r = dueLine(list, 'is-event'); r.main.createSpan({ cls: 'hq-wr-title', text: it.ev.title }); r.right.setText([it.ev.time, it.ev.cal].filter(Boolean).join(', ')); }
   }
-  if (items.length > MAXIMUM) noteLink(plugin, wk.createDiv({ cls: 'hq-quiet hq-cap' }), `${items.length - MAXIMUM} more on Tasks`, 'Academics/Tasks.md');
+  if (items.length > MAXIMUM) goLink(plugin, wk.createDiv({ cls: 'hq-quiet hq-cap' }), `${items.length - MAXIMUM} more on Tasks`, 'Academics/Tasks.md');
   if (undated.length) {
     group('nodate', 'Any', 'day', 'is-nodate');
     for (const p of undated.slice(0, 5)) todoLine(plugin, list, p, 0);

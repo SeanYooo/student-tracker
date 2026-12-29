@@ -45,7 +45,7 @@ function urgentLines(plugin, parent, res, scope, keep, opt = {}) {
   const box = parent.createDiv({ cls: 'hq-urgent' });
   for (const it of urgent) {
     const r = box.createDiv({ cls: 'hq-urgent-line' });
-    r.createSpan({ cls: 'hq-urgent-dot', attr: { 'aria-hidden': 'true' } });
+    setIcon(r.createSpan({ cls: 'hq-urgent-icon', attr: { 'aria-hidden': 'true' } }), 'alert-triangle');
     const a = r.createEl('a', { cls: 'hq-urgent-text', text: it.title, href: '#' });
     openLink(plugin, a, it.path || 'Review.md');
     // Where there is room, say what to do and offer it
@@ -163,7 +163,7 @@ function fixLink(plugin, parent, text, path) {
 function reviewRow(plugin, list, it, hidden) {
   const row = list.createDiv({ cls: 'hq-ritem' + (it.urgent ? ' is-urgent' : '') });
   const main = row.createDiv({ cls: 'hq-ritem-main' }), t = main.createDiv({ cls: 'hq-ritem-title' });
-  if (it.urgent) t.createSpan({ cls: 'hq-urgent-dot', attr: { role: 'img', 'aria-label': 'Urgent', title: 'Urgent' } });
+  if (it.urgent) setIcon(t.createSpan({ cls: 'hq-urgent-icon', attr: { role: 'img', 'aria-label': 'Urgent', title: 'Urgent' } }), 'alert-triangle');
   if (it.path) openLink(plugin, t.createEl('a', { href: '#', text: it.title }), it.path); else t.createSpan({ text: it.title });
   if (it.note) main.createDiv({ cls: 'hq-ritem-note', text: it.note });
   if (it.links && it.links.length) {
@@ -214,12 +214,12 @@ RENDER['course-ledger'] = function (el, plugin, res) {
   head(sec, 'Courses', { note: list.length > 1 ? 'weakest first' : null });
   for (const { c, f } of list) {
     const code = c.fm.course_code || baseName(c.path), official = !blank(c.fm.official_grade), graded = !!f.live_grade, letter = fmtGrade(f.final_grade), p = res.parts && res.parts.get(c.path);
-    const r = tint(sec.createDiv({ cls: 'hq-cmp-row' + (off(c) ? ' is-off' : '') }), code, c.path);
+    const r = tint(sec.createDiv({ cls: 'hq-cmp-row' + (off(c) ? ' is-off' : '') + (isPctGrading() ? ' is-pct' : '') }), code, c.path);
     r.createEl('b', { cls: 'hq-cmp-grade' + (isFail(f.final_grade) ? ' hq-bad' : ''), text: gradeNow(f) });
     const who = r.createDiv({ cls: 'hq-cmp-who' }), a = who.createEl('a', { href: '#', cls: 'hq-cmp-name', attr: { 'aria-label': `Open ${code}` } }); courseDot(a, code, c.path);
     if (c.fm.course_title) a.createSpan({ text: c.fm.course_title });
     a.addEventListener('click', (e) => { e.preventDefault(); openCourse(plugin, c.path); });
-    who.createDiv({ cls: 'hq-quiet', text: [off(c) ? 'Withdrawn' : null, blank(c.fm.units) ? `No ${unitWord()}s yet` : units(Number(c.fm.units)), official ? 'official grade' : graded && !isPctGrading() ? `${f.live_grade} so far` : graded ? 'so far' : 'no scores yet'].filter(Boolean).join(', ') });
+    who.createDiv({ cls: 'hq-quiet', text: [off(c) ? 'Withdrawn' : null, blank(c.fm.units) ? `No ${unitWord()}s yet` : units(Number(c.fm.units)), official ? 'official grade' : graded && !isPctGrading() ? `${f.live_grade} so far` : graded ? (p && p.locked !== null ? `from ${pct(p.locked + p.lost)} of the grade` : 'so far') : 'no scores yet'].filter(Boolean).join(', ') });
     const st = r.createDiv({ cls: 'hq-cmp-stand' });
     if (off(c)) continue;
     if (p && p.locked !== null) {
@@ -239,5 +239,5 @@ function nextGradeText(plugin, res, c) {
   const what = isPctGrading() ? 'Passing' : x.l;
   if (x.r <= 0) return `${what} is already yours${est}`;
   if (x.r > 1 + 1e-9) return `${what} is out of reach${est}`;
-  return `${what} needs an average of ${fracPct(x.r)} on the rest${est}`;
+  return `${what} needs an average of ${needPct(x.r)} on the rest${est}`;
 }

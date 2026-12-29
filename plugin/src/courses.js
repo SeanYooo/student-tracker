@@ -39,8 +39,9 @@ RENDER['acad-manager'] = function (el, plugin, res) {
   }
   const list = side.createDiv({ cls: 'hq-cswitch', attr: { role: 'tablist', 'aria-label': 'Courses' } });
   for (const c of courses) {
-    const f = res.fields.get(c.path) || {}, on = c.path === sel, wait = tasksOf(plugin, c.path).filter((t) => needsScore(plugin, t)).length;
+    const f = res.fields.get(c.path) || {}, on = c.path === sel, wait = c.fm.status === 'Withdrawn' ? 0 : tasksOf(plugin, c.path).filter((t) => needsScore(plugin, t)).length;
     const b = list.createEl('button', { cls: 'hq-ci' + (on ? ' is-on' : '') + (c.fm.status === 'Withdrawn' ? ' is-off' : ''), attr: { role: 'tab', 'aria-selected': String(on), 'data-hq-key': 'course:' + c.path } });
+    tint(b, c.fm.course_code || baseName(c.path), c.path);
     courseDot(b.createSpan({ cls: 'hq-ci-code' }), c.fm.course_code || baseName(c.path), c.path);
     b.createEl('b', { cls: [isFail(f.final_grade) ? 'hq-bad' : '', fmtGrade(f.final_grade) ? '' : 'is-pct'].filter(Boolean).join(' '), text: gradeNow(f) });
     if (wait) b.createSpan({ cls: 'hq-ci-wait', text: `${wait} waiting`, attr: { 'aria-hidden': 'true' } });
@@ -53,7 +54,7 @@ RENDER['acad-manager'] = function (el, plugin, res) {
   const main = cc.createDiv({ cls: 'hq-cc-main' });
   courseWorkspace(main, plugin, res, courses.find((c) => c.path === sel));
   const under = side.createDiv({ cls: 'hq-cc-under' });
-  if (courses.length > 1 || degreeState(plugin, res).recorded || CFG.degree.required) openLink(plugin, under.createEl('a', { cls: 'hq-plain-link hq-cmp-link', text: 'Progress: every course and your degree', href: '#' }), 'Academics/Academics.md');
+  if (courses.length > 1 || degreeState(plugin, res).recorded || CFG.degree.required) goLink(plugin, under, 'Progress: every course and your degree', 'Academics/Academics.md', 'hq-cmp-link');
   weekTable(plugin, under, courses, view, active);
   termTools(plugin, res, under, terms, view, active);
 };
@@ -88,7 +89,7 @@ function termTools(plugin, res, parent, terms, view, active) {
 // ---------- class times ----------
 // The shortest name that still tells these courses apart: "101" for SAMPLE 101 when no other course ends in 101
 function shortCodes(courses) {
-  const last = (c) => { const m = /\s(\S*\d\S*)$/.exec(String(c.fm.course_code || '').trim()); return m ? m[1] : null; };
+  const last = (c) => { const m = /\s(\S*\d\S+|\S+\d)$/.exec(String(c.fm.course_code || '').trim()); return m ? m[1] : null; };
   const n = new Map(); for (const c of courses) n.set(last(c), (n.get(last(c)) || 0) + 1);
   return new Map(courses.map((c) => [c.path, String(c.fm.course_code || '').length > 5 && last(c) && n.get(last(c)) === 1 ? last(c) : c.fm.course_code || baseName(c.path)]));
 }
@@ -111,6 +112,7 @@ function weekTable(plugin, parent, courses, view, active) {
   const sec = parent.createEl('section', { cls: 'hq-group hq-week' }), names = shortCodes(courses), now = new Date();
   const next = view.path === (active && active.path) ? HQCore.nextClass(running, now, plugin.records.terms) : null;
   const h = head(sec, 'Week');
+  const sync = () => { const old = view.path === (active && active.path) && fileIsOld(classSeries(plugin).list); sec.createEl('button', { cls: 'hq-link-btn hq-week-sync', text: old ? 'Update your calendar’s copy' : 'Reminders and sync' }).addEventListener('click', () => new ScheduleModal(plugin).open()); };
   if (next) h.createSpan({ cls: 'hq-h-note hq-h-end', text: `next: ${(courses.find((x) => x.path === next.path) || { fm: {} }).fm.course_code || names.get(next.path)}, ${HQCore.ymd(next.date) === todayStr() ? '' : fmtDate(next.date, { weekday: 'short' }) + ' '}${clockShort(next.start)}` });
   const days = [1, 2, 3, 4, 5]; if (all.some((m) => m.day === 6 || m.day === 0)) days.push(6); if (all.some((m) => m.day === 0)) { if ((CFG.weekStart || 0) === 0) days.unshift(0); else days.push(0); }
   const from = Math.floor(Math.min(...all.map((m) => m.start)) / 60), to = Math.ceil(Math.max(...all.map((m) => m.end)) / 60), hours = to - from;
@@ -132,6 +134,7 @@ function weekTable(plugin, parent, courses, view, active) {
       b.addEventListener('click', () => openCourse(plugin, m.c.path));
     }
   }
+  sync();
 }
 
 // ---------- absences: dates on the course, against the limit you typed ----------
@@ -184,7 +187,9 @@ function gradeBar(ws, plugin, res, c, aim, now) {
       if (y && rank(x)) { x.side = x.at < y.at ? ' is-under' : ' is-over'; y.side = x.at < y.at ? ' is-over' : ' is-under'; }
       if (!y || rank(x)) { if (shown.length < 6) shown.push(x); }
     }
-    for (const x of shown) { const e = bar.createSpan({ cls: 'hq-gb-cut' + (x.l === aim ? ' is-aim' : x.l === now ? ' is-now' : '') + (x.side || ''), text: x.l, attr: { title: `${x.l} starts at ${x.at}%` } }); e.style.left = `${x.at}%`; }
+    // On a phone there is room for fewer names: these two first, then what stands clear of them
+    const clear = []; for (const x of shown.slice().sort((a, b) => rank(b) - rank(a))) { if (rank(x) || clear.every((y) => Math.abs(y.at - x.at) >= 17)) clear.push(x); }
+    for (const x of shown) { const e = bar.createSpan({ cls: 'hq-gb-cut' + (x.l === aim ? ' is-aim' : x.l === now ? ' is-now' : '') + (x.side || '') + (clear.includes(x) ? '' : ' is-tight'), text: x.l, attr: { title: `${x.l} starts at ${x.at}%` } }); e.style.left = `${x.at}%`; }
   }
   const key = ws.createDiv({ cls: 'hq-gb-key' });
   for (const [x, t] of [[p.locked, 'earned'], [p.open, 'still open'], [p.lost, 'missed']]) { const s = key.createSpan(); s.createEl('b', { text: pct(x) }); s.appendText(' ' + t); }
@@ -207,13 +212,12 @@ function courseWorkspace(el, plugin, res, c) {
   const comps = compsOf(plugin, c.path), has = !!f.live_grade, official = !blank(c.fm.official_grade);
   const wsum = comps.reduce((a, g) => a + (Number(g.fm.weight) || 0), 0);
   const T = targetMath(plugin, res, c, comps);
-  const gr = ws.createDiv({ cls: 'hq-gr' }), letter = fmtGrade(f.final_grade);
+  const stand = answerBox(ws, 'hq-stand'), gr = stand.createDiv({ cls: 'hq-gr' }), letter = fmtGrade(f.final_grade);
   // With no grade to name, the percentage is the figure. A dash only when nothing is scored.
   const lead = letter || (has ? f.live_grade : '–'), over = !!(res.parts && res.parts.get(c.path) && res.parts.get(c.path).open !== null && res.parts.get(c.path).open < 1e-6);
-  // A grade from a small part of the course is shown quietly: it can still move a long way
+  // A grade from a small part of the course can still move a long way, and the line beside it says so
   const parts = res.parts && res.parts.get(c.path), share = parts && parts.scored !== undefined && parts.scored !== null ? parts.scored : 1, early = !official && !over && share < 0.25;
-  if (early) gr.addClass('is-early');
-  gr.createSpan({ cls: 'hq-gr-letter' + (isFail(f.final_grade) ? ' is-fail' : '') + (letter || has ? '' : ' is-none') + (lead.length > 4 ? ' is-long' : ''), text: lead });
+  gr.createSpan({ cls: 'hq-gr-letter' + (isFail(f.final_grade) ? ' is-fail' : '') + (letter || has ? '' : ' is-none') + ((letter || has) && !official && c.fm.status !== 'Withdrawn' ? ' is-about' : '') + (lead.length > 4 ? ' is-long' : ''), text: lead });
   const say = gr.createDiv({ cls: 'hq-gr-say' });
   const line = (b, t) => { say.createEl('b', { text: b }); say.createDiv({ text: t }); };
   if (official) line('Official grade', has ? `Your scores came to ${f.live_grade}` : 'Recorded by your school');
@@ -226,11 +230,11 @@ function courseWorkspace(el, plugin, res, c) {
   }
   else if (over) line(isPctGrading() ? 'Calculated' : `${f.live_grade}, calculated`, 'Everything is scored');
   else line(isPctGrading() ? `So far, from ${sharePct(share)} of the grade` : `${f.live_grade} so far, from ${sharePct(share)} of the grade`, early ? 'Early days: this can still change a lot' : 'Your grade if the rest goes the same way');
-  // Minimums nobody typed for this course: say so once, where the grade is
-  if (letter && !official && !isPctGrading() && blank(c.fm.cutoffs)) { const d = say.createDiv({ cls: 'hq-gr-usual' }); d.appendText('Uses the usual minimums from Settings, which may differ from your syllabus. '); d.createEl('button', { cls: 'hq-link-btn', text: 'Enter this course’s' }).addEventListener('click', () => new CourseModal(plugin, { rec: c, focus: 'cutoffs' }).open()); }
   estimateFigure(say, plugin, res, c);
-  if (comps.length) gradeBar(ws, plugin, res, c, T && T.pick && !official ? T.pick.l : null, official ? null : f.calc_grade);
-  targetSection(ws, plugin, res, c, comps, T);
+  if (comps.length) gradeBar(stand, plugin, res, c, T && T.pick && !official ? T.pick.l : null, official ? null : f.calc_grade);
+  // Minimums nobody typed for this course: say so once, under the bar that uses them
+  if (letter && !official && !isPctGrading() && blank(c.fm.cutoffs)) { const d = stand.createDiv({ cls: 'hq-gr-usual' }); d.appendText('Uses the usual minimums from Settings, which may differ from your syllabus. '); d.createEl('button', { cls: 'hq-link-btn', text: 'Enter this course’s' }).addEventListener('click', () => new CourseModal(plugin, { rec: c, focus: 'cutoffs' }).open()); }
+  targetSection(stand, plugin, res, c, comps, T);
 
   // ---- scores, with the weights folded behind "Edit weights" ----
   const asec = ws.createEl('section', { cls: 'hq-ws-sec' }), tasks = tasksOf(plugin, c.path);
@@ -287,8 +291,9 @@ function weightsTable(plugin, res, parent, c, comps, wsum) {
     const go = async () => {
       const w = HQCore.parseWeights(x.value); if (!x.value.trim()) { x.focus(); return; }
       if (w.problems.length) { why.setText(w.problems[0]); why.addClass('hq-warn-text'); x.focus(); return; }
-      if (box.hasClass('is-saving')) return; box.addClass('is-saving'); x.value = ''; x.dataset.hqDirty = '';
-      for (const p of w.parts) await createComponent(plugin, c.path, c.fm.course_code, p.name, p.weight / 100);
+      if (box.hasClass('is-saving')) return; box.addClass('is-saving'); const line = x.value; x.value = ''; x.dataset.hqDirty = '';
+      try { for (const p of w.parts) await createComponent(plugin, c.path, c.fm.course_code, p.name, p.weight / 100); }
+      catch (e) { console.error(e); box.removeClass('is-saving'); putBack([[x, line]]); why.setText('Could not save: ' + e.message); why.addClass('hq-warn-text'); }
     };
     x.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopImmediatePropagation(); go(); } }, { capture: true });
     box.createEl('button', { cls: 'hq-action is-primary', text: 'Add' }).addEventListener('click', go);
@@ -323,9 +328,9 @@ function weightsTable(plugin, res, parent, c, comps, wsum) {
   const doAdd = async () => {
     const name = nIn.value.trim().replace(/\s+/g, ' '); if (!name) { nIn.focus(); return; }
     if (comps.some((x) => compShort(x).toUpperCase() === name.toUpperCase())) { new Notice(`${c.fm.course_code} already has ${name}`); return; }
-    const w = numOrNull(wIn.value);
+    const w = numOrNull(wIn.value), typed = [[nIn, nIn.value], [wIn, wIn.value]];
     nIn.value = ''; wIn.value = ''; nIn.dataset.hqOrig = ''; wIn.dataset.hqOrig = ''; nIn.focus();
-    await createComponent(plugin, c.path, c.fm.course_code, name, w === null ? null : w / 100);
+    try { await createComponent(plugin, c.path, c.fm.course_code, name, w === null ? null : w / 100); } catch (e) { console.error(e); new Notice('Could not save: ' + e.message); putBack(typed); }
   };
   iconBtn(td(ar, 'act'), 'plus', 'Add this part', doAdd);
   for (const i of [nIn, wIn]) i.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopImmediatePropagation(); doAdd(); } }, { capture: true });
@@ -414,14 +419,14 @@ function quickAdd(plugin, list, c, comps) {
     const prev = plugin.records.tasks.filter((t) => first(t.fm.component) === g.path && Number(t.fm.total_score) > 0).sort((a, b) => String(b.fm.date || '').localeCompare(String(a.fm.date || '')))[0];
     const raw = numOrNull(r.value), total = numOrNull(tot.value) !== null ? numOrNull(tot.value) : raw !== null && prev ? Number(prev.fm.total_score) : null;
     if (raw !== null && !(total > 0)) { new Notice('Enter what the score is out of'); tot.focus(); return; }
-    const date = d.value || null;
+    const date = d.value || null, typed = [n, d, r, tot].map((i) => [i, i.value]);
     for (const i of [n, d, r, tot]) { i.value = ''; i.dataset.hqOrig = ''; i.dataset.hqDirty = ''; }
     n.focus();
-    const f = await plugin.createRecord(DB.tasks, `${date ? date + ' ' : ''}${title}`, [['title', title], ['date', date], ['course', lk(c.path, c.fm.course_code)], ['component', lk(g.path, g.fm.component)], ['submission', null], ['done', raw !== null], ['raw_score', raw], ['total_score', total], ['allDay', true]]);
+    let f; try { f = await plugin.createRecord(DB.tasks, `${date ? date + ' ' : ''}${title}`, [['title', title], ['date', date], ['course', lk(c.path, c.fm.course_code)], ['component', lk(g.path, g.fm.component)], ['submission', null], ['done', raw !== null], ['raw_score', raw], ['total_score', total], ['allDay', true]]); } catch (e) { console.error(e); new Notice('Could not save: ' + e.message); putBack(typed); return; }
     toast(`Added ${title} to ${compShort(g)}`, async () => { if (plugin.app.vault.getAbstractFileByPath(f.path) !== f) throw new Error('that note is no longer there'); await trash(plugin, [f.path]); });
   };
   for (const i of [n, d, r, tot]) i.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopImmediatePropagation(); go(); } }, { capture: true });
-  const b = row.createDiv({ cls: 'hq-arow-acts' }); iconBtn(b, 'corner-down-left', 'Add', go);
+  const b = row.createDiv({ cls: 'hq-arow-acts' }); b.createEl('button', { cls: 'hq-textbtn', text: 'Add', attr: { 'aria-label': 'Add graded work' } }).addEventListener('click', go);
 }
 
 function deleteComponent(P, g) {

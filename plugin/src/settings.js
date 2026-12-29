@@ -116,7 +116,7 @@ const GradeWord = () => gradeWord().charAt(0).toUpperCase() + gradeWord().slice(
 const fmtGrade = (g) => (g === '' || g === null || g === undefined ? '' : isPctGrading() && isFinite(Number(g)) ? `${g}%` : String(g));
 const honorsOn = () => (CFG.grading.honors || []).some((h) => h && h.name);
 // Sort key that puts the weakest course first, whichever way the scale runs
-const weakFirst = (a, b) => { const x = a === null || a === undefined ? Infinity : a, y = b === null || b === undefined ? Infinity : b; return CFG.grading.higherIsBetter ? x - y : y - x; };
+const weakFirst = (a, b) => { const no = (v) => v === null || v === undefined; return no(a) || no(b) ? no(a) - no(b) : CFG.grading.higherIsBetter ? a - b : b - a; };
 const fmtAvg = (v) => (v === null || v === undefined ? '–' : Number(v).toFixed(Number.isInteger(CFG.grading.decimals) ? CFG.grading.decimals : 2));
 
 // ---------- terms ----------
@@ -173,7 +173,7 @@ class TrackerSettingTab extends PluginSettingTab {
       FMT_CACHE.clear(); await this.plugin.recompute(); if (this.containerEl.isConnected) this.display();
     }
   }
-  hide() { if (this.saveT) { window.clearTimeout(this.saveT); this.saveT = 0; this.put(); } super.hide && super.hide(); }
+  hide() { if (this.unwatch) { this.unwatch(); this.unwatch = null; } if (this.saveT) { window.clearTimeout(this.saveT); this.saveT = 0; this.put(); } super.hide && super.hide(); }
   display() {
     const c = this.containerEl; c.empty();
     const P = this.plugin;
@@ -190,6 +190,9 @@ class TrackerSettingTab extends PluginSettingTab {
     new Setting(c).setName('Grading').setHeading();
     new Setting(c).setName('Grading system').setDesc('Changing it replaces the grade scale below. Minimums typed on a course stop matching if they use other grade names.')
       .addDropdown((d) => { for (const [k, l] of GRADING_CHOICES) d.addOption(k, l); d.setValue(CFG.gradingPreset).onChange(async (k) => {
+        // A scale typed by hand cannot be picked from this list again
+        const own = CFG.gradingPreset === 'custom' || (CFG.grading.scale || []).some((r) => !blank(r.min));
+        if (k !== 'custom' && k !== CFG.gradingPreset && own && !(await askFirst(P, { title: 'Replace your grade scale?', body: 'The grades, points and minimums you typed below are replaced by the new system. To keep a copy, choose "Copy my school’s setup" first.', confirm: 'Replace it' }))) { this.display(); return; }
         // Honors bands carry over only when the new scale runs the same way (thresholds mean the same thing)
         if (k !== 'custom') { const old = CFG.grading; CFG.grading = deepCopy(HQCore.GRADING_PRESETS[k]); if ((old.honors || []).length && old.higherIsBetter === CFG.grading.higherIsBetter && old.kind === CFG.grading.kind) CFG.grading.honors = old.honors; dropOldAverage(old); }
         else CFG.grading.name = 'Custom';
@@ -246,6 +249,10 @@ class TrackerSettingTab extends PluginSettingTab {
     const nameSet = new Setting(c).setName('Term names').addText((t) => t.setValue(CFG.termName).onChange(async (v) => { CFG.termName = v || '{period} {year}'; nameSet.setDesc(nameDesc()); await this.save(); }));
     const nameDesc = () => `Use {period}, {n} (its number), {year}, {start}, {end}, {yy}, {yy2}. Example: ${termNameFor(new Date().getFullYear(), 0)}`;
     nameSet.setDesc(nameDesc());
+
+    // ---- classes: kept on this device, unlike the rest ----
+    new Setting(c).setName('Class schedule').setDesc('These are kept on this device, so your phone and computer can differ.').setHeading();
+    if (this.unwatch) this.unwatch(); this.unwatch = P.records ? scheduleBox(P, c.createDiv()) : null;
 
     // ---- money and dates ----
     new Setting(c).setName('Money and dates').setHeading();
@@ -468,13 +475,14 @@ class AccountModal extends Modal {
   save(again) { return guardedSave(this, again); }
   async _save() {
     const P = this.plugin, v = this.v, name = v.name.trim();
-    if (!name) { this.msg.setText('Name the account.'); return; }
+    if (!name) { refuse(this, 'Name the account.', 'Name'); return; }
     const start = v.start.trim() === '' ? 0 : numOrNull(v.start); if (start === null) { this.msg.setText('The starting balance must be a number.'); return; }
     if (this.rec) { await setFm(P, this.rec.path, { account: name, kind: v.kind, starting_balance: start }); toast(`Saved ${name}`); this.close(); return; }
     if (P.records.accounts.some((a) => String(a.fm.account || '').toLowerCase() === name.toLowerCase())) { this.msg.setText(`There is already an account called ${name}.`); return; }
     const cur = String(v.currency || '').trim().toUpperCase();
     if (this.askCurrency && !validCurrency(cur)) { this.msg.setText('Currency is a three-letter code such as PHP or USD. Leave it blank for plain numbers.'); return; }
-    if (this.askCurrency && cur) { CFG.currency = cur; await P.saveSettings(); }
+    // Before setup, only this device keeps it: the shared settings are not written with a grading system nobody chose
+    if (this.askCurrency && cur) { CFG.currency = cur; if (P.share.state === 'new' || setupSkipped(P)) { FMT_CACHE.clear(); await P.saveData(P.hqData); } else await P.saveSettings(); }
     await createAccount(P, { name, kind: v.kind, start }); toast(`Added ${name}`); this.close();
   }
 }
@@ -491,7 +499,7 @@ class CategoryModal extends Modal {
   save(again) { return guardedSave(this, again); }
   async _save() {
     const P = this.plugin, v = this.v, name = v.name.trim();
-    if (!name) { this.msg.setText('Name the category.'); return; }
+    if (!name) { refuse(this, 'Name the category.', 'Name'); return; }
     const limit = v.kind === 'Expense' ? numOrNull(v.limit) : null;
     if (v.kind === 'Expense' && v.limit.trim() !== '' && !(limit >= 0)) { this.msg.setText('The limit must be an amount of zero or more.'); return; }
     if (this.rec) { await setFm(P, this.rec.path, { category: name, kind: v.kind, monthly_limit: limit }); toast(`Saved ${name}`); this.close(); return; }
@@ -513,7 +521,8 @@ function sampleFiles(plugin) {
   }
   return out;
 }
-async function loadSample(P) {
+async function loadSample(P) { if (P.sampling) return; P.sampling = true; try { await makeSample(P); } finally { P.sampling = false; } }
+async function makeSample(P) {
   if (sampleFiles(P).length) { new Notice('Sample data is already loaded.'); return; }
   if (P.share.state === 'new') await shareSave(P); // an empty vault: start from the settings shown in setup
   const today = HQCore.parseDate(todayStr()), day = (n) => HQCore.ymd(new Date(today.getFullYear(), today.getMonth(), today.getDate() + n));

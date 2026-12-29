@@ -1,7 +1,7 @@
 // =====================================================================
 // Calendar: a month of deadlines, and the day you pick beside it with
-// everything on it: overdue work, what is due, and classes. Classes stay
-// out of the month so they never bury a deadline.
+// everything on it: overdue work, what is due, and classes. Classes come
+// after deadlines and in a quieter style, so they never bury one.
 // The picked day (plugin.calDay, "2030-03-10") also decides the month shown.
 // =====================================================================
 const KIND_WORD = { exam: 'exam', bill: 'bill', todo: 'to-do', event: 'event' };
@@ -30,6 +30,8 @@ RENDER.month = function (el, plugin, res) {
   const ws = CFG.weekStart || 0, day = (y, n) => new Date(y.getFullYear(), y.getMonth(), y.getDate() + n);
   const start = day(first1, -((first1.getDay() - ws + 7) % 7)), end = day(last, (ws + 6 - last.getDay() + 7) % 7), selKey = HQCore.ymd(sel);
   const map = monthItems(plugin, res, start, end, today), hide = store.get('cal-hide-done') === 'yes';
+  // Registered classes repeat here by themselves, from class times and the term's dates
+  const taught = runningCourses(plugin), shown = store.get('cal-hide-classes') !== 'yes', codes = shortCodes(taught), classesAt = (d) => (shown && taught.length ? HQCore.classesOn(taught, d, plugin.records.terms) : []);
   if (hide) for (const [k, l] of map) map.set(k, l.filter((x) => !x.done));
   // Pick a day and redraw; `focus` puts the keyboard back on the control that was used
   const go = (d, focus) => { plugin.calDay = HQCore.ymd(d) === todayStr() ? null : HQCore.ymd(d); el.empty(); RENDER.month(el, plugin, res); const f = focus && el.querySelector(focus); if (f) f.focus(); };
@@ -51,6 +53,7 @@ RENDER.month = function (el, plugin, res) {
 
   const hd = nav.createEl('button', { cls: 'hq-link-btn hq-mo-hide', text: hide ? 'Show finished' : 'Hide finished' });
   hd.addEventListener('click', () => { store.set('cal-hide-done', hide ? null : 'yes'); go(sel, '.hq-mo-hide'); });
+  if (taught.length) nav.createEl('button', { cls: 'hq-link-btn hq-mo-classes', text: shown ? 'Hide classes' : 'Show classes' }).addEventListener('click', () => { store.set('cal-hide-classes', shown ? 'yes' : null); go(sel, '.hq-mo-classes'); });
 
   // One Tab stop for the month; arrow keys move between days, Page Up and Page Down between months
   const grid = left.createDiv({ cls: 'hq-mo-grid', attr: { role: 'grid', 'aria-label': `${name}. Arrow keys move between days.` } });
@@ -59,7 +62,7 @@ RENDER.month = function (el, plugin, res) {
   let row = null; const marks = new Set();
   for (let i = 0, d = start; d <= end; i++, d = day(start, i)) {
     if (i % 7 === 0) row = grid.createDiv({ cls: 'hq-mo-row', attr: { role: 'row' } });
-    const at = d, k = HQCore.ymd(d), items = map.get(k) || [], on = k === selKey, isToday = k === todayStr(), open = items.filter((x) => !x.done);
+    const at = d, k = HQCore.ymd(d), items = map.get(k) || [], on = k === selKey, isToday = k === todayStr(), open = items.filter((x) => !x.done), cls = classesAt(d);
     const label = `${fmtDate(d, { weekday: 'long', month: 'long', day: 'numeric' })}${isToday ? ', today' : ''}. ${items.length ? items.slice(0, 6).map((x) => [x.title, x.full, x.late ? 'overdue' : KIND_WORD[x.kind], x.done ? 'done' : ''].filter(Boolean).join(', ')).join('; ') + (items.length > 6 ? `; ${items.length - 6} more` : '') : 'Nothing due'}`;
     const c = row.createDiv({ cls: 'hq-mo-day' + (d.getMonth() !== sel.getMonth() ? ' is-out' : '') + (isToday ? ' is-today' : '') + (on ? ' is-on' : ''), attr: { role: 'gridcell', tabindex: on ? '0' : '-1', 'aria-selected': String(on), 'aria-current': isToday ? 'date' : null, 'aria-label': label } });
     c.addEventListener('click', () => go(at, '.hq-mo-day.is-on'));
@@ -74,9 +77,15 @@ RENDER.month = function (el, plugin, res) {
     }
     if (items.length > max) list.createDiv({ cls: 'hq-mo-more', text: `${items.length - max} more` });
     // Narrow: one mark each, whose shape is the kind
+    if (cls.length) {
+      const box = c.createDiv({ cls: 'hq-mo-cls' }), few = cls.length + Math.min(items.length, max) <= 4;
+      if (few) for (const x of cls) { const l = tint(box.createDiv({ attr: { title: `${x.code}, ${clockShort(x.start)} to ${clockShort(x.end)}` } }), x.code, x.path); l.createSpan({ text: clockShort(x.start) }); l.appendText(' '); l.createEl('b', { text: codes.get(x.path) || x.code }); }
+      else box.createDiv({ text: plural(cls.length, 'class', 'classes') });
+    }
     const mk = c.createDiv({ cls: 'hq-mo-marks' }), show = open.length ? open : items, fit = show.length > 3 ? 2 : 3;
     for (const it of show.slice(0, fit)) { markOf(mk, it); marks.add(it.late ? 'late' : it.done ? 'done' : it.kind); }
     if (show.length > fit) mk.createSpan({ text: `+${show.length - fit}` });
+    if (cls.length && show.length < 3) { markOf(mk, { kind: 'class' }); marks.add('class'); }
   }
   grid.addEventListener('keydown', (e) => {
     const wd = (sel.getDay() - ws + 7) % 7, step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7, Home: -wd, End: 6 - wd }[e.key];
@@ -91,7 +100,7 @@ RENDER.month = function (el, plugin, res) {
   // Phones show marks instead of names; what they mean comes last, so the day's list stays in view
   if (marks.size) {
     const key = wrap.createDiv({ cls: 'hq-mo-key', attr: { 'aria-hidden': 'true' } });
-    for (const [k, l] of [['late', 'Overdue'], ['exam', 'Exam'], ['work', 'Class work'], ['bill', 'Bill'], ['todo', 'To-do'], ['event', 'Event'], ['done', 'Done']]) if (marks.has(k)) { const s = key.createSpan(); markOf(s, { kind: k, late: k === 'late', done: k === 'done' }); s.appendText(l); }
+    for (const [k, l] of [['late', 'Overdue'], ['exam', 'Exam'], ['work', 'Class work'], ['bill', 'Bill'], ['todo', 'To-do'], ['event', 'Event'], ['class', 'Classes'], ['done', 'Done']]) if (marks.has(k)) { const s = key.createSpan(); markOf(s, { kind: k, late: k === 'late', done: k === 'done' }); s.appendText(l); }
   }
 };
 function markOf(parent, it) { const m = parent.createSpan({ cls: 'hq-mark k-' + (it.late ? 'late' : it.done ? 'done' : it.kind) }); if (it.late) m.setText('!'); if (it.full) tint(m, it.full, it.course); return m; }
@@ -117,16 +126,21 @@ function dayPanel(plugin, res, box, d, items, today, go) {
     const q = list.createDiv({ cls: 'hq-quiet', text: 'Nothing due. ' }), next = R.tasks.filter((t) => mine(t) && taskDate(t) && taskDate(t) > d && taskDate(t) >= today).sort((a, b) => taskDate(a) - taskDate(b))[0];
     if (next) { const nd = taskDate(next), b = q.createEl('button', { cls: 'hq-link-btn', text: `Next is ${titleOf(next)}, ${dayWord(nd, today).replace(/^on /, '')}` }); b.addEventListener('click', () => go(nd, '.hq-mo-day.is-on')); }
   }
-  // Classes from class times. A course whose term has no dates only counts while its term is the active one.
-  const terms = new Map(R.terms.map((t) => [t.path, t.fm])), running = R.courses.filter((c) => { const t = terms.get(courseTerm(c)); return inActiveTerm(plugin, c) || !!(t && t.start && t.end); });
-  const classes = HQCore.classesOn(running, d, R.terms);
+  const classes = HQCore.classesOn(runningCourses(plugin), d, R.terms, true), key = HQCore.ymd(d);
   if (!classes.length) return;
-  const s = part('Classes');
+  const s = box.createDiv({ cls: 'hq-mo-part' }); head(s, 'Classes', { level: 'h3' });
   for (const c of classes) {
-    const r = s.createDiv({ cls: 'hq-class' }); r.createSpan({ cls: 'hq-class-at', text: clockShort(c.start) });
+    const r = s.createDiv({ cls: 'hq-class has-more' + (c.off ? ' is-off' : '') }); r.createSpan({ cls: 'hq-class-at', text: clockShort(c.start) });
     const m = r.createDiv(), a = m.createEl('a', { href: '#' }); courseDot(a, c.code, c.path); a.addEventListener('click', (e) => { e.preventDefault(); openCourse(plugin, c.path); });
-    m.createDiv({ cls: 'hq-quiet', text: [roomText(c.room), `until ${clockShort(c.end)}`].filter(Boolean).join(', ') });
+    m.createDiv({ cls: 'hq-quiet', text: c.off ? 'No class this day' : [roomText(c.room), `until ${clockShort(c.end)}`].filter(Boolean).join(', ') });
+    const rec = R.courses.find((x) => x.path === c.path), menu = (x) => {
+      menuItem(x, c.off ? 'Class is on after all' : 'No class this day', c.off ? 'rotate-ccw' : 'calendar-x', () => setNoClass(plugin, c.path, key, !c.off));
+      menuItem(x, remindsFor(rec) ? `Mute reminders for ${c.code}` : `Remind me before ${c.code}`, remindsFor(rec) ? 'bell-off' : 'bell', () => setFmUndoable(plugin, c.path, { class_reminders: remindsFor(rec) ? false : null }, remindsFor(rec) ? `No reminders for ${c.code}` : `Reminders on for ${c.code}`));
+      menuItem(x, 'Edit class times…', 'pencil', () => new CourseModal(plugin, { rec, focus: 'times' }).open());
+    };
+    moreButton(r, `More for ${c.code}`, menu); rowMenu(r, menu);
   }
+  s.createEl('button', { cls: 'hq-link-btn', text: 'Reminders and sync' }).addEventListener('click', () => new ScheduleModal(plugin).open());
 }
 
 // External calendar events from Full Calendar Remastered's in-memory cache (read-only).

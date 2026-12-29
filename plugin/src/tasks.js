@@ -14,9 +14,9 @@ RENDER.taskboard = function (el, plugin, res) {
   const open = mine.concat(personalItems(plugin).map((p) => ({ p, d: HQCore.parseDate(p.date) })).filter((o) => o.d)).sort(by);
   const late = open.filter((o) => o.d && daysTo(o.d, today) < 0), week = open.filter((o) => o.d && daysTo(o.d, today) >= 0 && daysTo(o.d, today) <= 7);
   const later = open.filter((o) => o.d && daysTo(o.d, today) > 7), undated = open.filter((o) => !o.d);
-  const wait = all.filter((o) => needsScore(plugin, o.x)), optional = all.filter((o) => awaitingScore(o.x) && hasOfficialGrade(plugin, o.x));
+  const waiting = all.filter((o) => needsScore(plugin, o.x)), wait = waiting.filter((o) => taskInActiveTerm(plugin, o.x)), waitOld = waiting.filter((o) => !wait.includes(o)), optional = all.filter((o) => awaitingScore(o.x) && hasOfficialGrade(plugin, o.x));
   const say = whatNext(plugin, res, mine, today);
-  if (say) el.createDiv({ cls: 'hq-say', text: say });
+  if (say) el.createDiv({ cls: 'hq-say hq-answer', text: say });
   const cols = el.createDiv({ cls: 'hq-cols hq-tk' }), main = cols.createDiv({ cls: 'hq-col-main' }), side = cols.createDiv({ cls: 'hq-col-side' });
   const group = (title, items, opt = {}) => {
     if (!items.length) return;
@@ -63,6 +63,7 @@ RENDER.taskboard = function (el, plugin, res) {
     det.createDiv({ cls: 'hq-quiet', text: 'Not counted as overdue. Tick them done or delete them to clear this list.' });
     dayList(plugin, res, det, elsewhere, today, { calm: true });
   }
+  if (waitOld.length) { const det = fold('No score yet, from earlier terms or withdrawn courses', waitOld.length); byCourse(det, waitOld); }
   const done = all.filter((o) => o.x.fm.done && !awaitingScore(o.x) && taskInActiveTerm(plugin, o.x))
     .concat((plugin.personal || []).filter((p) => p.done).map((p) => ({ p, d: p.date ? HQCore.parseDate(p.date) : null }))).sort(byNew);
   if (done.length) {
@@ -97,7 +98,7 @@ function dayList(plugin, res, parent, items, today, opt = {}) {
     const n = o.d ? daysTo(o.d, today) : null, k = o.d ? String(+o.d) : '';
     if (k !== key) {
       key = k;
-      const g = parent.createDiv({ cls: 'hq-day' + (!o.d ? ' is-nodate' : n < 0 && !opt.calm ? ' is-late' : '') }), d = g.createDiv({ cls: 'hq-day-date', attr: { title: o.d ? fmtDate(o.d, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }) : null } });
+      const g = parent.createDiv({ cls: 'hq-day' + (!o.d ? ' is-nodate' : n < 0 && !opt.calm ? ' is-late' : n === 0 ? ' is-today' : '') }), d = g.createDiv({ cls: 'hq-day-date', attr: { title: o.d ? fmtDate(o.d, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }) : null } });
       if (!o.d) { d.createSpan({ text: 'No' }); d.createEl('b', { text: 'date' }); }
       else { d.createSpan({ text: n === 0 ? 'Today' : n > 0 && n <= 7 ? fmtDate(o.d, { weekday: 'short' }) : fmtDate(o.d, { month: 'short' }) }); d.createEl('b', { text: String(o.d.getDate()) }); }
       list = g.createDiv({ cls: 'hq-day-items' });
@@ -180,9 +181,9 @@ function todoLine(plugin, list, p, n) {
 function todoSection(plugin, res, sec, items, today) {
   head(sec, 'To-dos', { link: ['Inbox', 'Inbox.md'], plugin });
   const draft = plugin.todoDraft = plugin.todoDraft || { text: '', date: '' }, form = sec.createDiv({ cls: 'hq-todo-add' });
-  const add = async () => { if (!draft.text.trim()) { t.focus(); return; } const { text, date } = draft; Object.assign(draft, { text: '', date: '' }); for (const x of [t, d]) { x.value = ''; x.dataset.hqOrig = ''; x.dataset.hqDirty = ''; } t.focus(); if (!(await addTodo(plugin, text, date))) Object.assign(draft, { text, date }); };
-  const t = cell(form, { key: 'todo-text', value: draft.text, label: 'New to-do', placeholder: 'Add a to-do', cls: 'hq-todo-text', onEnter: add });
-  const d = cell(form, { key: 'todo-date', value: draft.date, type: 'date', label: 'Due date, optional', cls: 'hq-todo-date', onEnter: add });
+  const add = async () => { if (!draft.text.trim()) { t.focus(); return; } const { text, date } = draft; Object.assign(draft, { text: '', date: '' }); for (const x of [t, d]) { x.value = ''; x.dataset.hqOrig = ''; x.dataset.hqDirty = ''; } t.focus(); let ok = false; try { ok = await addTodo(plugin, text, date); } catch (e) { console.error(e); new Notice('Could not save: ' + e.message); } if (!ok) { Object.assign(draft, { text, date }); putBack([[t, text], [d, date]]); } };
+  const t = cell(form, { key: 'todo-text', value: draft.text, label: 'New to-do', placeholder: 'Add a to-do', cls: 'hq-todo-text', onEnter: add, onEscape: (i) => { i.value = draft.text = ''; i.dataset.hqOrig = ''; } });
+  const d = cell(form, { key: 'todo-date', value: draft.date, type: 'date', label: 'Due date, optional', cls: 'hq-todo-date', onEnter: add, onEscape: (i) => { i.value = draft.date = ''; i.dataset.hqOrig = ''; } });
   t.addEventListener('input', () => { draft.text = t.value; }); for (const ev of ['input', 'change']) d.addEventListener(ev, () => { draft.date = d.value; });
   form.createEl('button', { cls: 'hq-textbtn', text: 'Add', attr: { 'aria-label': 'Add to-do' } }).addEventListener('click', add);
   if (items.some((p) => p.date)) dayList(plugin, res, sec, items.map((p) => ({ p, d: p.date ? HQCore.parseDate(p.date) : null })), today);
@@ -197,6 +198,13 @@ RENDER.todos = function (el, plugin, res, opts, ctx) {
   todoSection(plugin, res, el, open, HQCore.parseDate(todayStr()));
 };
 
+// A score needs both numbers, or it would never count and nothing would say so
+function badScore(modal, v) {
+  const raw = numOrNull(v.raw), tot = numOrNull(v.total);
+  const why = v.raw !== '' && raw === null ? 'The score must be a number.' : v.total !== '' && !(tot > 0) ? '"Out of" must be a number greater than zero.' : raw !== null && tot === null ? 'Enter what the score is out of, too.' : '';
+  if (why) refuse(modal, why, v.raw !== '' && raw === null ? 'Score' : 'Out of');
+  return !!why;
+}
 // Class work, or a to-do when it has no course. The rest of the form follows from that choice.
 class TaskModal extends Modal {
   constructor(plugin) { super(plugin.app); this.plugin = plugin; this.v = { title: '', course: null, component: null, date: '', submission: '', raw: '', total: '', done: false }; }
@@ -223,13 +231,14 @@ class TaskModal extends Modal {
   save(again) { return guardedSave(this, again); }
   async _save(again) {
     const v = this.v, R = this.plugin.collect();
-    if (!v.title.trim()) { this.msg.setText('Give the task a name.'); return; }
-    if (!v.course) { this.msg.setText('Pick a course, or "None, a personal to-do".'); return; }
+    if (!v.title.trim()) { refuse(this, 'Give the task a name.', 'Task'); return; }
+    if (!v.course) { refuse(this, 'Pick a course, or "None, a personal to-do".', 'Course'); return; }
     if (v.course === 'todo') { if (!(await addTodo(this.plugin, v.title, v.date))) return; new Notice('To-do added'); }
     else {
       const course = R.courses.find((r) => r.path === v.course), comp = R.components.find((r) => r.path === v.component);
       // Left out of the grade only when that was chosen, never because the field was missed
-      if (!comp && !v.ungraded && compsOf(this.plugin, v.course).length) { this.msg.setText('Choose which part of the grade it counts in, or that it is not graded.'); return; }
+      if (!comp && !v.ungraded && compsOf(this.plugin, v.course).length) { refuse(this, 'Choose which part of the grade it counts in, or that it is not graded.', 'Counts in'); return; }
+      if (badScore(this, v)) return;
       if (v.raw !== '' && !v.setDone) v.done = true;
       await this.plugin.createRecord(DB.tasks, `${v.date ? v.date + ' ' : ''}${v.title.trim()}`, [
         ['title', v.title.trim()], ['date', v.date || null],
@@ -278,13 +287,11 @@ class AssessmentModal extends Modal {
   save(again) { return guardedSave(this, again); }
   async _save(again) {
     const P = this.plugin, v = this.v, R = P.records;
-    if (!v.title.trim()) { this.msg.setText('Give it a name.'); return; }
-    if (!v.course) { this.msg.setText('Pick a course.'); return; }
-    if (this.mustPick()) { this.msg.setText('Choose which part of the grade it counts in, or that it is not graded.'); return; }
+    if (!v.title.trim()) { refuse(this, 'Give it a name.', 'Name'); return; }
+    if (!v.course) { refuse(this, 'Pick a course.', 'Course'); return; }
+    if (this.mustPick()) { refuse(this, 'Choose which part of the grade it counts in, or that it is not graded.', 'Counts in'); return; }
     const raw = numOrNull(v.raw), tot = numOrNull(v.total);
-    if (v.raw !== '' && raw === null) { this.msg.setText('The score must be a number.'); return; }
-    if (v.total !== '' && !(tot > 0)) { this.msg.setText('"Out of" must be a number greater than zero.'); return; }
-    if (raw !== null && tot === null) { this.msg.setText('Enter what the score is out of, too.'); return; }
+    if (badScore(this, v)) return;
     // A first score means the work is finished, unless Done was set by hand here
     if (raw !== null && !v.setDone && !(this.rec && hasScore(this.rec))) v.done = true;
     const course = R.courses.find((r) => r.path === v.course), comp = R.components.find((r) => r.path === v.component);

@@ -39,7 +39,10 @@ Any note that links to a course is listed on it, the ones you haven't reviewed f
 **Settings → Copy my school's setup** copies your grading scale, honors and term names as text. A classmate pastes it under **Use a school setup**. It never holds courses, grades or money.
 
 ## Classes and absences
-- Add class times in **Edit course**. Your week then shows on Courses, and today's classes on Home, including on holidays. Absences show on the course after that.
+- Add class times when you add a course, or later in **Edit course**. Its classes then repeat on the Calendar, in your week on Courses and under today's classes on Home, from the first to the last day of the term. Absences show on the course after that.
+- **Reminders** come 10 minutes before each class while Obsidian is open. Change the time or turn them off with **Reminders and sync**, beside your week. To mute one course, use **Edit course**.
+- **No class on a holiday?** Pick the day on the Calendar, open the menu beside the class and choose **No class this day**. It gets no reminder.
+- **Google or Apple Calendar:** **Reminders and sync** can copy your classes there, so your phone reminds you with Obsidian closed. The copy doesn't follow later changes: when it's out of date, the link beside your week says so, and you replace it with a new one.
 - **Mark absent** adds today to a course, and **Another date** adds any other day. The limit is the one you type; nothing is assumed about your school's rule.
 
 ## Money

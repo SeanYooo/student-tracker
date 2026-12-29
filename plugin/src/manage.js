@@ -19,7 +19,7 @@ const numOrNull = (s) => { const t = String(s === null || s === undefined ? '' :
 const pctText = (w) => (blank(w) ? '' : String(Math.round(Number(w) * 100000) / 1000));
 function fileOf(plugin, path) { const f = plugin.app.vault.getAbstractFileByPath(path); return f instanceof TFile ? f : null; }
 async function setFm(plugin, path, patch) {
-  const f = fileOf(plugin, path); if (!f) return;
+  const f = fileOf(plugin, path); if (!f) throw new Error('that note is no longer there');
   await plugin.app.fileManager.processFrontMatter(f, (fm) => { for (const [k, v] of Object.entries(patch)) fm[k] = v === '' || v === undefined ? null : v; });
 }
 function rerender(plugin) { for (const v of plugin.views) v.render(); }
@@ -54,7 +54,10 @@ function sortedTerms(plugin) {
 function activeTermRec(plugin) {
   const ts = sortedTerms(plugin);
   const act = ts.filter((t) => t.status === 'Active');
-  return (act.length ? act[act.length - 1] : ts[ts.length - 1]) || null;
+  if (act.length) return act[act.length - 1];
+  // Between terms: the one planned next, not the last one of the year
+  const over = ts.reduce((n, t, i) => (['Completed', 'Archived'].includes(t.status) ? i : n), -1), next = over < 0 ? null : ts.slice(over + 1).find((t) => t.status === 'Planned');
+  return next || ts[ts.length - 1] || null;
 }
 function activeTerm(plugin, res) {
   const a = plugin.records && activeTermRec(plugin);
@@ -139,6 +142,7 @@ class TermModal extends Modal {
   save(again) { return guardedSave(this, again); }
   async _save() {
     const P = this.plugin, v = this.v;
+    if (v.start_date && v.end_date && v.end_date <= v.start_date) { refuse(this, 'Classes must end after they start.', 'Classes end'); return; }
     if (this.rec) {
       if (v.status === 'Active') await demoteActive(P, this.rec.path);
       await setFm(P, this.rec.path, { status: v.status, start: v.start_date || null, end: v.end_date || null });
@@ -187,12 +191,15 @@ class CourseModal extends Modal {
       const start = HQCore.clockText(m.start), end = HQCore.clockText(m.end), row = times.find((r) => r.start === start && r.end === end && r.room === m.room);
       if (row) row.days.push(m.day); else times.push({ days: [m.day], start, end, room: m.room });
     }
+    const cut = HQCore.parseCutoffs(f.cutoffs, grading()), fits = grading().scale.slice(0, -1).map((r) => r.label);
+    // Minimums left from another scale have no box here, so they would block every save
+    this.oddCuts = isPctGrading() ? [] : Object.keys(cut).filter((k) => !fits.includes(k)); for (const k of this.oddCuts) delete cut[k];
     this.v = {
       course_code: f.course_code || '', course_title: f.course_title || '', units: blank(f.units) ? '' : String(f.units),
       term: this.rec ? courseTerm(this.rec) : o.term || viewedTermPath(plugin), status: f.status || 'In progress', official_grade: blank(f.official_grade) ? '' : String(f.official_grade),
       section: f.section || '', room: f.room || '', schedule: f.schedule || '', instructor: f.instructor || '', contact: f.contact || '', consultation: f.consultation || '', meeting_space: f.meeting_space || '', syllabus: f.syllabus || '',
-      cut: HQCore.parseCutoffs(f.cutoffs, grading()), retake: f.retake === true,
-      times, absence_limit: blank(f.absence_limit) ? '' : String(f.absence_limit),
+      cut, retake: f.retake === true,
+      times, remind: f.class_reminders !== false, term_start: '', term_end: '', absence_limit: blank(f.absence_limit) ? '' : String(f.absence_limit),
       comps: [{ name: '', weight: '' }], copyFrom: '', line: '',
     };
   }
@@ -205,7 +212,7 @@ class CourseModal extends Modal {
     text(c, 'Course code', 'course_code', { ph: 'e.g. CS 101', focus: !this.rec });
     text(c, 'Course title', 'course_title', { ph: 'e.g. Introduction to Programming' });
     text(c, unitWord() === 'unit' ? 'Units' : 'Credits', 'units', { type: 'number', ph: 'e.g. 3', desc: `Needed for your ${avgName()}. Type 0 if the course has none.` });
-    new Setting(c).setName('Term').addDropdown((d) => { for (const t of sortedTerms(P).reverse()) d.addOption(t.path, String(t.code).includes(t.period) ? t.code : `${t.code}, ${t.period}`); d.setValue(v.term || '').onChange((s) => (v.term = s)); });
+    new Setting(c).setName('Term').addDropdown((d) => { for (const t of sortedTerms(P).reverse()) d.addOption(t.path, String(t.code).includes(t.period) ? t.code : `${t.code}, ${t.period}`); d.setValue(v.term || '').onChange((s) => { v.term = s; v.term_start = v.term_end = ''; this.draw(); }); });
     new Setting(c).setName('Status').addDropdown((d) => { COURSE_STATUS.forEach((s) => d.addOption(s, s)); d.setValue(v.status).onChange((s) => (v.status = s)); });
 
     this.drawTimes(c, firstDraw);
@@ -221,6 +228,7 @@ class CourseModal extends Modal {
     if (!isPctGrading()) {
       const defs = HQCore.cutoffsFor({}, gs);
       g.createDiv({ cls: 'hq-form-hint', text: `The lowest percentage for each grade, from the syllabus. ${defs[0] === null ? 'Boxes you leave blank stay unknown, and no grade is shown where that matters.' : 'Blank boxes use your usual minimums where they fit.'}` });
+      if (this.oddCuts.length) g.createDiv({ cls: 'hq-form-hint', text: `Minimums for ${this.oddCuts.join(', ')} are not used on your scale. Saving removes them.` });
       const cut = g.createDiv({ cls: 'hq-cutoffs' });
       gs.scale.slice(0, -1).forEach((r, i) => {
         const w = cut.createEl('label', { cls: 'hq-cut' }); w.createSpan({ text: r.label });
@@ -233,7 +241,7 @@ class CourseModal extends Modal {
     new Setting(g).setName('Official grade').setDesc('The final grade your school records. It replaces the calculated one.').addText((x) => x.setPlaceholder(isPctGrading() ? 'e.g. 91' : gs.scale.slice(0, 3).map((r) => r.label).join(', ') + '…').setValue(v.official_grade).onChange((s) => (v.official_grade = s.trim())));
 
     // Offered only when it can matter: another course has this code, or it was already marked
-    const again = v.retake || P.records.courses.some((r) => r !== this.rec && courseKey(r.fm.course_code) && courseKey(r.fm.course_code) === courseKey(v.course_code));
+    const again = v.retake || P.records.courses.some((r) => !(this.rec && r.path === this.rec.path) && courseKey(r.fm.course_code) && courseKey(r.fm.course_code) === courseKey(v.course_code));
     if (again) new Setting(g).setName('This is a retake').setDesc(`You took ${v.course_code || 'this course'} before. Settings decides which attempts count in your overall ${avgName()}.`).addToggle((t) => t.setValue(v.retake).onChange((b) => { v.retake = b; }));
 
     if (!this.rec) this.drawComponents(c);
@@ -242,7 +250,7 @@ class CourseModal extends Modal {
   }
   // Class times and the absence limit
   drawTimes(c, firstDraw) {
-    const v = this.v, sec = c.createEl('details', { cls: 'hq-form-sec' }); sec.open = this.timesOpen === undefined ? !!(this.focus ? this.focus !== 'cutoffs' : v.times.length) : this.timesOpen;
+    const v = this.v, sec = c.createEl('details', { cls: 'hq-form-sec' }); sec.open = this.timesOpen === undefined ? !!(this.focus ? this.focus !== 'cutoffs' : !this.rec || v.times.length) : this.timesOpen;
     sec.addEventListener('toggle', () => { this.timesOpen = sec.open; });
     sec.createEl('summary', { text: 'Class times and absences' });
     if (this.focus === 'times' && !v.times.length) v.times.push({ days: [], start: '', end: '', room: '' });
@@ -260,8 +268,18 @@ class CourseModal extends Modal {
       iconBtn(line, 'x', 'Remove this class time', () => { v.times.splice(i, 1); this.timesOpen = true; this.draw(); });
     });
     for (const x of this.oddTimes) sec.createDiv({ cls: 'hq-form-hint', text: `Not understood, kept as it is: ${HQCore.parseMeetings(x).problems[0]}` });
+    if (!v.times.length) sec.createDiv({ cls: 'hq-form-hint', text: 'Classes repeat on your Calendar until the term ends' + (remindLead() ? `, with a reminder ${remindLead()} minutes before each one.` : '.') });
     const add = sec.createEl('button', { cls: 'hq-link-btn', text: v.times.length ? 'Add another time' : 'Add a class time' });
     add.addEventListener('click', () => { v.times.push({ days: [], start: '', end: '', room: '' }); this.timesOpen = true; this.draw(); window.setTimeout(() => { const d = this.contentEl.querySelectorAll('.hq-days'), b = d.length && d[d.length - 1].querySelector('button'); if (b) b.focus(); }, 0); });
+    if (v.times.length) {
+      // Dates are asked for here only when the term has none: they say when the weekly classes start and stop
+      const t = this.plugin.records.terms.find((x) => x.path === v.term);
+      if (t && !(t.fm.start && t.fm.end)) {
+        const s = new Setting(sec).setClass('hq-term-dates').setName('First and last day of classes').setDesc(`Optional, for the whole term. Without them, classes show every week and can’t go to Google or Apple Calendar.`);
+        for (const [k, prop, label] of [['term_start', 'start', 'First day of classes'], ['term_end', 'end', 'Last day of classes']]) { s.addText((x) => { x.inputEl.type = 'date'; x.inputEl.setAttr('aria-label', label); x.setValue(v[k] || String(t.fm[prop] || '')).onChange((d) => (v[k] = d)); }); }
+      }
+      new Setting(sec).setName('Class reminders').setDesc(remindLead() ? `${remindLead()} minutes before each class.` : 'Reminders are off for every course on this device. Turn them on with Reminders and sync, beside your week.').addToggle((x) => x.setValue(v.remind).onChange((b) => (v.remind = b)));
+    }
     new Setting(sec).setName('Absence limit').setDesc('The most absences your school allows for this course. Leave blank if you do not track it.').addText((x) => { x.inputEl.type = 'number'; x.inputEl.min = '0'; x.setPlaceholder('e.g. 6').setValue(v.absence_limit).onChange((s) => (v.absence_limit = s)); if (this.focus === 'limit' && firstDraw) window.setTimeout(() => { sec.scrollIntoView(); x.inputEl.focus(); }, 30); });
     if (this.focus === 'times' && firstDraw) window.setTimeout(() => sec.scrollIntoView(), 30);
   }
@@ -314,23 +332,26 @@ class CourseModal extends Modal {
   async _save() {
     const P = this.plugin, v = this.v, R = P.records;
     const code = v.course_code.trim().replace(/\s+/g, ' ');
-    if (!code) { this.msg.setText('Enter the course code.'); return; }
+    if (!code) { refuse(this, 'Enter the course code.', 'Course code'); return; }
     if (v.units !== '' && !(Number(v.units) >= 0)) { this.msg.setText(`${unitWord() === 'unit' ? 'Units' : 'Credits'} must be a number.`); return; }
-    if (!v.term) { this.msg.setText('Pick a term. Create one first if the list is empty.'); return; }
+    if (!v.term) { refuse(this, 'Pick a term. Create one first if the list is empty.', 'Term'); return; }
     const termRec = R.terms.find((t) => t.path === v.term);
-    const clash = R.courses.find((r) => r !== this.rec && courseTerm(r) === v.term && String(r.fm.course_code).toUpperCase() === code.toUpperCase());
+    const clash = R.courses.find((r) => !(this.rec && r.path === this.rec.path) && courseTerm(r) === v.term && String(r.fm.course_code).toUpperCase() === code.toUpperCase());
     if (clash) { this.msg.setText(`${code} is already in ${termRec.fm.term}.`); return; }
     const comps = this.rec ? [] : v.comps.filter((x) => x.name.trim());
     for (const x of comps) if (x.weight !== '' && !(Number(x.weight) >= 0)) { this.msg.setText(`Weight for ${x.name} must be a number.`); return; }
     const names = comps.map((x) => x.name.trim().toUpperCase());
     if (new Set(names).size !== names.length) { this.msg.setText('Two parts have the same name.'); return; }
     const times = this.timeLines(); if (times.error) { this.msg.setText(times.error); return; }
+    const day1 = v.term_start || String(termRec.fm.start || ''), dayN = v.term_end || String(termRec.fm.end || '');
+    if ((v.term_start || v.term_end) && day1 && dayN && dayN <= day1) { refuse(this, 'Classes must end after they start.', 'Last day of classes'); return; }
     if (v.absence_limit !== '' && !(Number(v.absence_limit) >= 0)) { this.msg.setText('The absence limit must be a number.'); return; }
     const order = (k) => { const i = grading().scale.findIndex((r) => r.label === k); return i < 0 ? 999 : i; };
     const cutText = Object.keys(v.cut).filter((k) => isFinite(v.cut[k])).sort((a, b) => order(a) - order(b)).map((k) => `${k} ${v.cut[k]}`).join(', ');
     // Minimums that contradict each other would give a wrong grade without a word, so they are not saved
     const cutBad = HQCore.cutoffProblems(cutText, grading()); if (cutBad.length) { this.msg.setText(cutBad[0]); return; }
     const og = v.official_grade, val = HQCore.gradeValue(og, grading());
+    if (og && pctOdd(og) && this.sureOf !== og) { this.sureOf = og; this.msg.setText(`${og}% is outside 0 to 100. Fix it, or save again to keep it.`); return; }
     if (og && !val.counts && !val.dropped && !knownMark(og) && this.sureOf !== og) { this.sureOf = og; this.msg.setText(`"${og}" is not on your grading scale, so it will not count in your ${avgName()}. Fix it, or save again to keep it.`); return; }
     const fields = [
       ['course_code', code], ['course_title', v.course_title.trim() || null], ['term', lk(termRec.path, termRec.fm.term)], ['units', numOrNull(v.units)], ['status', v.status], ['official_grade', v.official_grade || null], ['cutoffs', cutText || null],
@@ -340,24 +361,34 @@ class CourseModal extends Modal {
     // Only written when used, so courses without them keep the properties they have
     if (v.retake || (this.rec && 'retake' in this.rec.fm)) fields.push(['retake', v.retake || null]);
     if (times.lines.length || (this.rec && 'class_times' in this.rec.fm)) fields.push(['class_times', times.lines.length ? times.lines : null]);
+    if (!v.remind || (this.rec && 'class_reminders' in this.rec.fm)) fields.push(['class_reminders', v.remind ? null : false]);
+    // Only the dates typed here are written; one that was already on the term is left to the term
+    const dates = {}; for (const [k, prop] of [['term_start', 'start'], ['term_end', 'end']]) if (times.lines.length && v[k] && v[k] !== String(termRec.fm[prop] || '')) dates[prop] = v[k];
+    const saveDates = async () => { if (Object.keys(dates).length) await setFm(P, termRec.path, dates); }, plain = (l) => JSON.stringify(HQCore.parseMeetings(l).meetings), lead = activeTermRec(P);
+    // Said only when it is so: the times are new, and these classes do show on the Calendar
+    const newTimes = times.lines.length > 0 && plain(times.lines) !== plain(this.rec && this.rec.fm.class_times) && !['Withdrawn', 'Completed'].includes(v.status) && !!((lead && lead.path === v.term) || (day1 && dayN)) && !(dayN && dayN < todayStr());
     if (v.absence_limit !== '' || (this.rec && 'absence_limit' in this.rec.fm)) fields.push(['absence_limit', numOrNull(v.absence_limit)]);
     if (this.rec) {
       const old = this.rec, oldCode = old.fm.course_code;
       (P.cutsEdited = P.cutsEdited || new Set()).add(old.path); // clearing cutoffs here may take the grade away on purpose
-      await setFm(P, old.path, Object.fromEntries(fields));
+      await setFm(P, old.path, Object.fromEntries(fields)); await saveDates();
       let path = old.path;
       if (code !== oldCode) path = await renameCourse(P, old, code);
-      new Notice(`Saved ${code}`); this.close(); store.set('view-course', path); return;
+      if (newTimes) sayScheduled(P, `Saved ${code}`, v.remind); else new Notice(`Saved ${code}`);
+      this.close(); store.set('view-course', path); return;
     }
     // New course file: the code, or "code (term)" if another term already uses that name
     const name = fileOf(P, `${DB.courses}/${fileSafe(code)}.md`) ? `${code} (${termRec.fm.term})` : code;
     const f = await P.createRecord(DB.courses, name, fields);
-    await appendBody(P, f, COURSE_BODY);
+    await appendBody(P, f, COURSE_BODY); await saveDates();
     for (const x of comps) await createComponent(P, f.path, code, x.name.trim(), x.weight === '' ? null : Number(x.weight) / 100);
     store.set('view-term', termRec.path); store.set('view-course', f.path);
-    new Notice(`Added ${code}${comps.length ? ` with ${plural(comps.length, 'part')}` : ''}`); this.close();
+    const said = `Added ${code}${comps.length ? ` with ${plural(comps.length, 'part')}` : ''}`; if (newTimes) sayScheduled(P, said, v.remind); else new Notice(said);
+    this.close();
   }
 }
+// On a percentage scale, 915 is far more likely to be 91.5 than extra credit
+const pctOdd = (g) => isPctGrading() && isFinite(Number(g)) && (Number(g) < 0 || Number(g) > 100);
 const courseKey = (code) => String(code || '').toUpperCase().replace(/[\s-]+/g, '');
 // INC, P, W and the marks listed in Settings: not a number, but not a mistake
 const knownMark = (g) => !!(HQCore.markFor(g, grading()) || HQCore.COMMON_MARKS[String(g).trim().toUpperCase()]);
@@ -423,7 +454,9 @@ async function exportCSV(plugin, keys, opt = {}) {
     const rows = R[k].filter((r) => !opt.only || opt.only.has(r.path)).map((r) => ({ path: r.path, fm: (mc.getFileCache(r.file) || {}).frontmatter || {} }));
     const cols = ['file']; for (const r of rows) for (const c of Object.keys(r.fm)) if (!cols.includes(c) && c !== 'position') cols.push(c);
     const csv = [cols.join(','), ...rows.map((r) => cols.map((c) => esc(c === 'file' ? baseName(r.path) : r.fm[c])).join(','))].join('\n') + '\n';
-    const p = normalizePath(`${dir}/${CSV_NAMES[k]} ${todayStr()}${opt.suffix || ''}.csv`);
+    // Two filtered exports on one day are two different lists, so the second gets its own name
+    let p = normalizePath(`${dir}/${CSV_NAMES[k]} ${todayStr()}${opt.suffix || ''}.csv`), i = 2;
+    while (opt.only && plugin.app.vault.getAbstractFileByPath(p)) p = normalizePath(`${dir}/${CSV_NAMES[k]} ${todayStr()}${opt.suffix || ''} (${i++}).csv`);
     const ex = plugin.app.vault.getAbstractFileByPath(p);
     if (ex instanceof TFile) await plugin.app.vault.process(ex, () => csv); else await plugin.app.vault.create(p, csv);
     made.push(p);

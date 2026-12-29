@@ -446,7 +446,7 @@ function computeFinance(R, now, out, cfg) {
     const inGoals = sum(from, (x) => x.savingsNet), adjust = sum(from, (x) => x.adjust);
     const start = num(a.fm.starting_balance);
     const current = start + income + refunds - expenses + tin - tout + adjust;
-    const free = current - inGoals;
+    const free = current - Math.max(0, inGoals); // a goal overdrawn by hand never adds money to spend
     const hasActual = !isBlank(a.fm.actual_balance);
     const diff = hasActual ? num(a.fm.actual_balance) - current : 0;
     A[a.path] = { kind: a.fm.kind, start, income, expenses, refunds, tin, tout, inGoals, current, adjust };
@@ -527,7 +527,7 @@ function computeFinance(R, now, out, cfg) {
   // ---- Dashboard ----
   const linked = X.filter((x) => (x.account && A[x.account]) || (x.to && A[x.to]) || (x.category && K[x.category]));
   const mt = linked.filter((x) => x.month === monthKey);
-  const accts = Object.values(A), liq = accts.filter((a) => a.kind === 'Liquid');
+  const accts = Object.values(A), liq = accts.filter((a) => a.kind !== 'Receivable'); // no kind set: still money you have
   const cats = Object.values(K);
   const inc = r2(sum(mt, (x) => x.income)), exp = r2(sum(mt, (x) => x.expense) - sum(mt, (x) => x.refund));
   const liquid = r2(sum(liq, (a) => a.current)), recv = r2(sum(accts.filter((a) => a.kind === 'Receivable'), (a) => a.current));
@@ -551,7 +551,7 @@ function computeFinance(R, now, out, cfg) {
     month_key: monthKey, is_current_month: !reportMonth || monthKey === ym(today),
     income: inc, expenses: exp, net_saved: r2(inc - exp), savings_rate: inc > 0 ? (inc - exp) / inc : null,
     liquid_cash: liquid, receivables: recv, set_aside: aside, set_aside_this_month: r2(sum(mt, (x) => x.savingsNet)),
-    free_to_spend: r2(liquid - aside), total_position: r2(liquid + recv),
+    free_to_spend: r2(liquid - Math.max(0, aside)), total_position: r2(liquid + recv),
     budget_limit: lim, budget_remaining: r2(lim - exp), budget_note: budgetNote,
     over_budget: over, near_limit: near, checks,
   };
@@ -633,7 +633,8 @@ function parseMeetings(v) {
   return { meetings, problems };
 }
 // Classes on one date, for courses that are running then
-function classesOn(courses, date, terms) {
+// `all` also gives the ones called off that day, marked `off`
+function classesOn(courses, date, terms, all) {
   const day = startOfDay(date), byPath = new Map((terms || []).map((t) => [t.path, t.fm])), out = [];
   for (const c of courses) {
     if (['Withdrawn', 'Completed'].includes(c.fm.status)) continue;
@@ -643,7 +644,8 @@ function classesOn(courses, date, terms) {
       if ((s && day < s) || (e && day > e)) continue;
       if (!s && !e && ['Completed', 'Planned'].includes(t.status)) continue;
     }
-    for (const m of parseMeetings(c.fm.class_times).meetings) if (m.day === day.getDay()) out.push({ path: c.path, code: c.fm.course_code || '', start: m.start, end: m.end, room: m.room });
+    const off = dateList(c.fm.no_class).includes(ymd(day)); if (off && !all) continue;
+    for (const m of parseMeetings(c.fm.class_times).meetings) if (m.day === day.getDay()) out.push({ ...(off ? { off } : {}), path: c.path, code: c.fm.course_code || '', start: m.start, end: m.end, room: m.room });
   }
   return out.sort((a, b) => a.start - b.start || a.end - b.end);
 }
@@ -696,9 +698,28 @@ function dailyMoney(o) {
   const billsDue = r2(sum(due, (x) => x.amount)), left = r2(num(o.free) - billsDue);
   return { perDay: left > 0 ? Math.floor((left / days) * 100 + 1e-6) / 100 : 0, short: left < 0 ? -left : 0, left, free: r2(num(o.free)), billsDue, bills: due, days, until: ymd(next), why: '' };
 }
+// The due date before one of a repeating bill's, counted from the first so month ends do not drift
+function prevDue(start, f, due) {
+  if (f === 'Weekly' || f === 'Every 2 weeks') return addDays(due, f === 'Weekly' ? -7 : -14);
+  const m = f === 'Monthly' ? 1 : f === 'Every 3 months' ? 3 : f === 'Every 6 months' ? 6 : 12;
+  return addMonths(start, (due.getFullYear() - start.getFullYear()) * 12 + due.getMonth() - start.getMonth() - m);
+}
+// Which due date of a repeating bill each payment settles, in the order given ('' for none). The second half of a cycle
+// pays the coming due date. The first half is a late payment for the last one, unless there was none or it is already paid.
+// `full` says which payments cover the whole bill: the second part of a split payment never pays the next due date.
+function paymentDues(firstDue, frequency, payments, full) {
+  const start = parseDate(firstDue), out = payments.map(() => ''), paid = new Set(); if (!start) return out;
+  const list = payments.map((p, i) => ({ i, d: parseDate(p) })).filter((x) => x.d).sort((a, b) => a.d - b.d);
+  for (const { i, d } of list) {
+    const next = nextDue(start, frequency, d), prev = prevDue(start, frequency, next); if (dayDiff(d, prev) <= 0) continue;
+    const late = dayDiff(next, start) > 0 && dayDiff(d, prev) <= dayDiff(next, prev) / 2 && (!paid.has(ymd(prev)) || !!(full && !full[i]));
+    out[i] = ymd(late ? prev : next); paid.add(out[i]);
+  }
+  return out;
+}
 // The last due date of a repeating bill, if it has passed and no payment matches it; otherwise null.
-// A payment belongs to the due date it is closest to, so halfway to the next one this lets go.
-function missedDue(firstDue, frequency, payments, now) {
+// A payment belongs to the due date it is closest to, or to the one it paid early. Halfway to the next one this lets go.
+function missedDue(firstDue, frequency, payments, now, full) {
   const start = parseDate(firstDue), today = startOfDay(now), len = { Weekly: 7, 'Every 2 weeks': 14, Monthly: 31, 'Every 3 months': 92, 'Every 6 months': 184, Yearly: 366 }[frequency];
   if (!start || !len || dayDiff(today, start) <= 0) return null;
   const after = (d) => nextDue(start, frequency, addDays(d, 1));
@@ -706,7 +727,7 @@ function missedDue(firstDue, frequency, payments, now) {
   while (dayDiff(next, today) < 0) { const n = after(next); if (dayDiff(n, next) <= 0) break; last = next; next = n; }
   const half = dayDiff(next, last) / 2;
   if (dayDiff(last, today) >= 0 || dayDiff(today, last) > half) return null;
-  return payments.some((p) => { const d = parseDate(p); return d && Math.abs(dayDiff(d, last)) <= half; }) ? null : ymd(last);
+  return payments.some((p) => { const d = parseDate(p); return d && Math.abs(dayDiff(d, last)) <= half; }) || paymentDues(firstDue, frequency, payments, full).includes(ymd(last)) ? null : ymd(last);
 }
 // The last day any money was logged, and how many days ago
 function lastLogged(transactions, now) {
@@ -746,6 +767,8 @@ const WEEKDAYS = ['Sunday', 'Monday'];
 const PRESET_KEYS = ['gpa4', 'gwa', 'percentage', 'qpi', 'custom'];
 const TERM_KEYS = ['semesters', 'trimesters', 'quarters', 'custom'];
 const realNum = (v) => v !== null && v !== undefined && String(v).trim() !== '' && typeof v !== 'boolean' && isFinite(Number(v));
+// A list of dates in a note, whichever way each was written
+const dateList = (v) => [...new Set(listOf(v).flatMap((x) => String(x).match(/\d{4}-\d{2}-\d{2}/g) || []).filter((x) => parseDate(x)))].sort();
 const listOf = (v) => (Array.isArray(v) ? v : isBlank(v) ? [] : [v]).map((x) => String(x).trim()).filter(Boolean);
 
 // The part of the settings that decides grades, in a fixed order, and a short check value for it.
@@ -1050,7 +1073,7 @@ function degreeProgress(o) {
 const HQCore = {
   MARK_EFFECTS, COMMON_MARKS, RETAKES, sameMeasure, markFor, parseMarks, formatMark, cutoffProblems, scaleProblems, componentMath, cleanDegree,
   PROFILE_FORMAT, profileFromSettings, settingsFromProfile, gradesLost, parseWeights, degreeProgress,
-  DAY_NAMES, clockText, formatMeeting, parseMeetings, classesOn, nextClass, absenceInfo, ALLOWANCE_EVERY, dailyMoney, missedDue, lastLogged, repeatExpenses,
+  DAY_NAMES, clockText, formatMeeting, parseMeetings, classesOn, dateList, nextClass, absenceInfo, ALLOWANCE_EVERY, dailyMoney, missedDue, paymentDues, lastLogged, repeatExpenses,
   isScored, NOTE_VERSION, noteFromSettings, settingsFromNote, gradingKey, gradingCheck, gradesFit, handEdits, isConflictCopy,
   computeAll, defaultConfig, GRADING_PRESETS, parseCutoffs, formatCutoffs, cutoffsFor, gradeFor, gradeValue, hasCutoffs, isFailing, honorsFor,
   parseDate, ymd, ym, daysBetween, dayDiff, addMonths, monthsBetween, nextDue, txnDerived, plainMoney,

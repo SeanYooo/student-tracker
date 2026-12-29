@@ -4,7 +4,7 @@
  * settings, formatting and first-run setup live in settings.js.
  */
 'use strict';
-const { Plugin, Modal, FuzzySuggestModal, Menu, Notice, Setting, MarkdownRenderChild, MarkdownView, TFile, normalizePath, debounce, setIcon, parseYaml } = require('obsidian');
+const { Plugin, Modal, FuzzySuggestModal, Menu, Notice, Setting, MarkdownRenderChild, MarkdownView, TFile, normalizePath, debounce, setIcon, addIcon, parseYaml } = require('obsidian');
 
 const DB = {
   tasks: 'Academics/Data/Tasks', courses: 'Academics/Data/Courses', components: 'Academics/Data/Grade Components',
@@ -64,6 +64,7 @@ module.exports = class StudentTrackerPlugin extends Plugin {
     this.addCommand({ id: 'create-pages', name: 'Create missing tracker pages', callback: () => offerPages(this, true) });
     this.addCommand({ id: 'open-calendar', name: 'Open Calendar', callback: () => this.open('Academics/Calendar.md') });
     this.addCommand({ id: 'open-finance', name: 'Open Money', callback: () => this.open('Finance/Finance Overview.md') });
+    addIcon('launo', LAUNO_ICON);
     this.addRibbonIcon('graduation-cap', 'Open Launo', () => this.open('Home.md'));
     this.addRibbonIcon('wallet', 'Add transaction', () => new TransactionModal(this).open());
     registerManage(this);
@@ -371,8 +372,12 @@ function sectionOf(path) {
 const OLD_SUBTITLES = new Set(['Things that need a decision', 'Class work, exams, bills and to-dos', 'Terms, courses, grading and assessments', 'Graded work and personal to-dos',
   'Balances worked out from your transactions', 'Recurring bills and subscriptions', 'Monthly limits per category', 'What you can spend, and where it went', 'Month by month: what came in, what went out, and where it went',
   'Money set aside stays in its account but is not free to spend', 'Search, filter, or click one to edit']);
+// The logo from docs/brand/launo-icon.svg, on the 100 by 100 grid Obsidian draws icons on
+const LAUNO_ICON = '<g transform="scale(1.0417)" fill="none" stroke-linecap="round" stroke-linejoin="round"><rect width="96" height="96" rx="22" fill="#FF5B35" stroke="none"/><path d="M33 21V66" stroke="#FFF6EC" stroke-width="13"/><path d="M33 68C41 57 47 60 53 65S66 71 73 60" stroke="#FF5B35" stroke-width="22"/><path d="M33 69C41 58 47 61 53 66S66 72 73 61" stroke="#2A1140" stroke-width="13"/></g>';
+const NAV_ICONS = { Home: 'home', Courses: 'graduation-cap', Calendar: 'calendar', Tasks: 'list-checks', Money: 'wallet', Guide: 'book-open' };
 function navItem(plugin, parent, label, path, active, cls) {
-  const a = parent.createEl('a', { cls: 'hq-nav-item' + (active ? ' is-active' : '') + (cls ? ' ' + cls : ''), text: label, href: '#', attr: { 'aria-current': active ? 'page' : null } });
+  const a = parent.createEl('a', { cls: 'hq-nav-item' + (active ? ' is-active' : '') + (cls ? ' ' + cls : ''), href: '#', attr: { 'aria-current': active ? 'page' : null } });
+  setIcon(a.createSpan({ attr: { 'aria-hidden': 'true' } }), NAV_ICONS[label]); a.createSpan({ text: label });
   openLink(plugin, a, path);
   return a;
 }
@@ -396,7 +401,8 @@ function syncAddButton(plugin) {
     }
     if (!want || (old && old.isConnected)) continue;
     const f = host.createDiv({ cls: 'hq-fab', attr: { 'data-hq-page': path } });
-    const b = f.createEl('button', { text: 'Add', attr: { 'aria-haspopup': 'menu' } });
+    const b = f.createEl('button', { attr: { 'aria-haspopup': 'menu' } });
+    setIcon(b.createSpan({ cls: 'hq-btn-icon', attr: { 'aria-hidden': 'true' } }), 'plus'); b.createSpan({ text: 'Add' });
     b.addEventListener('click', (e) => {
       e.preventDefault(); e.stopPropagation();
       const m = new Menu();
@@ -527,7 +533,7 @@ const RENDER = {
     // On every Money page the usual next step is the same one, in the same place
     else if (acts.includes('transaction')) acts = acts.filter((a) => a !== 'transaction').concat('transaction');
     else if (acts.length === 2 && path !== 'Home.md') acts.reverse();
-    if (acts.length) { const box = bar.createDiv({ cls: 'hq-actions' }); acts.slice(-2).forEach((a, i, l) => actionButton(box, ACTIONS[a][0], null, () => ACTIONS[a][2](plugin), i === l.length - 1)); }
+    if (acts.length) { const box = bar.createDiv({ cls: 'hq-actions' }); acts.slice(-2).forEach((a, i, l) => actionButton(box, ACTIONS[a][0], i === l.length - 1 ? 'plus' : null, () => ACTIONS[a][2](plugin), i === l.length - 1)); }
     syncAddButton(plugin);
   },
 };

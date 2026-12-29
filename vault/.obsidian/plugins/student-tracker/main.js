@@ -1066,7 +1066,7 @@ return module.exports; })();
  * settings, formatting and first-run setup live in settings.js.
  */
 'use strict';
-const { Plugin, Modal, FuzzySuggestModal, Menu, Notice, Setting, MarkdownRenderChild, MarkdownView, TFile, normalizePath, debounce, setIcon, parseYaml } = require('obsidian');
+const { Plugin, Modal, FuzzySuggestModal, Menu, Notice, Setting, MarkdownRenderChild, MarkdownView, TFile, normalizePath, debounce, setIcon, addIcon, parseYaml } = require('obsidian');
 
 const DB = {
   tasks: 'Academics/Data/Tasks', courses: 'Academics/Data/Courses', components: 'Academics/Data/Grade Components',
@@ -1126,6 +1126,7 @@ module.exports = class StudentTrackerPlugin extends Plugin {
     this.addCommand({ id: 'create-pages', name: 'Create missing tracker pages', callback: () => offerPages(this, true) });
     this.addCommand({ id: 'open-calendar', name: 'Open Calendar', callback: () => this.open('Academics/Calendar.md') });
     this.addCommand({ id: 'open-finance', name: 'Open Money', callback: () => this.open('Finance/Finance Overview.md') });
+    addIcon('launo', LAUNO_ICON);
     this.addRibbonIcon('graduation-cap', 'Open Launo', () => this.open('Home.md'));
     this.addRibbonIcon('wallet', 'Add transaction', () => new TransactionModal(this).open());
     registerManage(this);
@@ -1433,8 +1434,12 @@ function sectionOf(path) {
 const OLD_SUBTITLES = new Set(['Things that need a decision', 'Class work, exams, bills and to-dos', 'Terms, courses, grading and assessments', 'Graded work and personal to-dos',
   'Balances worked out from your transactions', 'Recurring bills and subscriptions', 'Monthly limits per category', 'What you can spend, and where it went', 'Month by month: what came in, what went out, and where it went',
   'Money set aside stays in its account but is not free to spend', 'Search, filter, or click one to edit']);
+// The logo from docs/brand/launo-icon.svg, on the 100 by 100 grid Obsidian draws icons on
+const LAUNO_ICON = '<g transform="scale(1.0417)" fill="none" stroke-linecap="round" stroke-linejoin="round"><rect width="96" height="96" rx="22" fill="#FF5B35" stroke="none"/><path d="M33 21V66" stroke="#FFF6EC" stroke-width="13"/><path d="M33 68C41 57 47 60 53 65S66 71 73 60" stroke="#FF5B35" stroke-width="22"/><path d="M33 69C41 58 47 61 53 66S66 72 73 61" stroke="#2A1140" stroke-width="13"/></g>';
+const NAV_ICONS = { Home: 'home', Courses: 'graduation-cap', Calendar: 'calendar', Tasks: 'list-checks', Money: 'wallet', Guide: 'book-open' };
 function navItem(plugin, parent, label, path, active, cls) {
-  const a = parent.createEl('a', { cls: 'hq-nav-item' + (active ? ' is-active' : '') + (cls ? ' ' + cls : ''), text: label, href: '#', attr: { 'aria-current': active ? 'page' : null } });
+  const a = parent.createEl('a', { cls: 'hq-nav-item' + (active ? ' is-active' : '') + (cls ? ' ' + cls : ''), href: '#', attr: { 'aria-current': active ? 'page' : null } });
+  setIcon(a.createSpan({ attr: { 'aria-hidden': 'true' } }), NAV_ICONS[label]); a.createSpan({ text: label });
   openLink(plugin, a, path);
   return a;
 }
@@ -1458,7 +1463,8 @@ function syncAddButton(plugin) {
     }
     if (!want || (old && old.isConnected)) continue;
     const f = host.createDiv({ cls: 'hq-fab', attr: { 'data-hq-page': path } });
-    const b = f.createEl('button', { text: 'Add', attr: { 'aria-haspopup': 'menu' } });
+    const b = f.createEl('button', { attr: { 'aria-haspopup': 'menu' } });
+    setIcon(b.createSpan({ cls: 'hq-btn-icon', attr: { 'aria-hidden': 'true' } }), 'plus'); b.createSpan({ text: 'Add' });
     b.addEventListener('click', (e) => {
       e.preventDefault(); e.stopPropagation();
       const m = new Menu();
@@ -1589,7 +1595,7 @@ const RENDER = {
     // On every Money page the usual next step is the same one, in the same place
     else if (acts.includes('transaction')) acts = acts.filter((a) => a !== 'transaction').concat('transaction');
     else if (acts.length === 2 && path !== 'Home.md') acts.reverse();
-    if (acts.length) { const box = bar.createDiv({ cls: 'hq-actions' }); acts.slice(-2).forEach((a, i, l) => actionButton(box, ACTIONS[a][0], null, () => ACTIONS[a][2](plugin), i === l.length - 1)); }
+    if (acts.length) { const box = bar.createDiv({ cls: 'hq-actions' }); acts.slice(-2).forEach((a, i, l) => actionButton(box, ACTIONS[a][0], i === l.length - 1 ? 'plus' : null, () => ACTIONS[a][2](plugin), i === l.length - 1)); }
     syncAddButton(plugin);
   },
 };
@@ -2596,6 +2602,7 @@ function noteLink(plugin, parent, text, path) {
 }
 function actionButton(parent, label, icon, cb, primary) {
   const b = parent.createEl('button', { cls: 'hq-action' + (primary ? ' is-primary' : '') });
+  if (icon) setIcon(b.createSpan({ cls: 'hq-btn-icon', attr: { 'aria-hidden': 'true' } }), icon);
   b.createSpan({ text: label });
   b.addEventListener('click', cb);
   return b;
@@ -2732,13 +2739,21 @@ function titleOf(t) {
 }
 // A course's standing in a list: its grade, or the percentage behind it when the minimums cannot name one yet
 const gradeNow = (f) => fmtGrade(f.final_grade) || (f.live_grade ? `${Math.round(parseFloat(f.live_grade) * 10) / 10}%` : '–');
+// A way to another page: the text, then an arrow. Underlined text acts here instead.
+function goLink(plugin, parent, text, path, cls) {
+  const a = parent.createEl('a', { cls: 'hq-go' + (cls ? ' ' + cls : ''), text, href: '#' });
+  setIcon(a.createSpan({ attr: { 'aria-hidden': 'true' } }), 'chevron-right'); openLink(plugin, a, path);
+  return a;
+}
+// The one tinted panel a page opens with
+const answerBox = (parent, cls) => parent.createDiv({ cls: 'hq-answer' + (cls ? ' ' + cls : '') });
 // Section heading in sentence case, with an optional quiet count and trailing link
 function head(parent, title, opt = {}) {
   const h = parent.createDiv({ cls: 'hq-h' + (opt.tone ? ' is-' + opt.tone : '') });
   h.createEl(opt.level || 'h2', { cls: 'hq-h-title', text: title });
   if (opt.count !== undefined && opt.count !== null) h.createSpan({ cls: 'hq-h-count', text: String(opt.count) });
   if (opt.note) h.createSpan({ cls: 'hq-h-note', text: opt.note });
-  if (opt.link) { const a = h.createEl('a', { cls: 'hq-h-link', text: opt.link[0], href: '#' }); openLink(opt.plugin, a, opt.link[1]); }
+  if (opt.link) goLink(opt.plugin, h, opt.link[0], opt.link[1], 'hq-h-link');
   return h;
 }
 // A quiet figure: label above, value below. `lead` is the one figure a page exists to show.
@@ -2774,7 +2789,7 @@ function workRow(plugin, parent, t, today, opt = {}) {
     box.addEventListener('click', async (e) => { e.stopPropagation(); if (row.hasClass('is-saving')) return; row.addClass('is-saving'); await toggleDone(plugin, t); });
   }
   const late = !done && d && d < today, soon = !done && d && !late && d - today <= DAY_MS;
-  row.createSpan({ cls: 'hq-wr-when' + (late ? ' is-late' : soon ? ' is-soon' : ''), text: late ? (Math.round((today - d) / DAY_MS) === 1 ? 'Yesterday' : `${Math.round((today - d) / DAY_MS)}d late`) : opt.weekday && d ? weekdayDate(d, today) : shortDate(d, today) });
+  row.createSpan({ cls: 'hq-wr-when' + (late ? ' is-late' : soon ? ' is-soon' : ''), text: late ? (Math.round((today - d) / DAY_MS) === 1 ? 'Yesterday' : `${Math.round((today - d) / DAY_MS)}d late`) : opt.weekday && d ? weekdayDate(d, today) : shortDate(d, today, { plain: wait }) });
   const main = row.createDiv({ cls: 'hq-wr-main' });
   if (courseCode(t) && !opt.hideCourse) courseDot(main, courseCode(t));
   const a = main.createEl('a', { cls: 'hq-wr-title hq-title-text', text: titleOf(t), href: '#', attr: { title: 'Edit (⌘-click opens the note)' } }); editLink(plugin, a, t.path, () => new AssessmentModal(plugin, { rec: t }).open());
@@ -3439,7 +3454,7 @@ function termRuler(plugin, res, parent, today) {
     .filter((o) => o.d && o.d >= c.start && o.d <= c.end).sort((a, b) => a.d - b.d);
   const ahead = items.filter((o) => o.d >= today && !o.t.fm.done);
   const max = Math.max(40, ...items.map((o) => o.w || 0)), weeks = Math.ceil(span / 7);
-  const el = parent.createDiv({ cls: 'hq-ruler' });
+  const el = answerBox(parent, 'hq-ruler');
   const plot = el.createDiv({ cls: 'hq-ruler-plot', attr: { role: 'img', 'aria-label': `Your term: ${plural(items.length, 'graded item')} over ${plural(weeks, 'week')}, ${ahead.length} still ahead${ahead.length ? `. Next: ${ahead.slice(0, 3).map((o) => `${titleOf(o.t)}, ${fmtDate(o.d, { month: 'short', day: 'numeric' })}`).join('; ')}` : ''}` } });
   // Work due the same day stands side by side, centred on that day and never past the end of the term
   const onDay = new Map(), dayCount = new Map(); for (const o of items) dayCount.set(+o.d, (dayCount.get(+o.d) || 0) + 1);
@@ -3486,7 +3501,7 @@ function todayClasses(plugin, side) {
     const next = list.find((c) => c.start > m);
     for (const c of list) {
       const over = c.end <= m, on = c.start <= m && !over;
-      const r = sec.createDiv({ cls: 'hq-class' + (over ? ' is-past' : '') });
+      const r = sec.createDiv({ cls: 'hq-class' + (over ? ' is-past' : on ? ' is-now' : '') });
       r.createSpan({ cls: 'hq-class-at', text: clockShort(c.start) });
       const d = r.createDiv(), a = d.createEl('a', { href: '#' }); courseDot(a, c.code, c.path);
       a.addEventListener('click', (e) => { e.preventDefault(); openCourse(plugin, c.path); });
@@ -3517,13 +3532,14 @@ function termStanding(plugin, res, side) {
     r.createEl('b', { cls: isFail(f.final_grade) ? 'hq-bad' : '', text: gradeNow(f) });
     r.addEventListener('click', (e) => { e.preventDefault(); openCourse(plugin, c.path); });
   }
-  if (cs.length > 1 || degreeState(plugin, res).recorded) noteLink(plugin, sec.createDiv({ cls: 'hq-cap' }), 'Progress', 'Academics/Academics.md');
+  if (cs.length > 1 || degreeState(plugin, res).recorded) goLink(plugin, sec.createDiv({ cls: 'hq-cap' }), 'Progress', 'Academics/Academics.md');
 }
 
 RENDER.home = function (el, plugin, res) {
   const R = plugin.records, today = HQCore.parseDate(todayStr());
   // A new, empty vault: one way forward instead of a page of zeros
   if (!R.terms.length && !R.courses.length && !R.accounts.length) {
+    setIcon(el.createDiv({ cls: 'hq-mark-launo', attr: { 'aria-hidden': 'true' } }), 'launo');
     emptyState(el, 'Say how your school grades and add one course. You can see where you stand with your first score.', ['Start', () => new SetupModal(plugin).open()]);
     const alt = el.createDiv({ cls: 'hq-setup-alt' }); alt.appendText('Or look around first: ');
     const b = alt.createEl('button', { cls: 'hq-link-btn', text: 'load sample data' }); b.addEventListener('click', () => loadSample(plugin));
@@ -3565,13 +3581,13 @@ function dueNext(plugin, res, main, today) {
   const MAXIMUM = 14;
   for (const it of items.slice(0, MAXIMUM)) {
     const n = Math.round((it.d - today) / DAY_MS);
-    group(String(+it.d), n === 0 ? 'Today' : n < 0 || n > 7 ? fmtDate(it.d, { month: 'short' }) : fmtDate(it.d, { weekday: 'short' }), String(it.d.getDate()), n < 0 ? 'is-late' : '', fmtDate(it.d, { weekday: 'long', month: 'long', day: 'numeric' }));
+    group(String(+it.d), n === 0 ? 'Today' : n < 0 || n > 7 ? fmtDate(it.d, { month: 'short' }) : fmtDate(it.d, { weekday: 'short' }), String(it.d.getDate()), n < 0 ? 'is-late' : n === 0 ? 'is-today' : '', fmtDate(it.d, { weekday: 'long', month: 'long', day: 'numeric' }));
     if (it.task) dueRow(plugin, res, list, it.task, n);
     else if (it.bill) billRow(plugin, res, list, it.bill, today);
     else if (it.todo) todoLine(plugin, list, it.todo, n);
     else { const r = dueLine(list, 'is-event'); r.main.createSpan({ cls: 'hq-wr-title', text: it.ev.title }); r.right.setText([it.ev.time, it.ev.cal].filter(Boolean).join(', ')); }
   }
-  if (items.length > MAXIMUM) noteLink(plugin, wk.createDiv({ cls: 'hq-quiet hq-cap' }), `${items.length - MAXIMUM} more on Tasks`, 'Academics/Tasks.md');
+  if (items.length > MAXIMUM) goLink(plugin, wk.createDiv({ cls: 'hq-quiet hq-cap' }), `${items.length - MAXIMUM} more on Tasks`, 'Academics/Tasks.md');
   if (undated.length) {
     group('nodate', 'Any', 'day', 'is-nodate');
     for (const p of undated.slice(0, 5)) todoLine(plugin, list, p, 0);
@@ -3625,7 +3641,7 @@ RENDER.taskboard = function (el, plugin, res) {
   const later = open.filter((o) => o.d && daysTo(o.d, today) > 7), undated = open.filter((o) => !o.d);
   const wait = all.filter((o) => needsScore(plugin, o.x)), optional = all.filter((o) => awaitingScore(o.x) && hasOfficialGrade(plugin, o.x));
   const say = whatNext(plugin, res, mine, today);
-  if (say) el.createDiv({ cls: 'hq-say', text: say });
+  if (say) el.createDiv({ cls: 'hq-say hq-answer', text: say });
   const cols = el.createDiv({ cls: 'hq-cols hq-tk' }), main = cols.createDiv({ cls: 'hq-col-main' }), side = cols.createDiv({ cls: 'hq-col-side' });
   const group = (title, items, opt = {}) => {
     if (!items.length) return;
@@ -3706,7 +3722,7 @@ function dayList(plugin, res, parent, items, today, opt = {}) {
     const n = o.d ? daysTo(o.d, today) : null, k = o.d ? String(+o.d) : '';
     if (k !== key) {
       key = k;
-      const g = parent.createDiv({ cls: 'hq-day' + (!o.d ? ' is-nodate' : n < 0 && !opt.calm ? ' is-late' : '') }), d = g.createDiv({ cls: 'hq-day-date', attr: { title: o.d ? fmtDate(o.d, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }) : null } });
+      const g = parent.createDiv({ cls: 'hq-day' + (!o.d ? ' is-nodate' : n < 0 && !opt.calm ? ' is-late' : n === 0 ? ' is-today' : '') }), d = g.createDiv({ cls: 'hq-day-date', attr: { title: o.d ? fmtDate(o.d, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }) : null } });
       if (!o.d) { d.createSpan({ text: 'No' }); d.createEl('b', { text: 'date' }); }
       else { d.createSpan({ text: n === 0 ? 'Today' : n > 0 && n <= 7 ? fmtDate(o.d, { weekday: 'short' }) : fmtDate(o.d, { month: 'short' }) }); d.createEl('b', { text: String(o.d.getDate()) }); }
       list = g.createDiv({ cls: 'hq-day-items' });
@@ -3960,9 +3976,9 @@ function monthPicker(plugin, res, parent) {
   const cur = HQCore.ym(HQCore.parseDate(todayStr()));
   const step = (n) => { const [y, m] = d.month_key.split('-').map(Number); const t = new Date(y, m - 1 + n, 1); const k = HQCore.ym(t); setReportMonth(plugin, k >= cur ? '' : k); };
   const pb = w.createEl('button', { cls: 'hq-icon-btn', attr: { 'aria-label': 'Previous month' } }); setIcon(pb, 'chevron-left'); pb.addEventListener('click', () => step(-1));
+  const nb = w.createEl('button', { cls: 'hq-icon-btn', attr: { 'aria-label': 'Next month' } }); setIcon(nb, 'chevron-right'); nb.addEventListener('click', () => step(1));
   const i = w.createEl('input', { type: 'month', attr: { 'aria-label': 'Month shown' } }); i.value = d.month_key;
   i.addEventListener('change', () => setReportMonth(plugin, i.value));
-  const nb = w.createEl('button', { cls: 'hq-icon-btn', attr: { 'aria-label': 'Next month' } }); setIcon(nb, 'chevron-right'); nb.addEventListener('click', () => step(1));
   nb.disabled = d.month_key >= cur;
   if (!d.is_current_month) { const b = w.createEl('button', { cls: 'hq-link-btn', text: 'This month' }); b.addEventListener('click', () => setReportMonth(plugin, '')); }
   return w;
@@ -4147,9 +4163,9 @@ RENDER.wallet = function (el, plugin, res) {
   const short = plugin.records.accounts.map((a) => { const f = F0.get(a.path) || {}; return [a, (Number(f.in_savings_goals) || 0) - (Number(f.current_balance) || 0)]; }).filter(([, v]) => v > 0.004);
   const from = short.length ? `Goals count ${money(short.reduce((a, [, v]) => a + v, 0))} that ${short.map(([a]) => a.fm.account || baseName(a.path)).join(' and ')} does not hold.`
     : `${money(d.total_position - d.receivables)} in your accounts, ${money(d.set_aside)} set aside in goals.`;
-  if (!plugin.records.bills.length) { moneyLead(plugin, res, el, { full: true, under: from, underBad: short.length > 0 }); return; }
+  if (!plugin.records.bills.length) { moneyLead(plugin, res, answerBox(el), { full: true, under: from, underBad: short.length > 0 }); return; }
   // The bills it takes out first sit beside it, so what is coming is never below the fold
-  const cols = el.createDiv({ cls: 'hq-cols hq-lead' }), main = cols.createDiv({ cls: 'hq-col-main' });
+  const cols = el.createDiv({ cls: 'hq-cols hq-lead' }), main = answerBox(cols, 'hq-col-main');
   moneyLead(plugin, res, main, { full: true, under: from, underBad: short.length > 0 });
   billsSoon(plugin, res, cols.createDiv({ cls: 'hq-col-side' }));
 };
@@ -4198,7 +4214,7 @@ RENDER['finance-home'] = function (el, plugin, res, opts, ctx) {
   const mon = main.createEl('section', { cls: 'hq-group' });
   const mh = mon.createDiv({ cls: 'hq-h hq-h-month' });
   monthPicker(plugin, res, mh).addClass('is-title');
-  { const a = mh.createEl('a', { cls: 'hq-h-link', text: 'Budget', href: '#' }); openLink(plugin, a, 'Finance/Budget.md'); }
+  goLink(plugin, mh, 'Budget', 'Finance/Budget.md', 'hq-h-link');
   const net = d.net_saved, rate = d.savings_rate;
   lede(mon, [
     [money(d.income) + ' in', d.income > 0 ? 'hq-good' : ''],
@@ -4294,7 +4310,7 @@ function budgetRows(plugin, res, parent, max) {
   const rest = cats.slice(max); if (!rest.length) return;
   // Sorted by need, so the ones left out are never over; saying what they have left settles it
   const over = rest.filter((x) => spentTone(x.f.month_spent || 0, x.lim) === 'bad').length;
-  noteLink(plugin, parent.createDiv({ cls: 'hq-cap' }), `${rest.length} more in Budget${over ? `, ${over} over the limit` : ''}`, 'Finance/Budget.md');
+  goLink(plugin, parent.createDiv({ cls: 'hq-cap' }), `${rest.length} more in Budget${over ? `, ${over} over the limit` : ''}`, 'Finance/Budget.md');
 }
 
 // One line for a bill, goal, account or category: name and details, a note, an amount and what you can do.
@@ -4322,7 +4338,7 @@ RENDER.accounts = function (el, plugin, res) {
   const list = R.accounts.map((a) => ({ a, f: F.get(a.path) || {} })).sort((x, y) => (x.a.fm.kind === 'Receivable') - (y.a.fm.kind === 'Receivable') || (y.f.current_balance || 0) - (x.f.current_balance || 0));
   if (!list.length) { emptyState(el, 'No accounts yet. Add the places your money is: a wallet, a bank, an e-wallet.', ['Add account', () => new AccountModal(plugin).open()]); return; }
   const have = d.total_position - d.receivables;
-  bigFigure(el, money(have), 'in your accounts', `${money(d.set_aside)} of it is set aside in goals, ${money(d.free_to_spend)} is not.${Math.abs(d.receivables) > 0.004 ? ` ${money(d.receivables)} owed to you is not counted.` : ''}`, have < 0);
+  bigFigure(answerBox(el), money(have), 'in your accounts', `${money(d.set_aside)} of it is set aside in goals, ${money(d.free_to_spend)} is not.${Math.abs(d.receivables) > 0.004 ? ` ${money(d.receivables)} owed to you is not counted.` : ''}`, have < 0);
   const box = el.createDiv({ cls: 'hq-mlist is-accounts' });
   for (const { a, f } of list) {
     const owed = a.fm.kind === 'Receivable', name = a.fm.account || a.file.basename, goals = f.in_savings_goals || 0;
@@ -4364,8 +4380,8 @@ RENDER.budget = function (el, plugin, res) {
   const daily = d.is_current_month && lim > 0 && d.budget_remaining > 0 ? `To stay within your limits: ${money(Math.floor(d.budget_remaining / left * 100 + 1e-6) / 100)} a day for the rest of ${fmtDate(now, { month: 'long' })}. ` : '';
   // Spending without a limit still comes out of the total, so the figure says how much of it there is
   const free = Math.round(rows.filter((x) => !(x.lim > 0)).reduce((s, x) => s + (x.f.month_spent || 0), 0) * 100) / 100, loose = free > 0.004 ? `, including ${money(free)} in categories without a limit` : '';
-  if (lim > 0) bigFigure(el, money(Math.abs(d.budget_remaining)), d.budget_remaining < 0 ? 'over budget' : `left of ${money(lim)}`, `${daily}${money(d.expenses)} spent${d.budget_remaining < 0 ? ` of ${money(lim)}` : d.is_current_month ? ' so far' : ''}${loose}.`, d.budget_remaining < 0);
-  else bigFigure(el, money(d.expenses), 'spent', `Type a monthly limit next to a category to see what is left.`);
+  if (lim > 0) bigFigure(answerBox(el), money(Math.abs(d.budget_remaining)), d.budget_remaining < 0 ? 'over budget' : `left of ${money(lim)}`, `${daily}${money(d.expenses)} spent${d.budget_remaining < 0 ? ` of ${money(lim)}` : d.is_current_month ? ' so far' : ''}${loose}.`, d.budget_remaining < 0);
+  else bigFigure(answerBox(el), money(d.expenses), 'spent', `Type a monthly limit next to a category to see what is left.`);
   // While limits are being typed the rows stay where they are, so the next one down is the one you saw there
   const held = limitOpen && limitOpen.page === el ? limitOpen.order : [], place = (x) => { const n = held.indexOf('limit:' + x.c.path); return n < 0 ? held.length : n; }, still = (a, b) => place(a) - place(b);
   const some = rows.filter((x) => x.lim > 0).sort((a, b) => still(a, b) || byNeed(a, b)), none = rows.filter((x) => !(x.lim > 0)).sort((a, b) => still(a, b) || (b.f.month_spent || 0) - (a.f.month_spent || 0) || String(a.c.fm.category).localeCompare(String(b.c.fm.category)));
@@ -4436,7 +4452,7 @@ RENDER['report-summary'] = function (el, plugin, res) {
   const inc = s((x) => x.income), exp = s((x) => x.expense), ref = s((x) => x.refund), net = inc - exp + ref;
   const [y0, m0] = months[0].split('-'), [y1, m1] = months[months.length - 1].split('-');
   const span = `${monthName(+m0 - 1, 'short')}${y0 !== y1 ? ' ' + y0 : ''} to ${monthName(+m1 - 1, 'short')} ${y1}`;
-  const w = el.createDiv({ cls: 'hq-figs hq-report-figs' });
+  const w = el.createDiv({ cls: 'hq-figs hq-answer' });
   figure(w, `Kept over ${months.length} month${months.length === 1 ? '' : 's'}`, money(net), { lead: true, tone: net < 0 ? 'bad' : null, sub: months.length > 1 ? span : 'So far', define: 'Income minus expenses plus refunds. Transfers and savings moves are excluded.' });
   // Monthly averages use finished months only; the current month is not over
   const nowKey = HQCore.ym(HQCore.parseDate(todayStr()));
@@ -4973,8 +4989,8 @@ RENDER.bills = function (el, plugin, res) {
   const bills = R.bills.slice().sort((a, b) => (a.fm.active !== true) - (b.fm.active !== true) || due(a).localeCompare(due(b)));
   const monthly = R.bills.reduce((s, b) => s + (Number((F.get(b.path) || {}).monthly_equivalent) || 0), 0);
   const total = (l) => money(l.reduce((s, b) => s + (Number(b.fm.amount) || 0), 0)), open = bills.filter((b) => state.get(b).due), late = open.filter((b) => state.get(b).due < today), soon = open.filter((b) => state.get(b).due >= today && state.get(b).due - today <= 7 * DAY_MS);
-  bigFigure(el, money(monthly), 'a month', `${plural(bills.filter((b) => b.fm.active === true).length, 'active bill')}. ${soon.length ? `${total(soon)} due in the next 7 days.` : `Nothing ${late.length ? 'else ' : ''}due in the next 7 days.`}`);
-  if (late.length) el.createDiv({ cls: 'hq-cap hq-bad', text: `${total(late)} overdue.` });
+  const ans = answerBox(el); bigFigure(ans, money(monthly), 'a month', `${plural(bills.filter((b) => b.fm.active === true).length, 'active bill')}. ${soon.length ? `${total(soon)} due in the next 7 days.` : `Nothing ${late.length ? 'else ' : ''}due in the next 7 days.`}`);
+  if (late.length) ans.createDiv({ cls: 'hq-cap hq-bad', text: `${total(late)} overdue.` });
   const list = el.createDiv({ cls: 'hq-mlist is-bills' });
   for (const b of bills) {
     const st = state.get(b), name = billName(b), r = moneyRow(list, st.cls);
@@ -5027,7 +5043,7 @@ RENDER.goals = function (el, plugin, res) {
   const R = plugin.records, F = res.fields, of = (g) => F.get(g.path) || {};
   const goals = R.goals.filter((g) => g.fm.goal || of(g).current_saved).sort((a, b) => (of(b).current_saved || 0) - (of(a).current_saved || 0));
   if (!goals.length) { emptyState(el, 'No savings goals yet. Add one, then use Add money to set money aside for it.', ['Add goal', () => new GoalModal(plugin).open()]); return; }
-  bigFigure(el, money(goals.reduce((s, g) => s + (of(g).current_saved || 0), 0)), 'set aside', 'It is still in your accounts, but kept out of what you can spend.');
+  bigFigure(answerBox(el), money(goals.reduce((s, g) => s + (of(g).current_saved || 0), 0)), 'set aside', 'It is still in your accounts, but kept out of what you can spend.');
   const list = el.createDiv({ cls: 'hq-mlist is-goals' });
   for (const g of goals) {
     const f = of(g), name = g.fm.goal || 'Untitled goal', tgt = Number(g.fm.target) || 0, end = HQCore.parseDate(g.fm.deadline);
@@ -5063,15 +5079,15 @@ function degreeSection(plugin, res, el) {
     q.createEl('button', { cls: 'hq-link-btn', text: `Add the ${unitWord()}s you already have` }).addEventListener('click', edit); return;
   }
   const h = head(sec, 'Your degree'); h.createEl('button', { cls: 'hq-h-link', text: 'Edit' }).addEventListener('click', edit);
-  const p = sec.createDiv({ cls: 'hq-big', text: D.average === null ? '–' : fmtAvg(D.average) }); p.createSpan({ cls: 'hq-big-unit', text: ` overall ${A}` });
+  const ans = answerBox(sec), p = ans.createDiv({ cls: 'hq-big', text: D.average === null ? '–' : fmtAvg(D.average) }); p.createSpan({ cls: 'hq-big-unit', text: ` overall ${A}` });
   const doing = D.projected ? D.projected.units : 0;
   if (D.required) {
     const w = (x) => `${Math.min(100, Math.max(0, x / D.required * 100)).toFixed(2)}%`, part = Math.min(doing, D.remaining);
-    const bar = sec.createDiv({ cls: 'hq-deg-bar', attr: { role: 'img', 'aria-label': `${num1(D.completed)} of ${units(D.required)} finished${part ? `, ${num1(part)} in progress` : ''}` } });
+    const bar = ans.createDiv({ cls: 'hq-deg-bar', attr: { role: 'img', 'aria-label': `${num1(D.completed)} of ${units(D.required)} finished${part ? `, ${num1(part)} in progress` : ''}` } });
     bar.createSpan({ cls: 'is-done' }).style.width = w(D.completed); if (part) bar.createSpan({ cls: 'is-now' }).style.width = w(part);
   }
   const line = [`${num1(D.completed)}${D.required ? ` of ${num1(D.required)}` : ''} ${unitWord()}${D.completed === 1 && !D.required ? '' : 's'} finished`, doing ? `${num1(doing)} in progress` : null, D.required && D.remaining === 0 ? 'all done' : null].filter(Boolean).join(', ') + '.';
-  sec.createDiv({ cls: 'hq-quiet', text: line + (D.projected && D.average !== null ? ` ${fmtAvg(D.projected.average)} if this term’s grades stay as they are.` : D.projected ? ` ${A} so far this term: ${fmtAvg(D.projected.average)}.` : '') });
+  ans.createDiv({ cls: 'hq-quiet', text: line + (D.projected && D.average !== null ? ` ${fmtAvg(D.projected.average)} if this term’s grades stay as they are.` : D.projected ? ` ${A} so far this term: ${fmtAvg(D.projected.average)}.` : '') });
   if (D.partial) { const q = sec.createDiv({ cls: 'hq-quiet' }); q.appendText(`This ${A} covers only courses added here. `); q.createEl('button', { cls: 'hq-link-btn', text: 'Add your earlier average' }).addEventListener('click', edit); }
   else if (!D.required) { const q = sec.createDiv({ cls: 'hq-quiet' }); q.createEl('button', { cls: 'hq-link-btn', text: `Add the ${unitWord()}s your degree requires` }).addEventListener('click', edit); q.appendText(' to see how much is left.'); }
   if (D.missing.length) {
@@ -5248,6 +5264,7 @@ RENDER['acad-manager'] = function (el, plugin, res) {
   for (const c of courses) {
     const f = res.fields.get(c.path) || {}, on = c.path === sel, wait = tasksOf(plugin, c.path).filter((t) => needsScore(plugin, t)).length;
     const b = list.createEl('button', { cls: 'hq-ci' + (on ? ' is-on' : '') + (c.fm.status === 'Withdrawn' ? ' is-off' : ''), attr: { role: 'tab', 'aria-selected': String(on), 'data-hq-key': 'course:' + c.path } });
+    tint(b, c.fm.course_code || baseName(c.path), c.path);
     courseDot(b.createSpan({ cls: 'hq-ci-code' }), c.fm.course_code || baseName(c.path), c.path);
     b.createEl('b', { cls: [isFail(f.final_grade) ? 'hq-bad' : '', fmtGrade(f.final_grade) ? '' : 'is-pct'].filter(Boolean).join(' '), text: gradeNow(f) });
     if (wait) b.createSpan({ cls: 'hq-ci-wait', text: `${wait} waiting`, attr: { 'aria-hidden': 'true' } });
@@ -5260,7 +5277,7 @@ RENDER['acad-manager'] = function (el, plugin, res) {
   const main = cc.createDiv({ cls: 'hq-cc-main' });
   courseWorkspace(main, plugin, res, courses.find((c) => c.path === sel));
   const under = side.createDiv({ cls: 'hq-cc-under' });
-  if (courses.length > 1 || degreeState(plugin, res).recorded || CFG.degree.required) openLink(plugin, under.createEl('a', { cls: 'hq-plain-link hq-cmp-link', text: 'Progress: every course and your degree', href: '#' }), 'Academics/Academics.md');
+  if (courses.length > 1 || degreeState(plugin, res).recorded || CFG.degree.required) goLink(plugin, under, 'Progress: every course and your degree', 'Academics/Academics.md', 'hq-cmp-link');
   weekTable(plugin, under, courses, view, active);
   termTools(plugin, res, under, terms, view, active);
 };
@@ -5391,7 +5408,9 @@ function gradeBar(ws, plugin, res, c, aim, now) {
       if (y && rank(x)) { x.side = x.at < y.at ? ' is-under' : ' is-over'; y.side = x.at < y.at ? ' is-over' : ' is-under'; }
       if (!y || rank(x)) { if (shown.length < 6) shown.push(x); }
     }
-    for (const x of shown) { const e = bar.createSpan({ cls: 'hq-gb-cut' + (x.l === aim ? ' is-aim' : x.l === now ? ' is-now' : '') + (x.side || ''), text: x.l, attr: { title: `${x.l} starts at ${x.at}%` } }); e.style.left = `${x.at}%`; }
+    // On a phone there is room for fewer names: these two first, then what stands clear of them
+    const clear = []; for (const x of shown.slice().sort((a, b) => rank(b) - rank(a))) { if (rank(x) || clear.every((y) => Math.abs(y.at - x.at) >= 17)) clear.push(x); }
+    for (const x of shown) { const e = bar.createSpan({ cls: 'hq-gb-cut' + (x.l === aim ? ' is-aim' : x.l === now ? ' is-now' : '') + (x.side || '') + (clear.includes(x) ? '' : ' is-tight'), text: x.l, attr: { title: `${x.l} starts at ${x.at}%` } }); e.style.left = `${x.at}%`; }
   }
   const key = ws.createDiv({ cls: 'hq-gb-key' });
   for (const [x, t] of [[p.locked, 'earned'], [p.open, 'still open'], [p.lost, 'missed']]) { const s = key.createSpan(); s.createEl('b', { text: pct(x) }); s.appendText(' ' + t); }
@@ -5414,13 +5433,12 @@ function courseWorkspace(el, plugin, res, c) {
   const comps = compsOf(plugin, c.path), has = !!f.live_grade, official = !blank(c.fm.official_grade);
   const wsum = comps.reduce((a, g) => a + (Number(g.fm.weight) || 0), 0);
   const T = targetMath(plugin, res, c, comps);
-  const gr = ws.createDiv({ cls: 'hq-gr' }), letter = fmtGrade(f.final_grade);
+  const stand = answerBox(ws, 'hq-stand'), gr = stand.createDiv({ cls: 'hq-gr' }), letter = fmtGrade(f.final_grade);
   // With no grade to name, the percentage is the figure. A dash only when nothing is scored.
   const lead = letter || (has ? f.live_grade : '–'), over = !!(res.parts && res.parts.get(c.path) && res.parts.get(c.path).open !== null && res.parts.get(c.path).open < 1e-6);
-  // A grade from a small part of the course is shown quietly: it can still move a long way
+  // A grade from a small part of the course can still move a long way, and the line beside it says so
   const parts = res.parts && res.parts.get(c.path), share = parts && parts.scored !== undefined && parts.scored !== null ? parts.scored : 1, early = !official && !over && share < 0.25;
-  if (early) gr.addClass('is-early');
-  gr.createSpan({ cls: 'hq-gr-letter' + (isFail(f.final_grade) ? ' is-fail' : '') + (letter || has ? '' : ' is-none') + (lead.length > 4 ? ' is-long' : ''), text: lead });
+  gr.createSpan({ cls: 'hq-gr-letter' + (isFail(f.final_grade) ? ' is-fail' : '') + (letter || has ? '' : ' is-none') + ((letter || has) && !official && c.fm.status !== 'Withdrawn' ? ' is-about' : '') + (lead.length > 4 ? ' is-long' : ''), text: lead });
   const say = gr.createDiv({ cls: 'hq-gr-say' });
   const line = (b, t) => { say.createEl('b', { text: b }); say.createDiv({ text: t }); };
   if (official) line('Official grade', has ? `Your scores came to ${f.live_grade}` : 'Recorded by your school');
@@ -5433,11 +5451,11 @@ function courseWorkspace(el, plugin, res, c) {
   }
   else if (over) line(isPctGrading() ? 'Calculated' : `${f.live_grade}, calculated`, 'Everything is scored');
   else line(isPctGrading() ? `So far, from ${sharePct(share)} of the grade` : `${f.live_grade} so far, from ${sharePct(share)} of the grade`, early ? 'Early days: this can still change a lot' : 'Your grade if the rest goes the same way');
-  // Minimums nobody typed for this course: say so once, where the grade is
-  if (letter && !official && !isPctGrading() && blank(c.fm.cutoffs)) { const d = say.createDiv({ cls: 'hq-gr-usual' }); d.appendText('Uses the usual minimums from Settings, which may differ from your syllabus. '); d.createEl('button', { cls: 'hq-link-btn', text: 'Enter this course’s' }).addEventListener('click', () => new CourseModal(plugin, { rec: c, focus: 'cutoffs' }).open()); }
   estimateFigure(say, plugin, res, c);
-  if (comps.length) gradeBar(ws, plugin, res, c, T && T.pick && !official ? T.pick.l : null, official ? null : f.calc_grade);
-  targetSection(ws, plugin, res, c, comps, T);
+  if (comps.length) gradeBar(stand, plugin, res, c, T && T.pick && !official ? T.pick.l : null, official ? null : f.calc_grade);
+  // Minimums nobody typed for this course: say so once, under the bar that uses them
+  if (letter && !official && !isPctGrading() && blank(c.fm.cutoffs)) { const d = stand.createDiv({ cls: 'hq-gr-usual' }); d.appendText('Uses the usual minimums from Settings, which may differ from your syllabus. '); d.createEl('button', { cls: 'hq-link-btn', text: 'Enter this course’s' }).addEventListener('click', () => new CourseModal(plugin, { rec: c, focus: 'cutoffs' }).open()); }
+  targetSection(stand, plugin, res, c, comps, T);
 
   // ---- scores, with the weights folded behind "Edit weights" ----
   const asec = ws.createEl('section', { cls: 'hq-ws-sec' }), tasks = tasksOf(plugin, c.path);
@@ -5628,7 +5646,7 @@ function quickAdd(plugin, list, c, comps) {
     toast(`Added ${title} to ${compShort(g)}`, async () => { if (plugin.app.vault.getAbstractFileByPath(f.path) !== f) throw new Error('that note is no longer there'); await trash(plugin, [f.path]); });
   };
   for (const i of [n, d, r, tot]) i.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopImmediatePropagation(); go(); } }, { capture: true });
-  const b = row.createDiv({ cls: 'hq-arow-acts' }); iconBtn(b, 'corner-down-left', 'Add', go);
+  const b = row.createDiv({ cls: 'hq-arow-acts' }); b.createEl('button', { cls: 'hq-textbtn', text: 'Add', attr: { 'aria-label': 'Add graded work' } }).addEventListener('click', go);
 }
 
 function deleteComponent(P, g) {
@@ -6172,7 +6190,7 @@ function urgentLines(plugin, parent, res, scope, keep, opt = {}) {
   const box = parent.createDiv({ cls: 'hq-urgent' });
   for (const it of urgent) {
     const r = box.createDiv({ cls: 'hq-urgent-line' });
-    r.createSpan({ cls: 'hq-urgent-dot', attr: { 'aria-hidden': 'true' } });
+    setIcon(r.createSpan({ cls: 'hq-urgent-icon', attr: { 'aria-hidden': 'true' } }), 'alert-triangle');
     const a = r.createEl('a', { cls: 'hq-urgent-text', text: it.title, href: '#' });
     openLink(plugin, a, it.path || 'Review.md');
     // Where there is room, say what to do and offer it
@@ -6290,7 +6308,7 @@ function fixLink(plugin, parent, text, path) {
 function reviewRow(plugin, list, it, hidden) {
   const row = list.createDiv({ cls: 'hq-ritem' + (it.urgent ? ' is-urgent' : '') });
   const main = row.createDiv({ cls: 'hq-ritem-main' }), t = main.createDiv({ cls: 'hq-ritem-title' });
-  if (it.urgent) t.createSpan({ cls: 'hq-urgent-dot', attr: { role: 'img', 'aria-label': 'Urgent', title: 'Urgent' } });
+  if (it.urgent) setIcon(t.createSpan({ cls: 'hq-urgent-icon', attr: { role: 'img', 'aria-label': 'Urgent', title: 'Urgent' } }), 'alert-triangle');
   if (it.path) openLink(plugin, t.createEl('a', { href: '#', text: it.title }), it.path); else t.createSpan({ text: it.title });
   if (it.note) main.createDiv({ cls: 'hq-ritem-note', text: it.note });
   if (it.links && it.links.length) {

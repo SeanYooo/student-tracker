@@ -9,9 +9,9 @@ function monthPicker(plugin, res, parent) {
   const cur = HQCore.ym(HQCore.parseDate(todayStr()));
   const step = (n) => { const [y, m] = d.month_key.split('-').map(Number); const t = new Date(y, m - 1 + n, 1); const k = HQCore.ym(t); setReportMonth(plugin, k >= cur ? '' : k); };
   const pb = w.createEl('button', { cls: 'hq-icon-btn', attr: { 'aria-label': 'Previous month' } }); setIcon(pb, 'chevron-left'); pb.addEventListener('click', () => step(-1));
+  const nb = w.createEl('button', { cls: 'hq-icon-btn', attr: { 'aria-label': 'Next month' } }); setIcon(nb, 'chevron-right'); nb.addEventListener('click', () => step(1));
   const i = w.createEl('input', { type: 'month', attr: { 'aria-label': 'Month shown' } }); i.value = d.month_key;
   i.addEventListener('change', () => setReportMonth(plugin, i.value));
-  const nb = w.createEl('button', { cls: 'hq-icon-btn', attr: { 'aria-label': 'Next month' } }); setIcon(nb, 'chevron-right'); nb.addEventListener('click', () => step(1));
   nb.disabled = d.month_key >= cur;
   if (!d.is_current_month) { const b = w.createEl('button', { cls: 'hq-link-btn', text: 'This month' }); b.addEventListener('click', () => setReportMonth(plugin, '')); }
   return w;
@@ -196,9 +196,9 @@ RENDER.wallet = function (el, plugin, res) {
   const short = plugin.records.accounts.map((a) => { const f = F0.get(a.path) || {}; return [a, (Number(f.in_savings_goals) || 0) - (Number(f.current_balance) || 0)]; }).filter(([, v]) => v > 0.004);
   const from = short.length ? `Goals count ${money(short.reduce((a, [, v]) => a + v, 0))} that ${short.map(([a]) => a.fm.account || baseName(a.path)).join(' and ')} does not hold.`
     : `${money(d.total_position - d.receivables)} in your accounts, ${money(d.set_aside)} set aside in goals.`;
-  if (!plugin.records.bills.length) { moneyLead(plugin, res, el, { full: true, under: from, underBad: short.length > 0 }); return; }
+  if (!plugin.records.bills.length) { moneyLead(plugin, res, answerBox(el), { full: true, under: from, underBad: short.length > 0 }); return; }
   // The bills it takes out first sit beside it, so what is coming is never below the fold
-  const cols = el.createDiv({ cls: 'hq-cols hq-lead' }), main = cols.createDiv({ cls: 'hq-col-main' });
+  const cols = el.createDiv({ cls: 'hq-cols hq-lead' }), main = answerBox(cols, 'hq-col-main');
   moneyLead(plugin, res, main, { full: true, under: from, underBad: short.length > 0 });
   billsSoon(plugin, res, cols.createDiv({ cls: 'hq-col-side' }));
 };
@@ -247,7 +247,7 @@ RENDER['finance-home'] = function (el, plugin, res, opts, ctx) {
   const mon = main.createEl('section', { cls: 'hq-group' });
   const mh = mon.createDiv({ cls: 'hq-h hq-h-month' });
   monthPicker(plugin, res, mh).addClass('is-title');
-  { const a = mh.createEl('a', { cls: 'hq-h-link', text: 'Budget', href: '#' }); openLink(plugin, a, 'Finance/Budget.md'); }
+  goLink(plugin, mh, 'Budget', 'Finance/Budget.md', 'hq-h-link');
   const net = d.net_saved, rate = d.savings_rate;
   lede(mon, [
     [money(d.income) + ' in', d.income > 0 ? 'hq-good' : ''],
@@ -343,7 +343,7 @@ function budgetRows(plugin, res, parent, max) {
   const rest = cats.slice(max); if (!rest.length) return;
   // Sorted by need, so the ones left out are never over; saying what they have left settles it
   const over = rest.filter((x) => spentTone(x.f.month_spent || 0, x.lim) === 'bad').length;
-  noteLink(plugin, parent.createDiv({ cls: 'hq-cap' }), `${rest.length} more in Budget${over ? `, ${over} over the limit` : ''}`, 'Finance/Budget.md');
+  goLink(plugin, parent.createDiv({ cls: 'hq-cap' }), `${rest.length} more in Budget${over ? `, ${over} over the limit` : ''}`, 'Finance/Budget.md');
 }
 
 // One line for a bill, goal, account or category: name and details, a note, an amount and what you can do.
@@ -371,7 +371,7 @@ RENDER.accounts = function (el, plugin, res) {
   const list = R.accounts.map((a) => ({ a, f: F.get(a.path) || {} })).sort((x, y) => (x.a.fm.kind === 'Receivable') - (y.a.fm.kind === 'Receivable') || (y.f.current_balance || 0) - (x.f.current_balance || 0));
   if (!list.length) { emptyState(el, 'No accounts yet. Add the places your money is: a wallet, a bank, an e-wallet.', ['Add account', () => new AccountModal(plugin).open()]); return; }
   const have = d.total_position - d.receivables;
-  bigFigure(el, money(have), 'in your accounts', `${money(d.set_aside)} of it is set aside in goals, ${money(d.free_to_spend)} is not.${Math.abs(d.receivables) > 0.004 ? ` ${money(d.receivables)} owed to you is not counted.` : ''}`, have < 0);
+  bigFigure(answerBox(el), money(have), 'in your accounts', `${money(d.set_aside)} of it is set aside in goals, ${money(d.free_to_spend)} is not.${Math.abs(d.receivables) > 0.004 ? ` ${money(d.receivables)} owed to you is not counted.` : ''}`, have < 0);
   const box = el.createDiv({ cls: 'hq-mlist is-accounts' });
   for (const { a, f } of list) {
     const owed = a.fm.kind === 'Receivable', name = a.fm.account || a.file.basename, goals = f.in_savings_goals || 0;
@@ -413,8 +413,8 @@ RENDER.budget = function (el, plugin, res) {
   const daily = d.is_current_month && lim > 0 && d.budget_remaining > 0 ? `To stay within your limits: ${money(Math.floor(d.budget_remaining / left * 100 + 1e-6) / 100)} a day for the rest of ${fmtDate(now, { month: 'long' })}. ` : '';
   // Spending without a limit still comes out of the total, so the figure says how much of it there is
   const free = Math.round(rows.filter((x) => !(x.lim > 0)).reduce((s, x) => s + (x.f.month_spent || 0), 0) * 100) / 100, loose = free > 0.004 ? `, including ${money(free)} in categories without a limit` : '';
-  if (lim > 0) bigFigure(el, money(Math.abs(d.budget_remaining)), d.budget_remaining < 0 ? 'over budget' : `left of ${money(lim)}`, `${daily}${money(d.expenses)} spent${d.budget_remaining < 0 ? ` of ${money(lim)}` : d.is_current_month ? ' so far' : ''}${loose}.`, d.budget_remaining < 0);
-  else bigFigure(el, money(d.expenses), 'spent', `Type a monthly limit next to a category to see what is left.`);
+  if (lim > 0) bigFigure(answerBox(el), money(Math.abs(d.budget_remaining)), d.budget_remaining < 0 ? 'over budget' : `left of ${money(lim)}`, `${daily}${money(d.expenses)} spent${d.budget_remaining < 0 ? ` of ${money(lim)}` : d.is_current_month ? ' so far' : ''}${loose}.`, d.budget_remaining < 0);
+  else bigFigure(answerBox(el), money(d.expenses), 'spent', `Type a monthly limit next to a category to see what is left.`);
   // While limits are being typed the rows stay where they are, so the next one down is the one you saw there
   const held = limitOpen && limitOpen.page === el ? limitOpen.order : [], place = (x) => { const n = held.indexOf('limit:' + x.c.path); return n < 0 ? held.length : n; }, still = (a, b) => place(a) - place(b);
   const some = rows.filter((x) => x.lim > 0).sort((a, b) => still(a, b) || byNeed(a, b)), none = rows.filter((x) => !(x.lim > 0)).sort((a, b) => still(a, b) || (b.f.month_spent || 0) - (a.f.month_spent || 0) || String(a.c.fm.category).localeCompare(String(b.c.fm.category)));
@@ -485,7 +485,7 @@ RENDER['report-summary'] = function (el, plugin, res) {
   const inc = s((x) => x.income), exp = s((x) => x.expense), ref = s((x) => x.refund), net = inc - exp + ref;
   const [y0, m0] = months[0].split('-'), [y1, m1] = months[months.length - 1].split('-');
   const span = `${monthName(+m0 - 1, 'short')}${y0 !== y1 ? ' ' + y0 : ''} to ${monthName(+m1 - 1, 'short')} ${y1}`;
-  const w = el.createDiv({ cls: 'hq-figs hq-report-figs' });
+  const w = el.createDiv({ cls: 'hq-figs hq-answer' });
   figure(w, `Kept over ${months.length} month${months.length === 1 ? '' : 's'}`, money(net), { lead: true, tone: net < 0 ? 'bad' : null, sub: months.length > 1 ? span : 'So far', define: 'Income minus expenses plus refunds. Transfers and savings moves are excluded.' });
   // Monthly averages use finished months only; the current month is not over
   const nowKey = HQCore.ym(HQCore.parseDate(todayStr()));
@@ -1022,8 +1022,8 @@ RENDER.bills = function (el, plugin, res) {
   const bills = R.bills.slice().sort((a, b) => (a.fm.active !== true) - (b.fm.active !== true) || due(a).localeCompare(due(b)));
   const monthly = R.bills.reduce((s, b) => s + (Number((F.get(b.path) || {}).monthly_equivalent) || 0), 0);
   const total = (l) => money(l.reduce((s, b) => s + (Number(b.fm.amount) || 0), 0)), open = bills.filter((b) => state.get(b).due), late = open.filter((b) => state.get(b).due < today), soon = open.filter((b) => state.get(b).due >= today && state.get(b).due - today <= 7 * DAY_MS);
-  bigFigure(el, money(monthly), 'a month', `${plural(bills.filter((b) => b.fm.active === true).length, 'active bill')}. ${soon.length ? `${total(soon)} due in the next 7 days.` : `Nothing ${late.length ? 'else ' : ''}due in the next 7 days.`}`);
-  if (late.length) el.createDiv({ cls: 'hq-cap hq-bad', text: `${total(late)} overdue.` });
+  const ans = answerBox(el); bigFigure(ans, money(monthly), 'a month', `${plural(bills.filter((b) => b.fm.active === true).length, 'active bill')}. ${soon.length ? `${total(soon)} due in the next 7 days.` : `Nothing ${late.length ? 'else ' : ''}due in the next 7 days.`}`);
+  if (late.length) ans.createDiv({ cls: 'hq-cap hq-bad', text: `${total(late)} overdue.` });
   const list = el.createDiv({ cls: 'hq-mlist is-bills' });
   for (const b of bills) {
     const st = state.get(b), name = billName(b), r = moneyRow(list, st.cls);
@@ -1076,7 +1076,7 @@ RENDER.goals = function (el, plugin, res) {
   const R = plugin.records, F = res.fields, of = (g) => F.get(g.path) || {};
   const goals = R.goals.filter((g) => g.fm.goal || of(g).current_saved).sort((a, b) => (of(b).current_saved || 0) - (of(a).current_saved || 0));
   if (!goals.length) { emptyState(el, 'No savings goals yet. Add one, then use Add money to set money aside for it.', ['Add goal', () => new GoalModal(plugin).open()]); return; }
-  bigFigure(el, money(goals.reduce((s, g) => s + (of(g).current_saved || 0), 0)), 'set aside', 'It is still in your accounts, but kept out of what you can spend.');
+  bigFigure(answerBox(el), money(goals.reduce((s, g) => s + (of(g).current_saved || 0), 0)), 'set aside', 'It is still in your accounts, but kept out of what you can spend.');
   const list = el.createDiv({ cls: 'hq-mlist is-goals' });
   for (const g of goals) {
     const f = of(g), name = g.fm.goal || 'Untitled goal', tgt = Number(g.fm.target) || 0, end = HQCore.parseDate(g.fm.deadline);

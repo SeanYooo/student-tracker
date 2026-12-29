@@ -16,7 +16,7 @@ RENDER.taskboard = function (el, plugin, res) {
   const later = open.filter((o) => o.d && daysTo(o.d, today) > 7), undated = open.filter((o) => !o.d);
   const wait = all.filter((o) => needsScore(plugin, o.x)), optional = all.filter((o) => awaitingScore(o.x) && hasOfficialGrade(plugin, o.x));
   const say = whatNext(plugin, res, mine, today);
-  if (say) el.createDiv({ cls: 'hq-say', text: say });
+  if (say) el.createDiv({ cls: 'hq-say hq-answer', text: say });
   const cols = el.createDiv({ cls: 'hq-cols hq-tk' }), main = cols.createDiv({ cls: 'hq-col-main' }), side = cols.createDiv({ cls: 'hq-col-side' });
   const group = (title, items, opt = {}) => {
     if (!items.length) return;
@@ -97,7 +97,7 @@ function dayList(plugin, res, parent, items, today, opt = {}) {
     const n = o.d ? daysTo(o.d, today) : null, k = o.d ? String(+o.d) : '';
     if (k !== key) {
       key = k;
-      const g = parent.createDiv({ cls: 'hq-day' + (!o.d ? ' is-nodate' : n < 0 && !opt.calm ? ' is-late' : '') }), d = g.createDiv({ cls: 'hq-day-date', attr: { title: o.d ? fmtDate(o.d, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }) : null } });
+      const g = parent.createDiv({ cls: 'hq-day' + (!o.d ? ' is-nodate' : n < 0 && !opt.calm ? ' is-late' : n === 0 ? ' is-today' : '') }), d = g.createDiv({ cls: 'hq-day-date', attr: { title: o.d ? fmtDate(o.d, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }) : null } });
       if (!o.d) { d.createSpan({ text: 'No' }); d.createEl('b', { text: 'date' }); }
       else { d.createSpan({ text: n === 0 ? 'Today' : n > 0 && n <= 7 ? fmtDate(o.d, { weekday: 'short' }) : fmtDate(o.d, { month: 'short' }) }); d.createEl('b', { text: String(o.d.getDate()) }); }
       list = g.createDiv({ cls: 'hq-day-items' });

@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+Launo has a new look. Everything is where it was, and your notes and settings don't change.
+
+### Changed
+- **Each main page opens with one tinted panel** that holds what you came to find out: the term so far, what you can spend, where a course stands.
+- **Colours now mean one thing each.** Plum (cream in dark themes) is what you press, what you have chosen and how full a bar is. Orange is where you are now: this page, this week, today. Red is still only overdue, over budget or failing.
+- The main tabs have icons, and links to another page end in an arrow. Underlined text does something where you are.
+- A grade that isn't official yet has the wavy line from the logo under it.
+- Ticking something off fills the box and strikes the line through at once.
+- Quick add has an Add button instead of an arrow.
+
+### Fixed
+- On a phone, the course grade sits at the top of its panel, and the minimums on the grade bar no longer overlap.
+- Work waiting for a score lines up with the lists around it.
+
 ## 0.4.0
 
 **Student Tracker is now called Launo.** In Obsidian it's listed as Launo Grade Tracker. Your notes, settings and plugin page stay where they are, and the settings note is still named `Student Tracker settings.md`.

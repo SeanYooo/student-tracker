@@ -18,15 +18,15 @@ function degreeSection(plugin, res, el) {
     q.createEl('button', { cls: 'hq-link-btn', text: `Add the ${unitWord()}s you already have` }).addEventListener('click', edit); return;
   }
   const h = head(sec, 'Your degree'); h.createEl('button', { cls: 'hq-h-link', text: 'Edit' }).addEventListener('click', edit);
-  const p = sec.createDiv({ cls: 'hq-big', text: D.average === null ? '–' : fmtAvg(D.average) }); p.createSpan({ cls: 'hq-big-unit', text: ` overall ${A}` });
+  const ans = answerBox(sec), p = ans.createDiv({ cls: 'hq-big', text: D.average === null ? '–' : fmtAvg(D.average) }); p.createSpan({ cls: 'hq-big-unit', text: ` overall ${A}` });
   const doing = D.projected ? D.projected.units : 0;
   if (D.required) {
     const w = (x) => `${Math.min(100, Math.max(0, x / D.required * 100)).toFixed(2)}%`, part = Math.min(doing, D.remaining);
-    const bar = sec.createDiv({ cls: 'hq-deg-bar', attr: { role: 'img', 'aria-label': `${num1(D.completed)} of ${units(D.required)} finished${part ? `, ${num1(part)} in progress` : ''}` } });
+    const bar = ans.createDiv({ cls: 'hq-deg-bar', attr: { role: 'img', 'aria-label': `${num1(D.completed)} of ${units(D.required)} finished${part ? `, ${num1(part)} in progress` : ''}` } });
     bar.createSpan({ cls: 'is-done' }).style.width = w(D.completed); if (part) bar.createSpan({ cls: 'is-now' }).style.width = w(part);
   }
   const line = [`${num1(D.completed)}${D.required ? ` of ${num1(D.required)}` : ''} ${unitWord()}${D.completed === 1 && !D.required ? '' : 's'} finished`, doing ? `${num1(doing)} in progress` : null, D.required && D.remaining === 0 ? 'all done' : null].filter(Boolean).join(', ') + '.';
-  sec.createDiv({ cls: 'hq-quiet', text: line + (D.projected && D.average !== null ? ` ${fmtAvg(D.projected.average)} if this term’s grades stay as they are.` : D.projected ? ` ${A} so far this term: ${fmtAvg(D.projected.average)}.` : '') });
+  ans.createDiv({ cls: 'hq-quiet', text: line + (D.projected && D.average !== null ? ` ${fmtAvg(D.projected.average)} if this term’s grades stay as they are.` : D.projected ? ` ${A} so far this term: ${fmtAvg(D.projected.average)}.` : '') });
   if (D.partial) { const q = sec.createDiv({ cls: 'hq-quiet' }); q.appendText(`This ${A} covers only courses added here. `); q.createEl('button', { cls: 'hq-link-btn', text: 'Add your earlier average' }).addEventListener('click', edit); }
   else if (!D.required) { const q = sec.createDiv({ cls: 'hq-quiet' }); q.createEl('button', { cls: 'hq-link-btn', text: `Add the ${unitWord()}s your degree requires` }).addEventListener('click', edit); q.appendText(' to see how much is left.'); }
   if (D.missing.length) {

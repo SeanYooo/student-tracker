@@ -29,6 +29,7 @@ function noteLink(plugin, parent, text, path) {
 }
 function actionButton(parent, label, icon, cb, primary) {
   const b = parent.createEl('button', { cls: 'hq-action' + (primary ? ' is-primary' : '') });
+  if (icon) setIcon(b.createSpan({ cls: 'hq-btn-icon', attr: { 'aria-hidden': 'true' } }), icon);
   b.createSpan({ text: label });
   b.addEventListener('click', cb);
   return b;
@@ -165,13 +166,21 @@ function titleOf(t) {
 }
 // A course's standing in a list: its grade, or the percentage behind it when the minimums cannot name one yet
 const gradeNow = (f) => fmtGrade(f.final_grade) || (f.live_grade ? `${Math.round(parseFloat(f.live_grade) * 10) / 10}%` : '–');
+// A way to another page: the text, then an arrow. Underlined text acts here instead.
+function goLink(plugin, parent, text, path, cls) {
+  const a = parent.createEl('a', { cls: 'hq-go' + (cls ? ' ' + cls : ''), text, href: '#' });
+  setIcon(a.createSpan({ attr: { 'aria-hidden': 'true' } }), 'chevron-right'); openLink(plugin, a, path);
+  return a;
+}
+// The one tinted panel a page opens with
+const answerBox = (parent, cls) => parent.createDiv({ cls: 'hq-answer' + (cls ? ' ' + cls : '') });
 // Section heading in sentence case, with an optional quiet count and trailing link
 function head(parent, title, opt = {}) {
   const h = parent.createDiv({ cls: 'hq-h' + (opt.tone ? ' is-' + opt.tone : '') });
   h.createEl(opt.level || 'h2', { cls: 'hq-h-title', text: title });
   if (opt.count !== undefined && opt.count !== null) h.createSpan({ cls: 'hq-h-count', text: String(opt.count) });
   if (opt.note) h.createSpan({ cls: 'hq-h-note', text: opt.note });
-  if (opt.link) { const a = h.createEl('a', { cls: 'hq-h-link', text: opt.link[0], href: '#' }); openLink(opt.plugin, a, opt.link[1]); }
+  if (opt.link) goLink(opt.plugin, h, opt.link[0], opt.link[1], 'hq-h-link');
   return h;
 }
 // A quiet figure: label above, value below. `lead` is the one figure a page exists to show.
@@ -207,7 +216,7 @@ function workRow(plugin, parent, t, today, opt = {}) {
     box.addEventListener('click', async (e) => { e.stopPropagation(); if (row.hasClass('is-saving')) return; row.addClass('is-saving'); await toggleDone(plugin, t); });
   }
   const late = !done && d && d < today, soon = !done && d && !late && d - today <= DAY_MS;
-  row.createSpan({ cls: 'hq-wr-when' + (late ? ' is-late' : soon ? ' is-soon' : ''), text: late ? (Math.round((today - d) / DAY_MS) === 1 ? 'Yesterday' : `${Math.round((today - d) / DAY_MS)}d late`) : opt.weekday && d ? weekdayDate(d, today) : shortDate(d, today) });
+  row.createSpan({ cls: 'hq-wr-when' + (late ? ' is-late' : soon ? ' is-soon' : ''), text: late ? (Math.round((today - d) / DAY_MS) === 1 ? 'Yesterday' : `${Math.round((today - d) / DAY_MS)}d late`) : opt.weekday && d ? weekdayDate(d, today) : shortDate(d, today, { plain: wait }) });
   const main = row.createDiv({ cls: 'hq-wr-main' });
   if (courseCode(t) && !opt.hideCourse) courseDot(main, courseCode(t));
   const a = main.createEl('a', { cls: 'hq-wr-title hq-title-text', text: titleOf(t), href: '#', attr: { title: 'Edit (⌘-click opens the note)' } }); editLink(plugin, a, t.path, () => new AssessmentModal(plugin, { rec: t }).open());

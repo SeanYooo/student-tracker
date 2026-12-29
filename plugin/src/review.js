@@ -45,7 +45,7 @@ function urgentLines(plugin, parent, res, scope, keep, opt = {}) {
   const box = parent.createDiv({ cls: 'hq-urgent' });
   for (const it of urgent) {
     const r = box.createDiv({ cls: 'hq-urgent-line' });
-    r.createSpan({ cls: 'hq-urgent-dot', attr: { 'aria-hidden': 'true' } });
+    setIcon(r.createSpan({ cls: 'hq-urgent-icon', attr: { 'aria-hidden': 'true' } }), 'alert-triangle');
     const a = r.createEl('a', { cls: 'hq-urgent-text', text: it.title, href: '#' });
     openLink(plugin, a, it.path || 'Review.md');
     // Where there is room, say what to do and offer it
@@ -163,7 +163,7 @@ function fixLink(plugin, parent, text, path) {
 function reviewRow(plugin, list, it, hidden) {
   const row = list.createDiv({ cls: 'hq-ritem' + (it.urgent ? ' is-urgent' : '') });
   const main = row.createDiv({ cls: 'hq-ritem-main' }), t = main.createDiv({ cls: 'hq-ritem-title' });
-  if (it.urgent) t.createSpan({ cls: 'hq-urgent-dot', attr: { role: 'img', 'aria-label': 'Urgent', title: 'Urgent' } });
+  if (it.urgent) setIcon(t.createSpan({ cls: 'hq-urgent-icon', attr: { role: 'img', 'aria-label': 'Urgent', title: 'Urgent' } }), 'alert-triangle');
   if (it.path) openLink(plugin, t.createEl('a', { href: '#', text: it.title }), it.path); else t.createSpan({ text: it.title });
   if (it.note) main.createDiv({ cls: 'hq-ritem-note', text: it.note });
   if (it.links && it.links.length) {

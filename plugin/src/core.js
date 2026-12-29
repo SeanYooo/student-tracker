@@ -768,7 +768,7 @@ const PRESET_KEYS = ['gpa4', 'gwa', 'percentage', 'qpi', 'custom'];
 const TERM_KEYS = ['semesters', 'trimesters', 'quarters', 'custom'];
 const realNum = (v) => v !== null && v !== undefined && String(v).trim() !== '' && typeof v !== 'boolean' && isFinite(Number(v));
 // A list of dates in a note, whichever way each was written
-const dateList = (v) => [...new Set(listOf(v).map((x) => x.slice(0, 10)).filter((x) => /^\d{4}-\d{2}-\d{2}$/.test(x) && parseDate(x)))].sort();
+const dateList = (v) => [...new Set(listOf(v).flatMap((x) => String(x).match(/\d{4}-\d{2}-\d{2}/g) || []).filter((x) => parseDate(x)))].sort();
 const listOf = (v) => (Array.isArray(v) ? v : isBlank(v) ? [] : [v]).map((x) => String(x).trim()).filter(Boolean);
 
 // The part of the settings that decides grades, in a fixed order, and a short check value for it.

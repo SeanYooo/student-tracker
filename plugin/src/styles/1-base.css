@@ -156,11 +156,11 @@ body.is-mobile .markdown-preview-view.hq-page.hq-page.hq-page.hq-page { padding-
 /* ---------- buttons ---------- */
 :is(.hq-block, .hq-modal, .hq-fab) :is(button, a, input, select) { transition: background-color .12s ease-out, border-color .12s ease-out, color .12s ease-out; }
 :is(.hq-block, .hq-modal) button { font-family: inherit; }
-:is(.hq-block, .hq-modal) :is(.hq-action, .hq-textbtn, .hq-hold-acts button, .hq-form-foot button) {
+:is(.hq-block, .hq-modal) :is(.hq-action, .hq-textbtn, .hq-hold-acts button, .hq-form-foot button, .hq-sched .setting-item-control button) {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: auto; min-height: var(--hq-hit); padding: 4px 16px;
   border: 1px solid var(--hq-line-field); border-radius: var(--hq-r-m); background: var(--hq-paper); color: var(--hq-ink); font-size: var(--hq-fs-s); font-weight: 550; line-height: 1.25; white-space: nowrap;
 }
-:is(.hq-block, .hq-modal) :is(.hq-action, .hq-textbtn, .hq-hold-acts button, .hq-form-foot button):not(:disabled):hover { background: linear-gradient(var(--hq-soft) 0 0) var(--hq-paper); border-color: var(--hq-accent); }
+:is(.hq-block, .hq-modal) :is(.hq-action, .hq-textbtn, .hq-hold-acts button, .hq-form-foot button, .hq-sched .setting-item-control button):not(:disabled):hover { background: linear-gradient(var(--hq-soft) 0 0) var(--hq-paper); border-color: var(--hq-accent); }
 .hq-btn-icon { display: inline-flex; margin-left: -4px; }
 .hq-btn-icon svg { width: 16px; height: 16px; stroke-width: 2.25; }
 .hq-block .hq-head .hq-action { min-height: max(36px, var(--hq-hit)); font-size: var(--hq-fs-m); }
@@ -340,6 +340,8 @@ body.is-mobile .markdown-preview-view.hq-page.hq-page.hq-page.hq-page { padding-
 .hq-class-at { padding-top: 2px; color: var(--hq-mute); font-size: var(--hq-fs-s); }
 .hq-class-next { margin-left: 8px; font-weight: 650; }
 .hq-class.is-now .hq-class-next::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%; background: var(--hq-now); }
+.hq-class.has-more { grid-template-columns: var(--hq-gutter) minmax(0, 1fr) auto; }
+.hq-class.is-off :is(.hq-class-at, a) { color: var(--hq-mute); text-decoration: line-through; }
 .hq-class.is-past { color: var(--hq-mute); }
 .hq-h-end { margin-left: auto; }
 .hq-block .hq-std { display: flex; align-items: center; justify-content: space-between; min-height: 44px; border-top: 1px solid var(--hq-line); }
@@ -565,3 +567,12 @@ body:not(.is-phone) .hq-modal .setting-item-info { padding-top: 8px; }
 .hq-note-row .hq-h-link { margin-left: auto; }
 /* Phones: the menu sits inside the row, because there is no margin to hold it */
 .is-mobile .hq-block .hq-due .hq-more-btn { position: static; flex: none; margin-right: -8px; }
+
+/* A reminder before class: what and where first, then what can be done about it */
+.hq-toast.hq-remind b { display: block; font-size: var(--hq-fs-l); }
+.hq-remind-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.hq-remind-acts .hq-toast-undo { margin-left: 0; }
+.hq-sched .setting-item-control { flex-wrap: wrap; }
+.hq-modal .hq-term-dates { flex-wrap: wrap; gap: 8px; }
+.hq-modal .hq-term-dates > * { flex: 1 0 100%; }
+.hq-modal .hq-term-dates input { flex: 1; min-width: 0; }

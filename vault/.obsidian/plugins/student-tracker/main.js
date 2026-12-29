@@ -770,7 +770,7 @@ const PRESET_KEYS = ['gpa4', 'gwa', 'percentage', 'qpi', 'custom'];
 const TERM_KEYS = ['semesters', 'trimesters', 'quarters', 'custom'];
 const realNum = (v) => v !== null && v !== undefined && String(v).trim() !== '' && typeof v !== 'boolean' && isFinite(Number(v));
 // A list of dates in a note, whichever way each was written
-const dateList = (v) => [...new Set(listOf(v).map((x) => x.slice(0, 10)).filter((x) => /^\d{4}-\d{2}-\d{2}$/.test(x) && parseDate(x)))].sort();
+const dateList = (v) => [...new Set(listOf(v).flatMap((x) => String(x).match(/\d{4}-\d{2}-\d{2}/g) || []).filter((x) => parseDate(x)))].sort();
 const listOf = (v) => (Array.isArray(v) ? v : isBlank(v) ? [] : [v]).map((x) => String(x).trim()).filter(Boolean);
 
 // The part of the settings that decides grades, in a fixed order, and a short check value for it.
@@ -1089,7 +1089,7 @@ return module.exports; })();
  * settings, formatting and first-run setup live in settings.js.
  */
 'use strict';
-const { Plugin, Modal, FuzzySuggestModal, Menu, Notice, Setting, MarkdownRenderChild, MarkdownView, TFile, normalizePath, debounce, setIcon, addIcon, parseYaml } = require('obsidian');
+const { Plugin, Modal, FuzzySuggestModal, Menu, Notice, Setting, MarkdownRenderChild, MarkdownView, TFile, normalizePath, debounce, setIcon, addIcon, parseYaml, requestUrl } = require('obsidian');
 
 const DB = {
   tasks: 'Academics/Data/Tasks', courses: 'Academics/Data/Courses', components: 'Academics/Data/Grade Components',
@@ -1159,6 +1159,7 @@ module.exports = class StudentTrackerPlugin extends Plugin {
     this.addRibbonIcon('wallet', 'Add transaction', () => new TransactionModal(this).open());
     registerManage(this);
     registerSettings(this);
+    registerSchedule(this);
 
     // Hub pages (cssclasses: hq-page) open in Reading view so they behave like app screens.
     const toReading = (file, tries = 0) => {
@@ -1297,6 +1298,7 @@ module.exports = class StudentTrackerPlugin extends Plugin {
       window.setTimeout(() => { this.writing = false; if (this.missed) { this.missed = false; this.queue(); } }, 400);
       this.running = false;
       for (const v of this.views) v.render();
+      if (this.google) { this.google.queue(); this.google.tell(); }
       if (this.tickDecor) this.tickDecor();
       if (this.again) { this.again = false; this.queue(); }
     }
@@ -1659,7 +1661,7 @@ const PAGES = {
  "Finance/Reports.md": "---\ncssclasses: [hq-page, hq-fin, wide]\n---\n```tracker\nheader\ntitle: Reports\nsubtitle: Month by month: what came in, what went out, and where it went\n```\n\n```tracker\nreport-summary\n```\n\n```tracker\ncategory-trend\n```\n\n```tracker\ncashflow-chart\n```\n\n```tracker\ncashflow\n```\n",
  "Finance/Savings Goals.md": "---\ncssclasses: [hq-page, hq-fin, wide]\n---\n```tracker\nheader\ntitle: Savings goals\nsubtitle: Money set aside stays in its account but is not free to spend\nactions: goal, transaction\n```\n\n```tracker\ngoals\n```\n",
  "Finance/Transactions.md": "---\ncssclasses: [hq-page, hq-fin, wide]\n---\n```tracker\nheader\ntitle: Transactions\nsubtitle: Search, filter, or click one to edit\nactions: transaction\n```\n\n```tracker\ntxn-history\n```\n\n> [!summary]- Every transaction as a table\n> ![[Transactions.base#All transactions]]\n",
- "Guide.md": "---\ncssclasses: [hq-page]\n---\n```tracker\nheader\ntitle: Guide\n```\n\n## Getting started\n1. Setup asks how your school grades, then for one course. Add what makes up the grade and one score, and you see where you stand.\n2. On **Courses**, use **Add course** for the rest. Setup makes your current term; use **New term** when the next one starts.\n3. Type scores as they come back. Work you have finished but have no score for is listed under **Waiting for a score**.\n4. For money, start with **Money → Accounts → Add account**, then **Money → Budget → Add category** for what you spend on.\n\nTo look around first, run **Launo Grade Tracker: Load sample data** from the command palette. **Remove sample data** moves only the sample notes to the trash.\n\n## How grades are worked out\n- **Earned, still open, missed:** the grade bar on a course. Earned is what your scores have secured, still open is what unscored work can add, and missed can't come back. A blank score never counts as zero, and neither does one that isn't a plain number, such as `88/100`.\n- **So far:** your average on scored work, weighted and scaled to 100%. It assumes the rest goes the same way, so early in a term it can move a lot.\n- **Parts of the grade:** quizzes, exams and so on, each with a weight. Items in a part count equally. Under **Edit weights**, **Total items** is how many there will be in all, and **Drop lowest** leaves out the lowest scores, as your syllabus says.\n- **Grade minimums:** the lowest percentage for each grade. Type the ones in your syllabus in **Edit course**. Courses without their own use the usual minimums in Settings. No grade is shown where the minimums can't decide it.\n- **Official:** the grade your school records. It replaces the calculated one. When a term ends, **Enter final grades** takes them all in one form.\n- **Term average** (GPA, GWA, QPI or whatever you call it): grade points × units, divided by graded units. Withdrawals leave a course out entirely.\n- **Marks that aren't grades:** incomplete, pass, credit and audit already work. Add your school's own in **Settings → Other marks**.\n- **Estimates** for work not yet returned live in `Academics/Grade estimates.json`. They're never copied into your notes, and they're ignored once a real score is recorded.\n\n## Your degree\n**Progress** is linked from Courses once you have two courses or a finished one. It shows your overall average and how much of your degree is done.\n- Press **Edit** there to add what your degree requires and what you finished before you started tracking, from your transcript.\n- A course counts in the overall average once it has an official grade, or once it or its term is completed. Without an official grade, the calculated one is used. The line under it says what it becomes if this term's grades stay as they are.\n- Retaking a course? Turn on **This is a retake** in **Edit course**, which appears when another course has the same code, and say in **Edit** which attempts your school counts.\n- Honors come from the numbers you add in Settings, for one term or the whole degree. They go by average alone; your school may have other rules.\n- All of it is unofficial. Your registrar's record is the one that counts.\n\n## Notes for a course\nAny note that links to a course is listed on it, the ones you haven't reviewed first. Use **New note** or **Link a note**. **Mark reviewed** writes the date in the note's `reviewed` property.\n\n## Sharing your school's setup\n**Settings → Copy my school's setup** copies your grading scale, honors and term names as text. A classmate pastes it under **Use a school setup**. It never holds courses, grades or money.\n\n## Classes and absences\n- Add class times in **Edit course**. Your week then shows on Courses, and today's classes on Home, including on holidays. Absences show on the course after that.\n- **Mark absent** adds today to a course, and **Another date** adds any other day. The limit is the one you type; nothing is assumed about your school's rule.\n\n## Money\n- **Balance:** starting balance + income + refunds − expenses + transfers in − transfers out, plus or minus balance adjustments.\n- **Not set aside:** balance minus the money in savings goals. Money owed to you is kept apart.\n- **Transfers** between your own accounts are never income or spending.\n- **Balance adjustments** (a category of kind Adjustment) correct an account to match its app. They're never income, spending or budget.\n- **Check balance** on Accounts compares an account with what your bank or e-wallet app shows. It changes no balance. Don't store passwords, PINs or card numbers in this vault.\n- **Bills** roll their next due date forward from the first due date and how often they repeat. **Mark paid** logs a normal expense. A repeating bill you missed shows as overdue until halfway to the next one, then the tracker assumes you settled it and stops counting it.\n- **A day until your next allowance:** the money not set aside, minus unpaid bills due before that date, divided by the days left, counting today. Without a date there is no daily figure.\n- **Budget** has its own daily figure: what is left of this month's limits, divided by the days left in the month.\n\n## Dates and the calendar\n- To type a to-do in the Inbox yourself, start a line with `- [ ]`. For a date, end it with `due` and the date, such as `due 2030-03-10`.\n- Items with a date show on the Calendar: class work, exams, to-dos from the Inbox with a due date, and each bill at its next due date.\n- Days left and due status are worked out when a page is shown and aren't saved. A few saved figures do move with the date, such as a bill's next due date and this month's spending.\n- Pasting scores reads dates as set in Settings; `2030-03-04` always works.\n\n## More than one device\nYour grading system, terms and currency are kept in `Student Tracker settings.md`, so every device works out the same grades. You don't need to edit it. If it is deleted, can't be read, doesn't match your grades, or has its grading part edited by hand, the tracker stops updating calculated grades and balances and tells you what to do. What you type is still saved. Keep the plugin at the same version on every device.\n\n## Your data\nEvery record is a Markdown note with properties in `Academics/Data` and `Finance/Data`. The plugin writes calculated properties (grades, balances) and updates them when their inputs change; edit the inputs, not those. **Export all data as CSV** writes one file per table to `System/Exports`.\n",
+ "Guide.md": "---\ncssclasses: [hq-page]\n---\n```tracker\nheader\ntitle: Guide\n```\n\n## Getting started\n1. Setup asks how your school grades, then for one course. Add what makes up the grade and one score, and you see where you stand.\n2. On **Courses**, use **Add course** for the rest. Setup makes your current term; use **New term** when the next one starts.\n3. Type scores as they come back. Work you have finished but have no score for is listed under **Waiting for a score**.\n4. For money, start with **Money → Accounts → Add account**, then **Money → Budget → Add category** for what you spend on.\n\nTo look around first, run **Launo Grade Tracker: Load sample data** from the command palette. **Remove sample data** moves only the sample notes to the trash.\n\n## How grades are worked out\n- **Earned, still open, missed:** the grade bar on a course. Earned is what your scores have secured, still open is what unscored work can add, and missed can't come back. A blank score never counts as zero, and neither does one that isn't a plain number, such as `88/100`.\n- **So far:** your average on scored work, weighted and scaled to 100%. It assumes the rest goes the same way, so early in a term it can move a lot.\n- **Parts of the grade:** quizzes, exams and so on, each with a weight. Items in a part count equally. Under **Edit weights**, **Total items** is how many there will be in all, and **Drop lowest** leaves out the lowest scores, as your syllabus says.\n- **Grade minimums:** the lowest percentage for each grade. Type the ones in your syllabus in **Edit course**. Courses without their own use the usual minimums in Settings. No grade is shown where the minimums can't decide it.\n- **Official:** the grade your school records. It replaces the calculated one. When a term ends, **Enter final grades** takes them all in one form.\n- **Term average** (GPA, GWA, QPI or whatever you call it): grade points × units, divided by graded units. Withdrawals leave a course out entirely.\n- **Marks that aren't grades:** incomplete, pass, credit and audit already work. Add your school's own in **Settings → Other marks**.\n- **Estimates** for work not yet returned live in `Academics/Grade estimates.json`. They're never copied into your notes, and they're ignored once a real score is recorded.\n\n## Your degree\n**Progress** is linked from Courses once you have two courses or a finished one. It shows your overall average and how much of your degree is done.\n- Press **Edit** there to add what your degree requires and what you finished before you started tracking, from your transcript.\n- A course counts in the overall average once it has an official grade, or once it or its term is completed. Without an official grade, the calculated one is used. The line under it says what it becomes if this term's grades stay as they are.\n- Retaking a course? Turn on **This is a retake** in **Edit course**, which appears when another course has the same code, and say in **Edit** which attempts your school counts.\n- Honors come from the numbers you add in Settings, for one term or the whole degree. They go by average alone; your school may have other rules.\n- All of it is unofficial. Your registrar's record is the one that counts.\n\n## Notes for a course\nAny note that links to a course is listed on it, the ones you haven't reviewed first. Use **New note** or **Link a note**. **Mark reviewed** writes the date in the note's `reviewed` property.\n\n## Sharing your school's setup\n**Settings → Copy my school's setup** copies your grading scale, honors and term names as text. A classmate pastes it under **Use a school setup**. It never holds courses, grades or money.\n\n## Classes and absences\n- Add class times when you add a course, or later in **Edit course**. Its classes then repeat on the Calendar, in your week on Courses and under today's classes on Home, from the first to the last day of the term. Absences show on the course after that.\n- **Reminders** come 10 minutes before each class while Obsidian is open. Change the time or turn them off with **Reminders and sync**, beside your week. To mute one course, use **Edit course**.\n- **No class on a holiday?** Pick the day on the Calendar, open the menu beside the class and choose **No class this day**. It gets no reminder.\n- **Google or Apple Calendar:** **Reminders and sync** can copy your classes there, so your phone reminds you with Obsidian closed. The copy doesn't follow later changes: when it's out of date, the link beside your week says so, and you replace it with a new one.\n- **Mark absent** adds today to a course, and **Another date** adds any other day. The limit is the one you type; nothing is assumed about your school's rule.\n\n## Money\n- **Balance:** starting balance + income + refunds − expenses + transfers in − transfers out, plus or minus balance adjustments.\n- **Not set aside:** balance minus the money in savings goals. Money owed to you is kept apart.\n- **Transfers** between your own accounts are never income or spending.\n- **Balance adjustments** (a category of kind Adjustment) correct an account to match its app. They're never income, spending or budget.\n- **Check balance** on Accounts compares an account with what your bank or e-wallet app shows. It changes no balance. Don't store passwords, PINs or card numbers in this vault.\n- **Bills** roll their next due date forward from the first due date and how often they repeat. **Mark paid** logs a normal expense. A repeating bill you missed shows as overdue until halfway to the next one, then the tracker assumes you settled it and stops counting it.\n- **A day until your next allowance:** the money not set aside, minus unpaid bills due before that date, divided by the days left, counting today. Without a date there is no daily figure.\n- **Budget** has its own daily figure: what is left of this month's limits, divided by the days left in the month.\n\n## Dates and the calendar\n- To type a to-do in the Inbox yourself, start a line with `- [ ]`. For a date, end it with `due` and the date, such as `due 2030-03-10`.\n- Items with a date show on the Calendar: class work, exams, to-dos from the Inbox with a due date, and each bill at its next due date.\n- Days left and due status are worked out when a page is shown and aren't saved. A few saved figures do move with the date, such as a bill's next due date and this month's spending.\n- Pasting scores reads dates as set in Settings; `2030-03-04` always works.\n\n## More than one device\nYour grading system, terms and currency are kept in `Student Tracker settings.md`, so every device works out the same grades. You don't need to edit it. If it is deleted, can't be read, doesn't match your grades, or has its grading part edited by hand, the tracker stops updating calculated grades and balances and tells you what to do. What you type is still saved. Keep the plugin at the same version on every device.\n\n## Your data\nEvery record is a Markdown note with properties in `Academics/Data` and `Finance/Data`. The plugin writes calculated properties (grades, balances) and updates them when their inputs change; edit the inputs, not those. **Export all data as CSV** writes one file per table to `System/Exports`.\n",
  "Home.md": "---\ncssclasses: [hq-page, wide, hq-home-page]\n---\n```tracker\nheader\ntitle: {status}\nactions: expense, task\nbuttons: split\n```\n\n```tracker\nhome\n```\n",
  "Inbox.md": "---\ncssclasses: [hq-page, hq-editable]\n---\n```tracker\nheader\ntitle: Inbox\nsubtitle: Personal to-dos. Graded work goes in Add task\nactions: task\n```\nAdd to-dos on Tasks and they show up here. The Guide says how to type them yourself.\n\n\n",
  "Review.md": "---\ncssclasses: [hq-page, wide]\n---\n```tracker\nheader\ntitle: Review\nsubtitle: Things that need a decision\n```\n\n```tracker\nreview\n```\n"
@@ -2069,7 +2071,7 @@ class TrackerSettingTab extends PluginSettingTab {
       FMT_CACHE.clear(); await this.plugin.recompute(); if (this.containerEl.isConnected) this.display();
     }
   }
-  hide() { if (this.saveT) { window.clearTimeout(this.saveT); this.saveT = 0; this.put(); } super.hide && super.hide(); }
+  hide() { if (this.unwatch) { this.unwatch(); this.unwatch = null; } if (this.saveT) { window.clearTimeout(this.saveT); this.saveT = 0; this.put(); } super.hide && super.hide(); }
   display() {
     const c = this.containerEl; c.empty();
     const P = this.plugin;
@@ -2145,6 +2147,10 @@ class TrackerSettingTab extends PluginSettingTab {
     const nameSet = new Setting(c).setName('Term names').addText((t) => t.setValue(CFG.termName).onChange(async (v) => { CFG.termName = v || '{period} {year}'; nameSet.setDesc(nameDesc()); await this.save(); }));
     const nameDesc = () => `Use {period}, {n} (its number), {year}, {start}, {end}, {yy}, {yy2}. Example: ${termNameFor(new Date().getFullYear(), 0)}`;
     nameSet.setDesc(nameDesc());
+
+    // ---- classes: kept on this device, unlike the rest ----
+    new Setting(c).setName('Class schedule').setDesc('These are kept on this device, so your phone and computer can differ.').setHeading();
+    if (this.unwatch) this.unwatch(); this.unwatch = P.records ? scheduleBox(P, c.createDiv()) : null;
 
     // ---- money and dates ----
     new Setting(c).setName('Money and dates').setHeading();
@@ -3180,7 +3186,7 @@ class CourseModal extends Modal {
       term: this.rec ? courseTerm(this.rec) : o.term || viewedTermPath(plugin), status: f.status || 'In progress', official_grade: blank(f.official_grade) ? '' : String(f.official_grade),
       section: f.section || '', room: f.room || '', schedule: f.schedule || '', instructor: f.instructor || '', contact: f.contact || '', consultation: f.consultation || '', meeting_space: f.meeting_space || '', syllabus: f.syllabus || '',
       cut, retake: f.retake === true,
-      times, absence_limit: blank(f.absence_limit) ? '' : String(f.absence_limit),
+      times, remind: f.class_reminders !== false, term_start: '', term_end: '', absence_limit: blank(f.absence_limit) ? '' : String(f.absence_limit),
       comps: [{ name: '', weight: '' }], copyFrom: '', line: '',
     };
   }
@@ -3193,7 +3199,7 @@ class CourseModal extends Modal {
     text(c, 'Course code', 'course_code', { ph: 'e.g. CS 101', focus: !this.rec });
     text(c, 'Course title', 'course_title', { ph: 'e.g. Introduction to Programming' });
     text(c, unitWord() === 'unit' ? 'Units' : 'Credits', 'units', { type: 'number', ph: 'e.g. 3', desc: `Needed for your ${avgName()}. Type 0 if the course has none.` });
-    new Setting(c).setName('Term').addDropdown((d) => { for (const t of sortedTerms(P).reverse()) d.addOption(t.path, String(t.code).includes(t.period) ? t.code : `${t.code}, ${t.period}`); d.setValue(v.term || '').onChange((s) => (v.term = s)); });
+    new Setting(c).setName('Term').addDropdown((d) => { for (const t of sortedTerms(P).reverse()) d.addOption(t.path, String(t.code).includes(t.period) ? t.code : `${t.code}, ${t.period}`); d.setValue(v.term || '').onChange((s) => { v.term = s; v.term_start = v.term_end = ''; this.draw(); }); });
     new Setting(c).setName('Status').addDropdown((d) => { COURSE_STATUS.forEach((s) => d.addOption(s, s)); d.setValue(v.status).onChange((s) => (v.status = s)); });
 
     this.drawTimes(c, firstDraw);
@@ -3222,7 +3228,7 @@ class CourseModal extends Modal {
     new Setting(g).setName('Official grade').setDesc('The final grade your school records. It replaces the calculated one.').addText((x) => x.setPlaceholder(isPctGrading() ? 'e.g. 91' : gs.scale.slice(0, 3).map((r) => r.label).join(', ') + '…').setValue(v.official_grade).onChange((s) => (v.official_grade = s.trim())));
 
     // Offered only when it can matter: another course has this code, or it was already marked
-    const again = v.retake || P.records.courses.some((r) => r !== this.rec && courseKey(r.fm.course_code) && courseKey(r.fm.course_code) === courseKey(v.course_code));
+    const again = v.retake || P.records.courses.some((r) => !(this.rec && r.path === this.rec.path) && courseKey(r.fm.course_code) && courseKey(r.fm.course_code) === courseKey(v.course_code));
     if (again) new Setting(g).setName('This is a retake').setDesc(`You took ${v.course_code || 'this course'} before. Settings decides which attempts count in your overall ${avgName()}.`).addToggle((t) => t.setValue(v.retake).onChange((b) => { v.retake = b; }));
 
     if (!this.rec) this.drawComponents(c);
@@ -3231,7 +3237,7 @@ class CourseModal extends Modal {
   }
   // Class times and the absence limit
   drawTimes(c, firstDraw) {
-    const v = this.v, sec = c.createEl('details', { cls: 'hq-form-sec' }); sec.open = this.timesOpen === undefined ? !!(this.focus ? this.focus !== 'cutoffs' : v.times.length) : this.timesOpen;
+    const v = this.v, sec = c.createEl('details', { cls: 'hq-form-sec' }); sec.open = this.timesOpen === undefined ? !!(this.focus ? this.focus !== 'cutoffs' : !this.rec || v.times.length) : this.timesOpen;
     sec.addEventListener('toggle', () => { this.timesOpen = sec.open; });
     sec.createEl('summary', { text: 'Class times and absences' });
     if (this.focus === 'times' && !v.times.length) v.times.push({ days: [], start: '', end: '', room: '' });
@@ -3249,8 +3255,18 @@ class CourseModal extends Modal {
       iconBtn(line, 'x', 'Remove this class time', () => { v.times.splice(i, 1); this.timesOpen = true; this.draw(); });
     });
     for (const x of this.oddTimes) sec.createDiv({ cls: 'hq-form-hint', text: `Not understood, kept as it is: ${HQCore.parseMeetings(x).problems[0]}` });
+    if (!v.times.length) sec.createDiv({ cls: 'hq-form-hint', text: 'Classes repeat on your Calendar until the term ends' + (remindLead() ? `, with a reminder ${remindLead()} minutes before each one.` : '.') });
     const add = sec.createEl('button', { cls: 'hq-link-btn', text: v.times.length ? 'Add another time' : 'Add a class time' });
     add.addEventListener('click', () => { v.times.push({ days: [], start: '', end: '', room: '' }); this.timesOpen = true; this.draw(); window.setTimeout(() => { const d = this.contentEl.querySelectorAll('.hq-days'), b = d.length && d[d.length - 1].querySelector('button'); if (b) b.focus(); }, 0); });
+    if (v.times.length) {
+      // Dates are asked for here only when the term has none: they say when the weekly classes start and stop
+      const t = this.plugin.records.terms.find((x) => x.path === v.term);
+      if (t && !(t.fm.start && t.fm.end)) {
+        const s = new Setting(sec).setClass('hq-term-dates').setName('First and last day of classes').setDesc(`Optional, for the whole term. Without them, classes show every week and can’t go to Google or Apple Calendar.`);
+        for (const [k, prop, label] of [['term_start', 'start', 'First day of classes'], ['term_end', 'end', 'Last day of classes']]) { s.addText((x) => { x.inputEl.type = 'date'; x.inputEl.setAttr('aria-label', label); x.setValue(v[k] || String(t.fm[prop] || '')).onChange((d) => (v[k] = d)); }); }
+      }
+      new Setting(sec).setName('Class reminders').setDesc(remindLead() ? `${remindLead()} minutes before each class.` : 'Reminders are off for every course on this device. Turn them on with Reminders and sync, beside your week.').addToggle((x) => x.setValue(v.remind).onChange((b) => (v.remind = b)));
+    }
     new Setting(sec).setName('Absence limit').setDesc('The most absences your school allows for this course. Leave blank if you do not track it.').addText((x) => { x.inputEl.type = 'number'; x.inputEl.min = '0'; x.setPlaceholder('e.g. 6').setValue(v.absence_limit).onChange((s) => (v.absence_limit = s)); if (this.focus === 'limit' && firstDraw) window.setTimeout(() => { sec.scrollIntoView(); x.inputEl.focus(); }, 30); });
     if (this.focus === 'times' && firstDraw) window.setTimeout(() => sec.scrollIntoView(), 30);
   }
@@ -3307,13 +3323,15 @@ class CourseModal extends Modal {
     if (v.units !== '' && !(Number(v.units) >= 0)) { this.msg.setText(`${unitWord() === 'unit' ? 'Units' : 'Credits'} must be a number.`); return; }
     if (!v.term) { refuse(this, 'Pick a term. Create one first if the list is empty.', 'Term'); return; }
     const termRec = R.terms.find((t) => t.path === v.term);
-    const clash = R.courses.find((r) => r !== this.rec && courseTerm(r) === v.term && String(r.fm.course_code).toUpperCase() === code.toUpperCase());
+    const clash = R.courses.find((r) => !(this.rec && r.path === this.rec.path) && courseTerm(r) === v.term && String(r.fm.course_code).toUpperCase() === code.toUpperCase());
     if (clash) { this.msg.setText(`${code} is already in ${termRec.fm.term}.`); return; }
     const comps = this.rec ? [] : v.comps.filter((x) => x.name.trim());
     for (const x of comps) if (x.weight !== '' && !(Number(x.weight) >= 0)) { this.msg.setText(`Weight for ${x.name} must be a number.`); return; }
     const names = comps.map((x) => x.name.trim().toUpperCase());
     if (new Set(names).size !== names.length) { this.msg.setText('Two parts have the same name.'); return; }
     const times = this.timeLines(); if (times.error) { this.msg.setText(times.error); return; }
+    const day1 = v.term_start || String(termRec.fm.start || ''), dayN = v.term_end || String(termRec.fm.end || '');
+    if ((v.term_start || v.term_end) && day1 && dayN && dayN <= day1) { refuse(this, 'Classes must end after they start.', 'Last day of classes'); return; }
     if (v.absence_limit !== '' && !(Number(v.absence_limit) >= 0)) { this.msg.setText('The absence limit must be a number.'); return; }
     const order = (k) => { const i = grading().scale.findIndex((r) => r.label === k); return i < 0 ? 999 : i; };
     const cutText = Object.keys(v.cut).filter((k) => isFinite(v.cut[k])).sort((a, b) => order(a) - order(b)).map((k) => `${k} ${v.cut[k]}`).join(', ');
@@ -3330,22 +3348,30 @@ class CourseModal extends Modal {
     // Only written when used, so courses without them keep the properties they have
     if (v.retake || (this.rec && 'retake' in this.rec.fm)) fields.push(['retake', v.retake || null]);
     if (times.lines.length || (this.rec && 'class_times' in this.rec.fm)) fields.push(['class_times', times.lines.length ? times.lines : null]);
+    if (!v.remind || (this.rec && 'class_reminders' in this.rec.fm)) fields.push(['class_reminders', v.remind ? null : false]);
+    // Only the dates typed here are written; one that was already on the term is left to the term
+    const dates = {}; for (const [k, prop] of [['term_start', 'start'], ['term_end', 'end']]) if (times.lines.length && v[k] && v[k] !== String(termRec.fm[prop] || '')) dates[prop] = v[k];
+    const saveDates = async () => { if (Object.keys(dates).length) await setFm(P, termRec.path, dates); }, plain = (l) => JSON.stringify(HQCore.parseMeetings(l).meetings), lead = activeTermRec(P);
+    // Said only when it is so: the times are new, and these classes do show on the Calendar
+    const newTimes = times.lines.length > 0 && plain(times.lines) !== plain(this.rec && this.rec.fm.class_times) && !['Withdrawn', 'Completed'].includes(v.status) && !!((lead && lead.path === v.term) || (day1 && dayN)) && !(dayN && dayN < todayStr());
     if (v.absence_limit !== '' || (this.rec && 'absence_limit' in this.rec.fm)) fields.push(['absence_limit', numOrNull(v.absence_limit)]);
     if (this.rec) {
       const old = this.rec, oldCode = old.fm.course_code;
       (P.cutsEdited = P.cutsEdited || new Set()).add(old.path); // clearing cutoffs here may take the grade away on purpose
-      await setFm(P, old.path, Object.fromEntries(fields));
+      await setFm(P, old.path, Object.fromEntries(fields)); await saveDates();
       let path = old.path;
       if (code !== oldCode) path = await renameCourse(P, old, code);
-      new Notice(`Saved ${code}`); this.close(); store.set('view-course', path); return;
+      if (newTimes) sayScheduled(P, `Saved ${code}`, v.remind); else new Notice(`Saved ${code}`);
+      this.close(); store.set('view-course', path); return;
     }
     // New course file: the code, or "code (term)" if another term already uses that name
     const name = fileOf(P, `${DB.courses}/${fileSafe(code)}.md`) ? `${code} (${termRec.fm.term})` : code;
     const f = await P.createRecord(DB.courses, name, fields);
-    await appendBody(P, f, COURSE_BODY);
+    await appendBody(P, f, COURSE_BODY); await saveDates();
     for (const x of comps) await createComponent(P, f.path, code, x.name.trim(), x.weight === '' ? null : Number(x.weight) / 100);
     store.set('view-term', termRec.path); store.set('view-course', f.path);
-    new Notice(`Added ${code}${comps.length ? ` with ${plural(comps.length, 'part')}` : ''}`); this.close();
+    const said = `Added ${code}${comps.length ? ` with ${plural(comps.length, 'part')}` : ''}`; if (newTimes) sayScheduled(P, said, v.remind); else new Notice(said);
+    this.close();
   }
 }
 // On a percentage scale, 915 is far more likely to be 91.5 than extra credit
@@ -5408,7 +5434,7 @@ function termTools(plugin, res, parent, terms, view, active) {
 // ---------- class times ----------
 // The shortest name that still tells these courses apart: "101" for SAMPLE 101 when no other course ends in 101
 function shortCodes(courses) {
-  const last = (c) => { const m = /\s(\S*\d\S*)$/.exec(String(c.fm.course_code || '').trim()); return m ? m[1] : null; };
+  const last = (c) => { const m = /\s(\S*\d\S+|\S+\d)$/.exec(String(c.fm.course_code || '').trim()); return m ? m[1] : null; };
   const n = new Map(); for (const c of courses) n.set(last(c), (n.get(last(c)) || 0) + 1);
   return new Map(courses.map((c) => [c.path, String(c.fm.course_code || '').length > 5 && last(c) && n.get(last(c)) === 1 ? last(c) : c.fm.course_code || baseName(c.path)]));
 }
@@ -5431,6 +5457,7 @@ function weekTable(plugin, parent, courses, view, active) {
   const sec = parent.createEl('section', { cls: 'hq-group hq-week' }), names = shortCodes(courses), now = new Date();
   const next = view.path === (active && active.path) ? HQCore.nextClass(running, now, plugin.records.terms) : null;
   const h = head(sec, 'Week');
+  const sync = () => { const old = view.path === (active && active.path) && fileIsOld(classSeries(plugin).list); sec.createEl('button', { cls: 'hq-link-btn hq-week-sync', text: old ? 'Update your calendar’s copy' : 'Reminders and sync' }).addEventListener('click', () => new ScheduleModal(plugin).open()); };
   if (next) h.createSpan({ cls: 'hq-h-note hq-h-end', text: `next: ${(courses.find((x) => x.path === next.path) || { fm: {} }).fm.course_code || names.get(next.path)}, ${HQCore.ymd(next.date) === todayStr() ? '' : fmtDate(next.date, { weekday: 'short' }) + ' '}${clockShort(next.start)}` });
   const days = [1, 2, 3, 4, 5]; if (all.some((m) => m.day === 6 || m.day === 0)) days.push(6); if (all.some((m) => m.day === 0)) { if ((CFG.weekStart || 0) === 0) days.unshift(0); else days.push(0); }
   const from = Math.floor(Math.min(...all.map((m) => m.start)) / 60), to = Math.ceil(Math.max(...all.map((m) => m.end)) / 60), hours = to - from;
@@ -5452,6 +5479,7 @@ function weekTable(plugin, parent, courses, view, active) {
       b.addEventListener('click', () => openCourse(plugin, m.c.path));
     }
   }
+  sync();
 }
 
 // ---------- absences: dates on the course, against the limit you typed ----------
@@ -5785,8 +5813,8 @@ RENDER['acad-trend'] = function (el, plugin, res) {
 };
 // =====================================================================
 // Calendar: a month of deadlines, and the day you pick beside it with
-// everything on it: overdue work, what is due, and classes. Classes stay
-// out of the month so they never bury a deadline.
+// everything on it: overdue work, what is due, and classes. Classes come
+// after deadlines and in a quieter style, so they never bury one.
 // The picked day (plugin.calDay, "2030-03-10") also decides the month shown.
 // =====================================================================
 const KIND_WORD = { exam: 'exam', bill: 'bill', todo: 'to-do', event: 'event' };
@@ -5815,6 +5843,8 @@ RENDER.month = function (el, plugin, res) {
   const ws = CFG.weekStart || 0, day = (y, n) => new Date(y.getFullYear(), y.getMonth(), y.getDate() + n);
   const start = day(first1, -((first1.getDay() - ws + 7) % 7)), end = day(last, (ws + 6 - last.getDay() + 7) % 7), selKey = HQCore.ymd(sel);
   const map = monthItems(plugin, res, start, end, today), hide = store.get('cal-hide-done') === 'yes';
+  // Registered classes repeat here by themselves, from class times and the term's dates
+  const taught = runningCourses(plugin), shown = store.get('cal-hide-classes') !== 'yes', codes = shortCodes(taught), classesAt = (d) => (shown && taught.length ? HQCore.classesOn(taught, d, plugin.records.terms) : []);
   if (hide) for (const [k, l] of map) map.set(k, l.filter((x) => !x.done));
   // Pick a day and redraw; `focus` puts the keyboard back on the control that was used
   const go = (d, focus) => { plugin.calDay = HQCore.ymd(d) === todayStr() ? null : HQCore.ymd(d); el.empty(); RENDER.month(el, plugin, res); const f = focus && el.querySelector(focus); if (f) f.focus(); };
@@ -5836,6 +5866,7 @@ RENDER.month = function (el, plugin, res) {
 
   const hd = nav.createEl('button', { cls: 'hq-link-btn hq-mo-hide', text: hide ? 'Show finished' : 'Hide finished' });
   hd.addEventListener('click', () => { store.set('cal-hide-done', hide ? null : 'yes'); go(sel, '.hq-mo-hide'); });
+  if (taught.length) nav.createEl('button', { cls: 'hq-link-btn hq-mo-classes', text: shown ? 'Hide classes' : 'Show classes' }).addEventListener('click', () => { store.set('cal-hide-classes', shown ? 'yes' : null); go(sel, '.hq-mo-classes'); });
 
   // One Tab stop for the month; arrow keys move between days, Page Up and Page Down between months
   const grid = left.createDiv({ cls: 'hq-mo-grid', attr: { role: 'grid', 'aria-label': `${name}. Arrow keys move between days.` } });
@@ -5844,7 +5875,7 @@ RENDER.month = function (el, plugin, res) {
   let row = null; const marks = new Set();
   for (let i = 0, d = start; d <= end; i++, d = day(start, i)) {
     if (i % 7 === 0) row = grid.createDiv({ cls: 'hq-mo-row', attr: { role: 'row' } });
-    const at = d, k = HQCore.ymd(d), items = map.get(k) || [], on = k === selKey, isToday = k === todayStr(), open = items.filter((x) => !x.done);
+    const at = d, k = HQCore.ymd(d), items = map.get(k) || [], on = k === selKey, isToday = k === todayStr(), open = items.filter((x) => !x.done), cls = classesAt(d);
     const label = `${fmtDate(d, { weekday: 'long', month: 'long', day: 'numeric' })}${isToday ? ', today' : ''}. ${items.length ? items.slice(0, 6).map((x) => [x.title, x.full, x.late ? 'overdue' : KIND_WORD[x.kind], x.done ? 'done' : ''].filter(Boolean).join(', ')).join('; ') + (items.length > 6 ? `; ${items.length - 6} more` : '') : 'Nothing due'}`;
     const c = row.createDiv({ cls: 'hq-mo-day' + (d.getMonth() !== sel.getMonth() ? ' is-out' : '') + (isToday ? ' is-today' : '') + (on ? ' is-on' : ''), attr: { role: 'gridcell', tabindex: on ? '0' : '-1', 'aria-selected': String(on), 'aria-current': isToday ? 'date' : null, 'aria-label': label } });
     c.addEventListener('click', () => go(at, '.hq-mo-day.is-on'));
@@ -5859,9 +5890,15 @@ RENDER.month = function (el, plugin, res) {
     }
     if (items.length > max) list.createDiv({ cls: 'hq-mo-more', text: `${items.length - max} more` });
     // Narrow: one mark each, whose shape is the kind
+    if (cls.length) {
+      const box = c.createDiv({ cls: 'hq-mo-cls' }), few = cls.length + Math.min(items.length, max) <= 4;
+      if (few) for (const x of cls) { const l = tint(box.createDiv({ attr: { title: `${x.code}, ${clockShort(x.start)} to ${clockShort(x.end)}` } }), x.code, x.path); l.createSpan({ text: clockShort(x.start) }); l.appendText(' '); l.createEl('b', { text: codes.get(x.path) || x.code }); }
+      else box.createDiv({ text: plural(cls.length, 'class', 'classes') });
+    }
     const mk = c.createDiv({ cls: 'hq-mo-marks' }), show = open.length ? open : items, fit = show.length > 3 ? 2 : 3;
     for (const it of show.slice(0, fit)) { markOf(mk, it); marks.add(it.late ? 'late' : it.done ? 'done' : it.kind); }
     if (show.length > fit) mk.createSpan({ text: `+${show.length - fit}` });
+    if (cls.length && show.length < 3) { markOf(mk, { kind: 'class' }); marks.add('class'); }
   }
   grid.addEventListener('keydown', (e) => {
     const wd = (sel.getDay() - ws + 7) % 7, step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7, Home: -wd, End: 6 - wd }[e.key];
@@ -5876,7 +5913,7 @@ RENDER.month = function (el, plugin, res) {
   // Phones show marks instead of names; what they mean comes last, so the day's list stays in view
   if (marks.size) {
     const key = wrap.createDiv({ cls: 'hq-mo-key', attr: { 'aria-hidden': 'true' } });
-    for (const [k, l] of [['late', 'Overdue'], ['exam', 'Exam'], ['work', 'Class work'], ['bill', 'Bill'], ['todo', 'To-do'], ['event', 'Event'], ['done', 'Done']]) if (marks.has(k)) { const s = key.createSpan(); markOf(s, { kind: k, late: k === 'late', done: k === 'done' }); s.appendText(l); }
+    for (const [k, l] of [['late', 'Overdue'], ['exam', 'Exam'], ['work', 'Class work'], ['bill', 'Bill'], ['todo', 'To-do'], ['event', 'Event'], ['class', 'Classes'], ['done', 'Done']]) if (marks.has(k)) { const s = key.createSpan(); markOf(s, { kind: k, late: k === 'late', done: k === 'done' }); s.appendText(l); }
   }
 };
 function markOf(parent, it) { const m = parent.createSpan({ cls: 'hq-mark k-' + (it.late ? 'late' : it.done ? 'done' : it.kind) }); if (it.late) m.setText('!'); if (it.full) tint(m, it.full, it.course); return m; }
@@ -5902,16 +5939,21 @@ function dayPanel(plugin, res, box, d, items, today, go) {
     const q = list.createDiv({ cls: 'hq-quiet', text: 'Nothing due. ' }), next = R.tasks.filter((t) => mine(t) && taskDate(t) && taskDate(t) > d && taskDate(t) >= today).sort((a, b) => taskDate(a) - taskDate(b))[0];
     if (next) { const nd = taskDate(next), b = q.createEl('button', { cls: 'hq-link-btn', text: `Next is ${titleOf(next)}, ${dayWord(nd, today).replace(/^on /, '')}` }); b.addEventListener('click', () => go(nd, '.hq-mo-day.is-on')); }
   }
-  // Classes from class times. A course whose term has no dates only counts while its term is the active one.
-  const terms = new Map(R.terms.map((t) => [t.path, t.fm])), running = R.courses.filter((c) => { const t = terms.get(courseTerm(c)); return inActiveTerm(plugin, c) || !!(t && t.start && t.end); });
-  const classes = HQCore.classesOn(running, d, R.terms);
+  const classes = HQCore.classesOn(runningCourses(plugin), d, R.terms, true), key = HQCore.ymd(d);
   if (!classes.length) return;
-  const s = part('Classes');
+  const s = box.createDiv({ cls: 'hq-mo-part' }); head(s, 'Classes', { level: 'h3' });
   for (const c of classes) {
-    const r = s.createDiv({ cls: 'hq-class' }); r.createSpan({ cls: 'hq-class-at', text: clockShort(c.start) });
+    const r = s.createDiv({ cls: 'hq-class has-more' + (c.off ? ' is-off' : '') }); r.createSpan({ cls: 'hq-class-at', text: clockShort(c.start) });
     const m = r.createDiv(), a = m.createEl('a', { href: '#' }); courseDot(a, c.code, c.path); a.addEventListener('click', (e) => { e.preventDefault(); openCourse(plugin, c.path); });
-    m.createDiv({ cls: 'hq-quiet', text: [roomText(c.room), `until ${clockShort(c.end)}`].filter(Boolean).join(', ') });
+    m.createDiv({ cls: 'hq-quiet', text: c.off ? 'No class this day' : [roomText(c.room), `until ${clockShort(c.end)}`].filter(Boolean).join(', ') });
+    const rec = R.courses.find((x) => x.path === c.path), menu = (x) => {
+      menuItem(x, c.off ? 'Class is on after all' : 'No class this day', c.off ? 'rotate-ccw' : 'calendar-x', () => setNoClass(plugin, c.path, key, !c.off));
+      menuItem(x, remindsFor(rec) ? `Mute reminders for ${c.code}` : `Remind me before ${c.code}`, remindsFor(rec) ? 'bell-off' : 'bell', () => setFmUndoable(plugin, c.path, { class_reminders: remindsFor(rec) ? false : null }, remindsFor(rec) ? `No reminders for ${c.code}` : `Reminders on for ${c.code}`));
+      menuItem(x, 'Edit class times…', 'pencil', () => new CourseModal(plugin, { rec, focus: 'times' }).open());
+    };
+    moreButton(r, `More for ${c.code}`, menu); rowMenu(r, menu);
   }
+  s.createEl('button', { cls: 'hq-link-btn', text: 'Reminders and sync' }).addEventListener('click', () => new ScheduleModal(plugin).open());
 }
 
 // External calendar events from Full Calendar Remastered's in-memory cache (read-only).
@@ -5975,6 +6017,405 @@ function calendarMenus(plugin) {
     if (t) taskMenu(plugin, t, m); else billMenu(plugin, plugin.result, b, m);
     m.showAtMouseEvent(e);
   }, { capture: true });
+}
+// =====================================================================
+// Class schedule: the weekly classes behind the Calendar, the reminders
+// and the copy kept in another calendar. Everything is worked out from a
+// course's class_times and its term's dates, so there is nothing else to
+// enter and nothing that can fall out of step.
+//   no_class: [dates]        days this class does not meet
+//   class_reminders: false   no reminders for this course
+// =====================================================================
+const REMIND = [[0, 'Off'], [5, '5 minutes before'], [10, '10 minutes before'], [15, '15 minutes before'], [30, '30 minutes before']];
+const CLASS_FILE = 'System/Exports/Launo classes.ics', GOOGLE_CAL = 'Launo classes';
+// Minutes, kept on this device: a phone and a laptop can differ. 10 until something else is chosen.
+const remindLead = () => { const v = store.get('remind'), n = Number(v); return v === null || v === '' || !REMIND.some(([m]) => m === n) ? 10 : n; };
+const remindsFor = (c) => c.fm.class_reminders !== false;
+// A course whose term has no dates only counts while its term is the active one
+function runningCourses(plugin) {
+  const terms = new Map(plugin.records.terms.map((t) => [t.path, t.fm]));
+  return plugin.records.courses.filter((c) => { const t = terms.get(courseTerm(c)); return !blank(c.fm.class_times) && (inActiveTerm(plugin, c) || !!(t && t.start && t.end)); });
+}
+
+// ---------- the weekly classes as repeating events ----------
+// Classes at the same time and place are one event that repeats on several days. A repeating event has to end,
+// so a term without both dates is returned in `undated` instead of being guessed.
+function classSeries(plugin, now = new Date()) {
+  const today = HQCore.parseDate(HQCore.ymd(now)), terms = new Map(plugin.records.terms.map((t) => [t.path, t.fm])), list = [], undated = [];
+  for (const c of plugin.records.courses) {
+    if (['Withdrawn', 'Completed'].includes(c.fm.status)) continue;
+    const { meetings } = HQCore.parseMeetings(c.fm.class_times); if (!meetings.length) continue;
+    const t = terms.get(courseTerm(c)) || {}, from = HQCore.parseDate(t.start), to = HQCore.parseDate(t.end);
+    if (!from || !to) { if (inActiveTerm(plugin, c)) undated.push(c); continue; }
+    if (to < today) continue;
+    const by = new Map();
+    for (const m of meetings) { const k = [m.start, m.end, m.room].join('|'); if (!by.has(k)) by.set(k, { start: m.start, end: m.end, room: m.room, days: [] }); if (!by.get(k).days.includes(m.day)) by.get(k).days.push(m.day); }
+    for (const g of by.values()) {
+      const days = g.days.sort((a, b) => a - b), at = (n) => new Date(from.getFullYear(), from.getMonth(), from.getDate() + n);
+      let n = 0; while (n < 7 && !days.includes(at(n).getDay())) n++;
+      if (at(n) > to) continue;
+      const off = HQCore.dateList(c.fm.no_class).filter((x) => { const d = HQCore.parseDate(x); return d >= at(n) && d <= to && days.includes(d.getDay()); });
+      list.push({ path: c.path, code: String(c.fm.course_code || baseName(c.path)), title: String(c.fm.course_title || ''), room: g.room || String(c.fm.room || ''), days, start: g.start, end: g.end, first: HQCore.ymd(at(n)), last: HQCore.ymd(to), off, remind: remindsFor(c) });
+    }
+  }
+  return { list, undated };
+}
+// A short fingerprint: the same class always gets the same one, on every device
+function shortHash(text) {
+  let a = 0xdeadbeef, b = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) { const c = text.charCodeAt(i); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677); }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909); b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+  return (b >>> 0).toString(16).padStart(8, '0') + (a >>> 0).toString(16).padStart(8, '0');
+}
+const seriesKey = (s, lead) => shortHash(JSON.stringify([s.path, s.code, s.title, s.room, s.days, s.start, s.end, s.first, s.last, s.off, s.remind ? lead : 0]));
+const scheduleKey = (list, lead) => (list.length ? shortHash(list.map((s) => seriesKey(s, lead)).sort().join()) : 'none');
+// "2026-08-10" and 570 minutes to 20260810T093000. A class that ends at midnight ends on the next day.
+function stampAt(day, mins) { const d = HQCore.parseDate(day), two = (n) => String(n).padStart(2, '0'), x = new Date(d.getFullYear(), d.getMonth(), d.getDate() + Math.floor(mins / 1440)), m = mins % 1440; return `${HQCore.ymd(x).replace(/-/g, '')}T${two(Math.floor(m / 60))}${two(m % 60)}00`; }
+const DAY2 = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
+const seriesName = (s) => (s.title ? `${s.code} ${s.title}` : s.code);
+
+// ---------- calendar file (iCalendar, RFC 5545) ----------
+// Times carry no time zone: 9:30 stays 9:30 through a clock change, the way a class does.
+function classFile(list, lead, now = new Date()) {
+  const esc = (t) => String(t).replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+  const out = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Launo//Classes//EN', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', `X-WR-CALNAME:${GOOGLE_CAL}`];
+  const made = now.toISOString().replace(/[-:]|\.\d+/g, '');
+  for (const s of list) {
+    out.push('BEGIN:VEVENT', `UID:${seriesKey(s, lead)}@launo`, `DTSTAMP:${made}`, `DTSTART:${stampAt(s.first, s.start)}`, `DTEND:${stampAt(s.first, s.end)}`, `RRULE:FREQ=WEEKLY;UNTIL=${stampAt(s.last, 1439)};BYDAY=${s.days.map((d) => DAY2[d]).join(',')}`);
+    if (s.off.length) out.push(`EXDATE:${s.off.map((d) => stampAt(d, s.start)).join(',')}`);
+    out.push(`SUMMARY:${esc(seriesName(s))}`); if (s.room) out.push(`LOCATION:${esc(s.room)}`);
+    if (lead && s.remind) out.push('BEGIN:VALARM', 'ACTION:DISPLAY', `TRIGGER:-PT${lead}M`, `DESCRIPTION:${esc(`${s.code} in ${lead} minutes`)}`, 'END:VALARM');
+    out.push('END:VEVENT');
+  }
+  out.push('END:VCALENDAR');
+  // Lines longer than 75 bytes continue on the next one, never in the middle of a character
+  const fold = (l) => { let row = '', n = 0; const rows = []; for (const ch of l) { const c = ch.codePointAt(0), w = c < 128 ? 1 : c < 2048 ? 2 : c < 65536 ? 3 : 4; if (n + w > 74) { rows.push(row); row = ' '; n = 1; } row += ch; n += w; } rows.push(row); return rows.join('\r\n'); };
+  return out.map(fold).join('\r\n') + '\r\n';
+}
+async function saveClassFile(plugin, list) {
+  const lead = remindLead(), text = classFile(list, lead), v = plugin.app.vault; let folder = '';
+  for (const part of CLASS_FILE.split('/').slice(0, -1)) { folder = folder ? `${folder}/${part}` : part; if (!v.getAbstractFileByPath(folder)) await v.createFolder(folder); }
+  const old = v.getAbstractFileByPath(CLASS_FILE);
+  if (old instanceof TFile) await v.process(old, () => text); else await v.create(CLASS_FILE, text);
+  store.set('class-file', JSON.stringify(list.map((s) => [seriesKey(s, lead), s.last]))); return text;
+}
+// Hands the file to the device: Calendar opens it on a Mac or PC, the share sheet on a phone
+async function openClassFile(plugin, list) {
+  const text = await saveClassFile(plugin, list), nav = window.navigator;
+  if (plugin.app.isMobile && nav && nav.canShare && typeof File !== 'undefined') {
+    const f = new File([text], 'Launo classes.ics', { type: 'text/calendar' });
+    if (nav.canShare({ files: [f] })) { try { await nav.share({ files: [f] }); return; } catch (e) { if (e && e.name === 'AbortError') return; } }
+  }
+  if (plugin.app.openWithDefaultApp) await plugin.app.openWithDefaultApp(CLASS_FILE);
+  else new Notice(`Saved as ${CLASS_FILE}. Open it with your calendar app.`, 8000);
+}
+// The file was handed over before, and the classes are different now. A class that simply ended is not a change.
+function fileIsOld(list, now = new Date()) {
+  let was = null; try { was = JSON.parse(store.get('class-file') || 'null'); } catch (e) { /* made by an older version */ }
+  if (!Array.isArray(was) || !list.length) return false;
+  const today = HQCore.ymd(now), a = was.filter(([, last]) => last >= today).map(([k]) => k).sort().join(), b = list.map((s) => seriesKey(s, remindLead())).sort().join();
+  return a !== b;
+}
+
+// ---------- reminders ----------
+// Checked a few times a minute while Obsidian is open. After the computer wakes, a class still to come is announced
+// with the minutes that are really left; one that has started is not.
+function dueReminders(plugin, now = new Date()) {
+  const lead = remindLead(); if (!lead || !plugin.records) return [];
+  const minute = Math.floor(now / 60000) * 60000, mins = now.getHours() * 60 + now.getMinutes(), out = [], seen = new Set(), list = runningCourses(plugin).filter(remindsFor);
+  for (const i of [0, 1]) {
+    if (i && mins + lead + 60 < 1440) break; // tomorrow only matters just before midnight
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i);
+    for (const c of HQCore.classesOn(list, d, plugin.records.terms)) {
+      // Real minutes, so the nights the clocks change are right too
+      const wait = Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, c.start) - minute) / 60000), key = `${HQCore.ymd(d)}|${c.path}|${c.start}`;
+      if (wait >= 0 && wait <= lead && !seen.has(key)) { seen.add(key); out.push(Object.assign({ wait, key }, c)); }
+    }
+  }
+  return out;
+}
+function checkReminders(plugin, now = new Date()) {
+  // The ones on screen keep counting down
+  plugin.reminding = (plugin.reminding || []).filter((x) => x.el.isConnected !== false && now < x.at); for (const x of plugin.reminding) x.el.setText(remindTitle(x.code, Math.ceil((x.at - now) / 60000)));
+  let told = []; try { told = JSON.parse(store.get('reminded') || '[]'); } catch (e) { /* start again */ }
+  const fresh = dueReminders(plugin, now).filter((c) => !told.includes(c.key)); if (!fresh.length) return 0;
+  store.set('reminded', JSON.stringify(told.concat(fresh.map((c) => c.key)).slice(-200)));
+  for (const c of fresh) remind(plugin, c, now);
+  return fresh.length;
+}
+const remindTitle = (code, wait) => (wait > 0 ? `${code} in ${plural(wait, 'minute')}` : `${code} is starting`);
+function remind(plugin, c, now) {
+  const at = new Date((Math.floor(now / 60000) + c.wait) * 60000), where = [roomText(c.room), `${clockShort(c.start)} to ${clockShort(c.end)}`].filter(Boolean).join(', ');
+  const n = new Notice(createFragment((f) => {
+    const el = f.createEl('b', { text: remindTitle(c.code, c.wait) }); plugin.reminding.push({ el, at, code: c.code }); f.createDiv({ text: where });
+    const row = f.createDiv({ cls: 'hq-remind-acts' }), act = (text, run) => row.createEl('button', { cls: 'hq-toast-undo', text }).addEventListener('click', (e) => { e.stopPropagation(); n.hide(); run(); });
+    act('Open course', () => openCourse(plugin, c.path)); act('Reminder settings', () => new ScheduleModal(plugin).open());
+  }), Math.max(1, c.wait) * 60000);
+  if (n.noticeEl) { n.noticeEl.setAttr('role', 'alert'); n.noticeEl.addClass('hq-toast'); n.noticeEl.addClass('hq-remind'); }
+  // Behind other windows, the computer's own notification is the one that gets seen
+  try {
+    if (!plugin.app.isMobile && window.Notification && !activeDocument.hasFocus()) { const s = new window.Notification(`${c.code} at ${clockShort(c.start)}`, { body: where }); s.onclick = () => { window.focus(); openCourse(plugin, c.path); }; }
+  } catch (e) { console.warn('Launo: no system notification', e); }
+}
+// A day this class does not meet: off the Calendar, no reminder, and left out of the synced copy
+async function setNoClass(plugin, path, day, off) {
+  const c = plugin.records.courses.find((x) => x.path === path); if (!c) return;
+  const when = fmtDate(HQCore.parseDate(day), { month: 'long', day: 'numeric' });
+  // Read from the note itself and only this day changed, so two quick ones never undo each other
+  const put = async (gone) => {
+    const f = fileOf(plugin, path); if (!f) throw new Error('that note is no longer there');
+    await plugin.app.fileManager.processFrontMatter(f, (fm) => {
+      const was = HQCore.dateList(fm.no_class).filter((x) => x !== day), odd = [].concat(fm.no_class || []).filter((x) => !HQCore.dateList(x).length), now = [...(gone ? [...was, day].sort() : was), ...odd]; // anything unreadable is kept as typed
+      fm.no_class = now.length ? now : null; });
+  };
+  try { await put(off); } catch (e) { new Notice('Could not save: ' + e.message); return; }
+  toast(off ? `No ${c.fm.course_code} class on ${when}` : `${c.fm.course_code} meets on ${when}`, () => put(!off));
+}
+
+// ---------- one place for reminders and other calendars ----------
+class ScheduleModal extends Modal {
+  constructor(plugin) { super(plugin.app); this.plugin = plugin; }
+  onOpen() { this.titleEl.setText('Class reminders and sync'); this.modalEl.addClass('hq-modal'); this.modalEl.addClass('hq-sched'); this.unwatch = scheduleBox(this.plugin, this.contentEl); }
+  onClose() { if (this.unwatch) this.unwatch(); if (this.plugin.google) this.plugin.google.cancel(); this.contentEl.empty(); }
+}
+// Draws the settings into `el` and again whenever what they say changes. Gives the function that stops it.
+function scheduleBox(plugin, el) {
+  let last = '';
+  const draw = (force) => {
+    const G = plugin.google, { list, undated } = classSeries(plugin), lead = remindLead();
+    const now = JSON.stringify([scheduleKey(list, lead), undated.map((c) => c.path), lead, fileIsOld(list), G && [G.busy, G.adding, G.on(), G.problem, G.status()]]);
+    if (!force && now === last) return; last = now;
+    const had = el.contains && el.contains(activeDocument.activeElement); el.empty(); scheduleSettings(plugin, el, () => draw(true));
+    const s = had && el.querySelector('select'); if (s) s.focus();
+  };
+  draw(true); return googleWatch(plugin, () => draw());
+}
+function scheduleSettings(plugin, c, redraw) {
+  const { list, undated } = classSeries(plugin), G = plugin.google, lead = remindLead(), n = list.length;
+  new Setting(c).setName('Class reminders').setDesc(plugin.app.isMobile ? 'Shown while Obsidian is open. To be reminded when it is closed, add your classes to your calendar below.' : 'Shown on this device while Obsidian is running. Your calendar can remind you on your phone too.')
+    .addDropdown((d) => { for (const [m, l] of REMIND) d.addOption(String(m), l); d.setValue(String(lead)).onChange((v) => { store.set('remind', v); if (G) G.queue(); redraw(); }); if (d.selectEl) d.selectEl.setAttr('aria-label', 'Class reminders'); });
+  const quiet = plugin.records.courses.filter((x) => !blank(x.fm.class_times) && inActiveTerm(plugin, x) && !remindsFor(x));
+  if (lead && quiet.length) c.createDiv({ cls: 'hq-form-hint', text: `Off for ${joinAnd(quiet.map((x) => x.fm.course_code))}. Change it in Edit course.` });
+
+  if (undated.length) {
+    const t = plugin.records.terms.find((x) => x.path === courseTerm(undated[0]));
+    const s = new Setting(c).setName('When does the term end?').setDesc(`${joinAnd(undated.map((x) => x.fm.course_code || baseName(x.path)))} can be added to another calendar once the term has dates.`);
+    if (t) s.addButton((b) => b.setButtonText('Add term dates').onClick(() => new TermModal(plugin, t).open()));
+  }
+  if (!n) { if (!undated.length) c.createDiv({ cls: 'hq-form-hint', text: 'Add class times to a course and they can be sent to Google or Apple Calendar from here.' }); if (!(G && G.on())) return; }
+
+  // Google: kept in step by itself where this build can connect, otherwise the file
+  if (G && G.can()) {
+    const s = new Setting(c).setName('Google Calendar'), on = G.on();
+    s.setDesc(G.adding ? 'Adding your classes…' : G.busy ? 'Waiting for you to allow it in your browser…' : on ? G.status() : `Adds a calendar named “${GOOGLE_CAL}” and keeps it up to date. Launo can only see the calendar it makes, not your others. Connect one computer only: your phone and other devices get it from Google.${G.problem ? ` ${G.problem}` : ''}`);
+    if (G.adding) { /* a few seconds, nothing to press */ } else if (G.busy) s.addButton((b) => b.setButtonText('Cancel').onClick(() => { G.cancel(); redraw(); }));
+    else if (!on) s.addButton((b) => { b.setButtonText('Connect').onClick(() => G.connect()); if (b.setCta) b.setCta(); });
+    else s.addButton((b) => b.setButtonText('Sync now').onClick(() => G.sync(true))).addButton((b) => b.setButtonText('Disconnect').onClick(() => G.askDisconnect()));
+  } else if (n) {
+    new Setting(c).setName('Google Calendar').setDesc(fileIsOld(list) ? 'Your classes have changed since you last made the file. In Google, delete the calendar you imported them into, then import the new file into a new one, so nothing shows twice.' : 'On a computer: make a new calendar in Google, so your classes are easy to replace later. Then save the file and import it into that calendar. Google uses its own reminders, not the ones in the file.')
+      .addButton((b) => b.setButtonText('Save file').onClick(() => tryFile(plugin, async () => { await saveClassFile(plugin, list); new Notice(`Saved as ${CLASS_FILE}`, 6000); redraw(); })))
+      .addButton((b) => b.setButtonText('Open Google import').onClick(() => window.open('https://calendar.google.com/calendar/u/0/r/settings/export')));
+  }
+  if (!n) return;
+  const old = fileIsOld(list);
+  new Setting(c).setName('Apple Calendar').setDesc(old ? 'Your classes have changed since you last made the file. Delete the old calendar in Apple Calendar first, then add the new one, so nothing shows twice.' : `Adds ${plural(n, 'repeating class', 'repeating classes')}${lead ? ` with ${lead}-minute reminders` : ''}. When Calendar asks, choose New Calendar, so it is easy to replace or remove later.`)
+    .addButton((b) => b.setButtonText(old ? 'Add the new version' : 'Add to Apple Calendar').onClick(() => tryFile(plugin, async () => { await openClassFile(plugin, list); redraw(); })));
+  c.createDiv({ cls: 'hq-form-hint', text: 'The same file works in Outlook and most other calendars.' });
+}
+async function tryFile(plugin, run) { try { await run(); } catch (e) { console.error(e); new Notice('Could not make the calendar file: ' + e.message, 8000); } }
+// Said after a course with class times is saved: where they went, and the one optional step left
+function sayScheduled(plugin, msg, remind) {
+  const lead = remind ? remindLead() : 0, linked = (plugin.google && plugin.google.on()) || store.get('class-file');
+  const n = new Notice(createFragment((f) => {
+    f.createSpan({ text: `${msg}. Its classes are on your Calendar${lead ? `, with a reminder ${lead} minutes before each one` : ''}.` });
+    if (!linked) f.createEl('button', { cls: 'hq-toast-undo', text: 'Sync with Google or Apple' }).addEventListener('click', (e) => { e.stopPropagation(); n.hide(); new ScheduleModal(plugin).open(); });
+  }), linked ? 4000 : 9000);
+  if (n.noticeEl) n.noticeEl.addClass('hq-toast');
+}
+function registerSchedule(plugin) {
+  plugin.google = new GoogleSync(plugin);
+  plugin.addCommand({ id: 'class-reminders', name: 'Class reminders and sync', callback: () => new ScheduleModal(plugin).open() });
+  plugin.registerInterval(window.setInterval(() => checkReminders(plugin), 20 * 1000));
+  plugin.register(() => plugin.google.dispose());
+}
+// =====================================================================
+// Google Calendar: a one-way copy of the class schedule, kept in step.
+// Off until someone presses Connect; nothing here runs before that.
+//  - Permission: only the calendar this makes (calendar.app.created).
+//  - Sign-in: in the browser, with PKCE and a local address, as Google
+//    asks of desktop apps. Launo never sees the password.
+//  - Each event's ID comes from what it says, so sending it twice changes
+//    nothing, and a class that changed replaces its old event.
+// To turn this on for everyone, put the ID and secret of a "Desktop app"
+// OAuth client below. Google does not treat a desktop client's secret as
+// confidential. While they are empty, Google Calendar is offered as a file
+// and the plugin never uses the network. Filling them in changes that, so
+// update Privacy in README.md in the same commit.
+// =====================================================================
+const GOOGLE_APP = { id: '', secret: '' };
+const GOOGLE_URL = { auth: 'https://accounts.google.com/o/oauth2/v2/auth', token: 'https://oauth2.googleapis.com/token', revoke: 'https://oauth2.googleapis.com/revoke', api: 'https://www.googleapis.com/calendar/v3', scope: 'https://www.googleapis.com/auth/calendar.app.created' };
+const googleWatchers = new Set();
+function googleWatch(plugin, fn) { googleWatchers.add(fn); return () => googleWatchers.delete(fn); }
+class GoogleSync {
+  constructor(plugin) { this.plugin = plugin; this.busy = false; this.problem = ''; this.access = null; this.failed = 0; }
+  // Signing in needs a local address to come back to, which phones do not have; the phone shows what the computer sends
+  can() { return !!(GOOGLE_APP.id && !this.plugin.app.isMobile && nodeModule('http')); }
+  on() { return !!(store.get('google-cal') && store.get('google-on') === 'yes'); }
+  tell() { for (const f of googleWatchers) f(); }
+  // The lasting key goes in the system's secret storage where Obsidian has it, never in a note or the synced settings
+  key(v) {
+    const s = this.plugin.app.secretStorage, id = 'launo-google';
+    if (s && s.getSecret && s.setSecret) { if (v !== undefined) s.setSecret(id, v || ''); return s.getSecret(id) || null; }
+    if (v !== undefined) store.set(id, v || null); return store.get(id);
+  }
+  status() {
+    if (this.syncing) return 'Syncing…';
+    if (this.problem) return this.problem;
+    const at = store.get('google-at'), d = at && new Date(Number(at));
+    return `Connected.${d ? ` Last synced ${fmtDate(d, { month: 'short', day: 'numeric' })} at ${clockShort(d.getHours() * 60 + d.getMinutes())}.` : ''} Changes in Launo are sent by themselves.`;
+  }
+  // Gives up a sign-in that is waiting. Once Google has said yes, `adding` finishes by itself.
+  cancel() { if (this.adding) return; this.turn = (this.turn || 0) + 1; if (this.stop) this.stop(); }
+  // The plugin is being turned off: nothing may be sent after this
+  dispose() { this.dead = true; this.rest(); if (this.stop) this.stop(); }
+  rest() { window.clearTimeout(this.later); window.clearTimeout(this.retry); }
+
+  // ---------- sign in ----------
+  async connect() {
+    if (this.busy) return; this.busy = true; this.problem = ''; this.turn = (this.turn || 0) + 1; const turn = this.turn; this.tell();
+    try {
+      const crypto = nodeModule('crypto'), b64 = (b) => b.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      const verifier = b64(crypto.randomBytes(48)), state = b64(crypto.randomBytes(24)), back = await this.listen(state, (redirect) => {
+        const q = new URLSearchParams({ client_id: GOOGLE_APP.id, redirect_uri: redirect, response_type: 'code', scope: GOOGLE_URL.scope, code_challenge: b64(crypto.createHash('sha256').update(verifier).digest()), code_challenge_method: 'S256', state, access_type: 'offline', prompt: 'consent' });
+        window.open(`${GOOGLE_URL.auth}?${q}`);
+      });
+      if (!back) return;
+      const t = await this.post(GOOGLE_URL.token, { client_id: GOOGLE_APP.id, client_secret: GOOGLE_APP.secret, code: back.code, code_verifier: verifier, grant_type: 'authorization_code', redirect_uri: back.redirect });
+      if (turn !== this.turn) { if (t.json.refresh_token) this.post(GOOGLE_URL.revoke, { token: t.json.refresh_token }).catch(() => {}); return; }
+      if (t.status !== 200 || !t.json.refresh_token) throw new Error('Google did not finish the sign-in. Try again.');
+      if (t.json.scope && !t.json.scope.split(' ').includes(GOOGLE_URL.scope)) throw new Error('The calendar permission was left unticked, so nothing was connected. Try again and tick it.');
+      this.adding = true; this.tell(); this.key(t.json.refresh_token); this.hold(t.json);
+      // The calendar made last time is used again if it is still there, so connecting twice never makes two
+      let cal = store.get('google-cal');
+      if (cal) { const r = await this.call('GET', `/calendars/${encodeURIComponent(cal)}`, null, true); if ([404, 410].includes(r.status)) cal = null; else if (r.status !== 200) throw new Error(`Google answered with an error (${r.status}). Try again in a few minutes.`); }
+      if (!cal) { store.set('google-tz', Intl.DateTimeFormat().resolvedOptions().timeZone); cal = (await this.call('POST', '/calendars', { summary: GOOGLE_CAL, description: 'Your classes from Launo. Change them there, not here.', timeZone: store.get('google-tz') })).json.id; store.set('google-cal', cal); }
+      store.set('google-on', 'yes'); store.set('google-sent', null);
+      await this.sync(true);
+      if (!this.problem) new Notice(`Your classes are in Google Calendar, under “${GOOGLE_CAL}”.`, 6000);
+    } catch (e) { console.error('Launo: Google Calendar', e); this.problem = e.message; } finally { this.busy = this.adding = false; this.tell(); }
+  }
+  // Waits on 127.0.0.1 for the browser to come back with a one-time code. Gives null when cancelled or after 5 minutes.
+  listen(state, open) {
+    return new Promise((done, fail) => {
+      const srv = nodeModule('http').createServer((req, res) => {
+        let u; try { u = new URL(req.url, 'http://127.0.0.1'); } catch (e) { res.writeHead(400); res.end(); return; }
+        const code = u.searchParams.get('code'), no = u.searchParams.get('error');
+        if (u.pathname !== '/' || (!code && !no) || u.searchParams.get('state') !== state) { res.writeHead(404); res.end(); return; }
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', Connection: 'close' });
+        res.end(`<!doctype html><meta charset="utf-8"><title>Launo</title><body style="font:18px system-ui;margin:15vh auto;max-width:28em;padding:0 1em"><h1>${code ? 'You can go back to Obsidian' : 'Not connected'}</h1><p>${code ? 'Launo is adding your classes now. You can close this page.' : 'Nothing was changed. You can close this page.'}`);
+        end(); if (code) done({ code, redirect }); else fail(new Error('You did not allow access, so nothing was connected.'));
+      });
+      let redirect = ''; const end = () => { window.clearTimeout(timer); this.stop = null; srv.close(); }, timer = window.setTimeout(() => { end(); done(null); }, 5 * 60000);
+      this.stop = () => { end(); done(null); };
+      srv.on('error', (e) => { end(); fail(e); });
+      srv.listen(0, '127.0.0.1', () => { redirect = `http://127.0.0.1:${srv.address().port}`; open(redirect); });
+    });
+  }
+  hold(j) { this.access = { token: j.access_token, until: Date.now() + (Number(j.expires_in) || 3600) * 1000 - 60000 }; }
+  async post(url, form) { if (this.dead) throw new Error('Launo was turned off.'); return answer(await requestUrl({ url, method: 'POST', contentType: 'application/x-www-form-urlencoded', body: new URLSearchParams(form).toString(), throw: false })); }
+  async token(again) {
+    if (!again && this.access && this.access.until > Date.now()) return this.access.token;
+    const r = await this.post(GOOGLE_URL.token, { client_id: GOOGLE_APP.id, client_secret: GOOGLE_APP.secret, refresh_token: this.key() || '', grant_type: 'refresh_token' });
+    if (r.status === 400 || r.status === 401) { this.forget(); throw new Error('Google Calendar needs you to connect again.'); }
+    if (r.status !== 200) throw new Error('Google could not be reached.');
+    this.hold(r.json); return this.access.token;
+  }
+  async call(method, path, body, soft) {
+    for (let again = false; ; again = true) {
+      const token = await this.token(again); if (this.dead) throw new Error('Launo was turned off.');
+      const r = answer(await requestUrl({ url: GOOGLE_URL.api + path, method, headers: { Authorization: `Bearer ${token}` }, contentType: body ? 'application/json' : undefined, body: body ? JSON.stringify(body) : undefined, throw: false }));
+      if (r.status === 401 && !again) continue;
+      if (soft || (r.status >= 200 && r.status < 300)) return r;
+      throw Object.assign(new Error(r.status === 403 || r.status === 429 ? 'Google is busy or refused the change.' : `Google answered with an error (${r.status}).`), { status: r.status });
+    }
+  }
+
+  // ---------- keep in step ----------
+  // After anything changes: wait until it settles, then send only if the classes are different
+  queue() { if (this.dead || !this.on() || !this.can()) return; window.clearTimeout(this.later); this.later = window.setTimeout(() => this.sync(), 4000); }
+  sync(force) {
+    if (this.dead || this.leaving || !this.on() || !this.plugin.records) return Promise.resolve();
+    if (this.syncing) { this.again = true; return Promise.resolve(); }
+    return (this.running = this.send(force));
+  }
+  async send(force) {
+    const lead = remindLead(), { list } = classSeries(this.plugin), key = scheduleKey(list, lead);
+    if (!force && (key === store.get('google-sent') || Date.now() - this.failed < 10 * 60000)) return;
+    window.clearTimeout(this.retry); this.syncing = true; this.tell();
+    try {
+      const at = `/calendars/${encodeURIComponent(store.get('google-cal'))}/events`, tz = store.get('google-tz') || Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const want = new Map(list.map((s) => { const e = googleEvent(s, lead, tz); return [e.id, e]; })), have = new Set(); let page = '';
+      do {
+        const r = await this.call('GET', `${at}?maxResults=250&privateExtendedProperty=launo%3D1${page ? `&pageToken=${encodeURIComponent(page)}` : ''}`, null, true);
+        if (r.status === 404 || r.status === 410) { this.forget(); store.set('google-cal', null); throw new Error(`The “${GOOGLE_CAL}” calendar was deleted in Google. Connect again to make a new one.`); }
+        if (r.status !== 200) throw new Error(`Google answered with an error (${r.status}).`);
+        for (const e of r.json.items || []) {
+          // One day moved in Google is that person's own change, and a class that has ended is history: both stay
+          if (e.status !== 'cancelled' && !e.recurringEventId && !(ended(e) && !want.has(e.id))) have.add(e.id);
+        }
+        page = r.json.nextPageToken || '';
+      } while (page);
+      // New ones first: if this stops halfway, a class shows twice for a while instead of not at all
+      for (const [id, e] of want) if (!have.has(id)) { const r = await this.call('POST', at, e, true); if (r.status === 409) await this.call('PUT', `${at}/${id}`, e); else if (r.status >= 300) throw new Error(`Google answered with an error (${r.status}).`); }
+      for (const id of have) if (!want.has(id)) { const r = await this.call('DELETE', `${at}/${encodeURIComponent(id)}`, null, true); if (r.status >= 300 && ![404, 410].includes(r.status)) throw new Error(`Google answered with an error (${r.status}).`); }
+      store.set('google-sent', key); store.set('google-at', String(Date.now())); this.problem = ''; this.failed = 0;
+    } catch (e) {
+      if (this.dead) return;
+      this.retry = window.setTimeout(() => this.sync(), 10 * 60000 + 5000);
+      console.warn('Launo: Google Calendar', e); this.failed = Date.now();
+      this.problem = this.on() ? `Not synced yet. ${/^Google|^The/.test(e.message) ? e.message : 'Check your connection.'} Launo tries again by itself.` : e.message;
+      if (!this.on()) new Notice(this.problem, 10000);
+    } finally { this.syncing = false; this.tell(); if (this.again) { this.again = false; this.queue(); } }
+  }
+  forget() { this.rest(); this.key(null); this.access = null; store.set('google-on', null); store.set('google-sent', null); }
+  askDisconnect() {
+    const gone = async (remove) => {
+      // Let a sync that is on its way finish first, and start no other
+      this.leaving = true; try { await this.running; await leave(remove); } finally { this.leaving = false; }
+    };
+    const leave = async (remove) => {
+      const cal = store.get('google-cal'), key = this.key(); let left = false;
+      if (remove) { const r = await this.call('DELETE', `/calendars/${encodeURIComponent(cal)}`, null, true); if (r.status >= 300 && ![404, 410].includes(r.status)) throw new Error('Google could not remove the calendar. Try again later.'); store.set('google-cal', null); }
+      try { await this.post(GOOGLE_URL.revoke, { token: key || '' }); } catch (e) { left = true; }
+      this.forget(); this.problem = ''; this.tell();
+      new Notice(left ? 'Disconnected on this device. You can also remove Launo in your Google Account settings.' : 'Google Calendar disconnected', 5000);
+    };
+    const m = new ConfirmModal(this.plugin, { title: 'Disconnect Google Calendar?', body: `Launo stops sending changes. The “${GOOGLE_CAL}” calendar stays in Google unless you remove it too.`, confirm: 'Disconnect', run: () => gone(false) });
+    m.open();
+    const foot = m.contentEl.querySelector('.hq-form-foot'); if (!foot) return;
+    const b = foot.createEl('button', { cls: 'hq-danger-link', text: 'Disconnect and remove the calendar' }); foot.prepend(b);
+    b.addEventListener('click', async () => { b.disabled = true; try { await gone(true); m.close(); } catch (e) { b.disabled = false; new Notice(e.message, 8000); } });
+  }
+}
+// Node's own modules exist only in the desktop app
+function nodeModule(name) { try { return typeof window !== 'undefined' && window.require ? window.require(name) : null; } catch (e) { return null; } }
+function answer(r) { let json = {}; try { json = r.text ? JSON.parse(r.text) : r.json || {}; } catch (e) { /* no body */ } return { status: r.status, json }; }
+const ended = (e) => { const m = /UNTIL=(\d{8})/.exec((e.recurrence || []).join(' ')); return !!m && m[1] < HQCore.ymd(new Date()).replace(/-/g, ''); };
+function googleEvent(s, lead, tz) {
+  const at = (day, m) => { const x = stampAt(day, m); return `${x.slice(0, 4)}-${x.slice(4, 6)}-${x.slice(6, 11)}:${x.slice(11, 13)}:00`; }, last = HQCore.parseDate(s.last);
+  // Google wants the end of a repeat in UTC. A day and a half after the last day covers every time zone and never reaches the next class of a weekly pattern on its own day.
+  const until = new Date(Date.UTC(last.getFullYear(), last.getMonth(), last.getDate(), 23, 59, 59)), rule = [`RRULE:FREQ=WEEKLY;UNTIL=${untilUtc(s.last, tz) || until.toISOString().replace(/[-:]|\.\d+/g, '')};BYDAY=${s.days.map((d) => DAY2[d]).join(',')}`];
+  if (s.off.length) rule.push(`EXDATE;TZID=${tz}:${s.off.map((d) => stampAt(d, s.start)).join(',')}`);
+  return { id: `launo${seriesKey(s, lead)}`, status: 'confirmed', summary: seriesName(s), location: s.room || undefined, description: 'From Launo. Change it there, not here.', start: { dateTime: at(s.first, s.start), timeZone: tz }, end: { dateTime: at(s.first, s.end), timeZone: tz }, recurrence: rule,
+    reminders: { useDefault: false, overrides: lead && s.remind ? [{ method: 'popup', minutes: lead }] : [] }, extendedProperties: { private: { launo: '1' } } };
+}
+// 23:59:59 on that day in that time zone, written in UTC
+function untilUtc(day, tz) {
+  try {
+    const d = HQCore.parseDate(day), guess = Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59);
+    const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' }).formatToParts(new Date(guess)).map((x) => [x.type, x.value]));
+    return new Date(guess - (Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - guess)).toISOString().replace(/[-:]|\.\d+/g, '');
+  } catch (e) { return null; }
 }
 
 // =====================================================================

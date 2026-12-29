@@ -2,7 +2,14 @@
 
 ## Unreleased
 
-Launo has a new look. Everything is where it was, and your notes and settings don't change.
+Launo has a new look, and your classes now have a calendar and reminders. Your existing notes and settings don't change.
+
+### Added
+- **Classes on the Calendar.** Give a course its class times and every class shows on the Calendar until the term ends. **Hide classes** leaves only what is due.
+- **Reminders 10 minutes before each class,** while Obsidian is open. Choose 5, 15 or 30 minutes or turn them off, for every course or just one.
+- **Google and Apple Calendar.** **Reminders and sync**, beside your week, makes a calendar file with repeating classes. Apple Calendar keeps the reminders in it; Google uses its own.
+- **No class this day,** in the menu beside a class on the Calendar, for holidays and cancelled classes.
+- The course form asks for the term's first and last day when they're missing.
 
 ### Changed
 - **Each main page opens with one tinted panel** that holds what you came to find out: the term so far, what you can spend, where a course stands.

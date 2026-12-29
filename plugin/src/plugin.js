@@ -4,7 +4,7 @@
  * settings, formatting and first-run setup live in settings.js.
  */
 'use strict';
-const { Plugin, Modal, FuzzySuggestModal, Menu, Notice, Setting, MarkdownRenderChild, MarkdownView, TFile, normalizePath, debounce, setIcon, addIcon, parseYaml } = require('obsidian');
+const { Plugin, Modal, FuzzySuggestModal, Menu, Notice, Setting, MarkdownRenderChild, MarkdownView, TFile, normalizePath, debounce, setIcon, addIcon, parseYaml, requestUrl } = require('obsidian');
 
 const DB = {
   tasks: 'Academics/Data/Tasks', courses: 'Academics/Data/Courses', components: 'Academics/Data/Grade Components',
@@ -74,6 +74,7 @@ module.exports = class StudentTrackerPlugin extends Plugin {
     this.addRibbonIcon('wallet', 'Add transaction', () => new TransactionModal(this).open());
     registerManage(this);
     registerSettings(this);
+    registerSchedule(this);
 
     // Hub pages (cssclasses: hq-page) open in Reading view so they behave like app screens.
     const toReading = (file, tries = 0) => {
@@ -212,6 +213,7 @@ module.exports = class StudentTrackerPlugin extends Plugin {
       window.setTimeout(() => { this.writing = false; if (this.missed) { this.missed = false; this.queue(); } }, 400);
       this.running = false;
       for (const v of this.views) v.render();
+      if (this.google) { this.google.queue(); this.google.tell(); }
       if (this.tickDecor) this.tickDecor();
       if (this.again) { this.again = false; this.queue(); }
     }

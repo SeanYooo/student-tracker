@@ -89,7 +89,7 @@ function termTools(plugin, res, parent, terms, view, active) {
 // ---------- class times ----------
 // The shortest name that still tells these courses apart: "101" for SAMPLE 101 when no other course ends in 101
 function shortCodes(courses) {
-  const last = (c) => { const m = /\s(\S*\d\S*)$/.exec(String(c.fm.course_code || '').trim()); return m ? m[1] : null; };
+  const last = (c) => { const m = /\s(\S*\d\S+|\S+\d)$/.exec(String(c.fm.course_code || '').trim()); return m ? m[1] : null; };
   const n = new Map(); for (const c of courses) n.set(last(c), (n.get(last(c)) || 0) + 1);
   return new Map(courses.map((c) => [c.path, String(c.fm.course_code || '').length > 5 && last(c) && n.get(last(c)) === 1 ? last(c) : c.fm.course_code || baseName(c.path)]));
 }
@@ -112,6 +112,7 @@ function weekTable(plugin, parent, courses, view, active) {
   const sec = parent.createEl('section', { cls: 'hq-group hq-week' }), names = shortCodes(courses), now = new Date();
   const next = view.path === (active && active.path) ? HQCore.nextClass(running, now, plugin.records.terms) : null;
   const h = head(sec, 'Week');
+  const sync = () => { const old = view.path === (active && active.path) && fileIsOld(classSeries(plugin).list); sec.createEl('button', { cls: 'hq-link-btn hq-week-sync', text: old ? 'Update your calendar’s copy' : 'Reminders and sync' }).addEventListener('click', () => new ScheduleModal(plugin).open()); };
   if (next) h.createSpan({ cls: 'hq-h-note hq-h-end', text: `next: ${(courses.find((x) => x.path === next.path) || { fm: {} }).fm.course_code || names.get(next.path)}, ${HQCore.ymd(next.date) === todayStr() ? '' : fmtDate(next.date, { weekday: 'short' }) + ' '}${clockShort(next.start)}` });
   const days = [1, 2, 3, 4, 5]; if (all.some((m) => m.day === 6 || m.day === 0)) days.push(6); if (all.some((m) => m.day === 0)) { if ((CFG.weekStart || 0) === 0) days.unshift(0); else days.push(0); }
   const from = Math.floor(Math.min(...all.map((m) => m.start)) / 60), to = Math.ceil(Math.max(...all.map((m) => m.end)) / 60), hours = to - from;
@@ -133,6 +134,7 @@ function weekTable(plugin, parent, courses, view, active) {
       b.addEventListener('click', () => openCourse(plugin, m.c.path));
     }
   }
+  sync();
 }
 
 // ---------- absences: dates on the course, against the limit you typed ----------

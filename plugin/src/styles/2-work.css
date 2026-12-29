@@ -61,6 +61,7 @@ body.is-mobile .hq-ritem-links a { display: inline-flex; align-items: center; mi
 .hq-mo { display: grid; grid-template-columns: minmax(0, 1fr) 336px; gap: 0 32px; align-items: start; }
 .hq-mo-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .hq-mo-nav { display: flex; align-items: center; gap: 4px; }
+.hq-mo-nav .hq-mo-classes { margin-left: 8px; }
 .hq-mo-row { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); border-top: 1px solid var(--hq-line); }
 .hq-mo-row.is-head { border: 0; }
 .hq-mo-row:last-child { border-bottom: 1px solid var(--hq-line); }
@@ -84,12 +85,16 @@ body.is-mobile .hq-ritem-links a { display: inline-flex; align-items: center; mi
 .hq-mo-it.is-late:not(.k-exam) b { color: var(--hq-bad); }
 .hq-mo-it.is-done { color: var(--hq-mute); }
 .hq-mo-it.is-done span { text-decoration: line-through; }
+.hq-mo-cls { display: grid; gap: 2px; margin-top: 4px; color: var(--hq-mute); font-size: var(--hq-fs-s); line-height: 1.3; }
+.hq-mo-cls b { color: var(--hq-course, inherit); font-weight: 550; }
+.hq-mo-items:not(:empty) + .hq-mo-cls { margin-top: 8px; }
 .hq-mo-more { padding-left: 8px; color: var(--hq-mute); font-size: var(--hq-fs-s); }
 /* Marks: the shape says what it is, the colour says which course */
 .hq-mark { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--hq-course, var(--hq-mute)); }
 .hq-mark.k-exam { width: 7px; height: 13px; border-radius: 2px; }
 .hq-mark.k-bill { border-radius: 1px; background: var(--hq-ink); }
 .hq-mark:is(.k-todo, .k-event, .k-done) { border: 1.5px solid var(--hq-course, var(--hq-mute)); background: none; }
+.hq-mark.k-class { width: 12px; height: 2px; border-radius: 1px; background: var(--hq-mute); }
 .hq-mark.k-event { border-radius: 1px; }
 .hq-mark.k-done { height: 0; border-width: 0 0 2px; border-radius: 0; }
 .hq-mark.k-late { width: auto; height: auto; background: none; color: var(--hq-bad); font-size: var(--hq-fs-s); font-weight: 700; line-height: 1; }
@@ -121,7 +126,7 @@ body.is-mobile .hq-ritem-links a { display: inline-flex; align-items: center; mi
   .hq-cmp-stand { grid-column: 1 / -1; }
   .hq-cmp-row.is-off .hq-cmp-stand { display: none; }
 
-  .hq-mo-wide, .hq-mo-items { display: none; }
+  .hq-mo-wide, .hq-mo-items, .hq-mo-cls { display: none; }
   .hq-mo-slim { display: inline; }
   .hq-mo-dow { padding: 0 0 4px; text-align: center; }
   .hq-mo-row { border: 0; }

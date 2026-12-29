@@ -173,7 +173,7 @@ class TrackerSettingTab extends PluginSettingTab {
       FMT_CACHE.clear(); await this.plugin.recompute(); if (this.containerEl.isConnected) this.display();
     }
   }
-  hide() { if (this.saveT) { window.clearTimeout(this.saveT); this.saveT = 0; this.put(); } super.hide && super.hide(); }
+  hide() { if (this.unwatch) { this.unwatch(); this.unwatch = null; } if (this.saveT) { window.clearTimeout(this.saveT); this.saveT = 0; this.put(); } super.hide && super.hide(); }
   display() {
     const c = this.containerEl; c.empty();
     const P = this.plugin;
@@ -249,6 +249,10 @@ class TrackerSettingTab extends PluginSettingTab {
     const nameSet = new Setting(c).setName('Term names').addText((t) => t.setValue(CFG.termName).onChange(async (v) => { CFG.termName = v || '{period} {year}'; nameSet.setDesc(nameDesc()); await this.save(); }));
     const nameDesc = () => `Use {period}, {n} (its number), {year}, {start}, {end}, {yy}, {yy2}. Example: ${termNameFor(new Date().getFullYear(), 0)}`;
     nameSet.setDesc(nameDesc());
+
+    // ---- classes: kept on this device, unlike the rest ----
+    new Setting(c).setName('Class schedule').setDesc('These are kept on this device, so your phone and computer can differ.').setHeading();
+    if (this.unwatch) this.unwatch(); this.unwatch = P.records ? scheduleBox(P, c.createDiv()) : null;
 
     // ---- money and dates ----
     new Setting(c).setName('Money and dates').setHeading();

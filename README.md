@@ -66,6 +66,8 @@ Set your next allowance date and Money shows what you can spend per day until th
 
 It also lists the lecture notes for each course, unreviewed ones first.
 
+Add a course's class times once and its classes repeat on the calendar, with a reminder 10 minutes before each one. You can send them to Google or Apple Calendar too.
+
 ## Does it work for my school?
 
 If your school grades from 1.00 to 5.00, by QPI, by GPA or in percentages, yes.
@@ -133,6 +135,7 @@ Back up your vault, then update every device before you use the tracker again. [
 ## Privacy
 
 - **No network use.** The plugin never connects to the internet. There is no account, payment, ads or tracking.
+- **Class reminders are made on your device.** A calendar file for Apple Calendar, Google or Outlook is saved in `System/Exports` only when you ask for it.
 - **It works inside your vault only.** It adds its pages, such as `Home` and `Guide`, once you agree. Records are notes in `Academics` and `Finance`, score estimates are in `Academics/Grade estimates.json`, shared settings are in `Student Tracker settings.md`, and exports and saved school setups go in `System/Exports`. It reads the properties and links of your other notes to list the ones that belong to a course.
 - **This device also remembers** the last working settings, in the plugin's own data file, and small choices such as the course you last viewed.
 - **Deleted records go to the trash** you chose in Obsidian's settings.

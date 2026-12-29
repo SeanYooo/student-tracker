@@ -121,7 +121,7 @@
 /* ---------- 0.3: phone fixes ---------- */
 .is-mobile .hq-block .hq-due .hq-more-btn { opacity: 1; }
 @container hq (max-width: 600px) {
-  .hq-block .hq-mo-hide { display: none; } /* finished work is only a dash here */
+  .hq-block :is(.hq-mo-hide, .hq-mo-classes) { display: none; } /* finished work and classes are only a dash here */
   .hq-deg-honors .hq-kv-row { flex-wrap: wrap; gap: 0 8px; padding: 8px 0; height: auto; }
   .hq-deg-honors .hq-kv-v { flex: 1 0 100%; margin: 0; text-align: left; font-weight: 400; color: var(--hq-mute); }
   .hq-note-row { gap: 0 8px; padding: 8px 0; height: auto; }

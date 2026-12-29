@@ -21,6 +21,8 @@ cd "$(dirname "$0")"
   cat src/coursenotes.js
   cat src/courses.js
   cat src/calendar.js
+  cat src/schedule.js
+  cat src/google.js
   cat src/whatif.js
   cat src/review.js
   cat src/actions.js

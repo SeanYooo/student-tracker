@@ -145,5 +145,5 @@ class PluginSettingTab { constructor(app, plugin) { this.app = app; this.plugin 
 module.exports = {
   El, Vault, TFile, attach, storage, get lastConfirm() { return lastConfirm; },
   Plugin, Modal, FuzzySuggestModal, Menu, Notice, Setting, MarkdownRenderChild, MarkdownView: class {}, PluginSettingTab,
-  normalizePath: (p) => p.replace(/\/+/g, '/'), debounce: (f) => f, setIcon() {}, addIcon() {}, parseYaml: parseYamlBlock,
+  normalizePath: (p) => p.replace(/\/+/g, '/'), debounce: (f) => f, setIcon() {}, addIcon() {}, parseYaml: parseYamlBlock, requestUrl: (o) => module.exports.net(o), net: async () => { throw new Error('no network'); },
 };

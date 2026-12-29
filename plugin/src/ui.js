@@ -270,7 +270,7 @@ function cell(parent, o) {
   i.addEventListener('change', () => commit());
   i.addEventListener('blur', () => commit());
   i.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { i.value = i.dataset.hqOrig; i.dataset.hqDirty = ''; i.blur(); }
+    if (e.key === 'Escape') { i.value = i.dataset.hqOrig; i.dataset.hqDirty = ''; if (o.onEscape) o.onEscape(i); i.blur(); }
     if (e.key !== 'Enter') return;
     e.preventDefault(); commit(true); if (o.stay && o.stay()) return; // refused: the cursor stays with it
     if (o.col) { // Enter moves down the column, like a spreadsheet
@@ -281,9 +281,13 @@ function cell(parent, o) {
   });
   return i;
 }
+// A save that failed gives back what was typed, still marked as unsaved
+function putBack(fields) { for (const [i, v] of fields) if (v) { i.value = v; i.dataset.hqDirty = '1'; } }
 function chip(parent, text, tone) { return parent.createSpan({ cls: 'hq-chip ' + (tone || ''), text }); }
 function statusTone(s) { return s === 'Active' || s === 'In progress' ? 'acad' : s === 'Planned' ? 'event' : s === 'Withdrawn' ? 'warn' : ''; }
 
+// Resolves to true only when the button is pressed
+const askFirst = (plugin, o) => new Promise((done) => { let yes = false; const m = new ConfirmModal(plugin, Object.assign({}, o, { run: async () => { yes = true; } })); const was = m.onClose.bind(m); m.onClose = () => { was(); done(yes); }; m.open(); });
 class ConfirmModal extends Modal {
   constructor(plugin, o) { super(plugin.app); this.o = o; }
   onOpen() {
@@ -294,12 +298,30 @@ class ConfirmModal extends Modal {
     foot.createSpan({ cls: 'hq-faint', text: o.note || '' });
     foot.createEl('button', { text: 'Cancel' }).addEventListener('click', () => this.close());
     const ok = foot.createEl('button', { text: o.confirm || 'Confirm', cls: o.danger ? 'mod-warning' : 'mod-cta' });
-    ok.addEventListener('click', async () => { ok.disabled = true; try { await o.run(); } finally { this.close(); } });
+    ok.addEventListener('click', async () => { ok.disabled = true; try { await o.run(); } catch (e) { console.error(e); new Notice('That did not work: ' + e.message, 8000); } finally { this.close(); } });
   }
   onClose() { this.contentEl.empty(); }
 }
 // What is wrong sits with the buttons, which stay in view while a long form scrolls
-const formMsg = (modal, foot) => { modal.msg = foot.createDiv({ cls: 'hq-form-msg', attr: { role: 'alert' } }); };
+const formMsg = (modal, foot) => { modal.msg = foot.createDiv({ cls: 'hq-form-msg', attr: { role: 'alert' } }); labelFields(modal.contentEl); careful(modal); };
+// Obsidian shows a setting's name beside its field without tying the two together, so screen readers hear nothing
+function labelFields(root) {
+  for (const s of root.querySelectorAll('.setting-item')) {
+    const name = s.querySelector('.setting-item-name'), text = name && name.textContent.trim(); if (!text) continue;
+    for (const x of s.querySelectorAll('input, select, textarea, .checkbox-container')) if (!x.getAttribute('aria-label') && x.getAttribute('aria-hidden') !== 'true') x.setAttribute('aria-label', text);
+  }
+}
+// What is wrong, with the cursor in the field it is about
+function refuse(modal, text, name) {
+  modal.msg.setText(text);
+  for (const x of modal.contentEl.querySelectorAll('input, select, textarea')) if (x.getAttribute('aria-label') === name) { x.setAttribute('aria-invalid', 'true'); x.focus(); return; }
+}
+// The message goes once something is changed. A click outside does not throw away a form with typing in it; Escape and the X still do.
+function careful(modal) {
+  if (modal.isCareful || !modal.containerEl || !modal.containerEl.addEventListener) return; modal.isCareful = true;
+  for (const ev of ['input', 'change']) modal.contentEl.addEventListener(ev, (e) => { modal.dirty = true; if (modal.msg) modal.msg.setText(''); if (e.target && e.target.removeAttribute) e.target.removeAttribute('aria-invalid'); });
+  modal.containerEl.addEventListener('click', (e) => { if (!modal.dirty || !e.target.classList || !e.target.classList.contains('modal-bg')) return; e.preventDefault(); e.stopPropagation(); if (modal.msg) modal.msg.setText('Not saved yet. Save it, or press Escape to leave without saving.'); }, { capture: true });
+}
 function formFoot(modal, c, saveLabel, opt = {}) {
   const foot = c.createDiv({ cls: 'hq-form-foot' }); formMsg(modal, foot);
   if (opt.del) { const d = foot.createEl('button', { text: opt.delLabel || 'Delete', cls: 'hq-danger-link' }); d.addEventListener('click', opt.del); }

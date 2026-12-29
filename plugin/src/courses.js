@@ -39,7 +39,7 @@ RENDER['acad-manager'] = function (el, plugin, res) {
   }
   const list = side.createDiv({ cls: 'hq-cswitch', attr: { role: 'tablist', 'aria-label': 'Courses' } });
   for (const c of courses) {
-    const f = res.fields.get(c.path) || {}, on = c.path === sel, wait = tasksOf(plugin, c.path).filter((t) => needsScore(plugin, t)).length;
+    const f = res.fields.get(c.path) || {}, on = c.path === sel, wait = c.fm.status === 'Withdrawn' ? 0 : tasksOf(plugin, c.path).filter((t) => needsScore(plugin, t)).length;
     const b = list.createEl('button', { cls: 'hq-ci' + (on ? ' is-on' : '') + (c.fm.status === 'Withdrawn' ? ' is-off' : ''), attr: { role: 'tab', 'aria-selected': String(on), 'data-hq-key': 'course:' + c.path } });
     tint(b, c.fm.course_code || baseName(c.path), c.path);
     courseDot(b.createSpan({ cls: 'hq-ci-code' }), c.fm.course_code || baseName(c.path), c.path);
@@ -289,8 +289,9 @@ function weightsTable(plugin, res, parent, c, comps, wsum) {
     const go = async () => {
       const w = HQCore.parseWeights(x.value); if (!x.value.trim()) { x.focus(); return; }
       if (w.problems.length) { why.setText(w.problems[0]); why.addClass('hq-warn-text'); x.focus(); return; }
-      if (box.hasClass('is-saving')) return; box.addClass('is-saving'); x.value = ''; x.dataset.hqDirty = '';
-      for (const p of w.parts) await createComponent(plugin, c.path, c.fm.course_code, p.name, p.weight / 100);
+      if (box.hasClass('is-saving')) return; box.addClass('is-saving'); const line = x.value; x.value = ''; x.dataset.hqDirty = '';
+      try { for (const p of w.parts) await createComponent(plugin, c.path, c.fm.course_code, p.name, p.weight / 100); }
+      catch (e) { console.error(e); box.removeClass('is-saving'); putBack([[x, line]]); why.setText('Could not save: ' + e.message); why.addClass('hq-warn-text'); }
     };
     x.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopImmediatePropagation(); go(); } }, { capture: true });
     box.createEl('button', { cls: 'hq-action is-primary', text: 'Add' }).addEventListener('click', go);
@@ -325,9 +326,9 @@ function weightsTable(plugin, res, parent, c, comps, wsum) {
   const doAdd = async () => {
     const name = nIn.value.trim().replace(/\s+/g, ' '); if (!name) { nIn.focus(); return; }
     if (comps.some((x) => compShort(x).toUpperCase() === name.toUpperCase())) { new Notice(`${c.fm.course_code} already has ${name}`); return; }
-    const w = numOrNull(wIn.value);
+    const w = numOrNull(wIn.value), typed = [[nIn, nIn.value], [wIn, wIn.value]];
     nIn.value = ''; wIn.value = ''; nIn.dataset.hqOrig = ''; wIn.dataset.hqOrig = ''; nIn.focus();
-    await createComponent(plugin, c.path, c.fm.course_code, name, w === null ? null : w / 100);
+    try { await createComponent(plugin, c.path, c.fm.course_code, name, w === null ? null : w / 100); } catch (e) { console.error(e); new Notice('Could not save: ' + e.message); putBack(typed); }
   };
   iconBtn(td(ar, 'act'), 'plus', 'Add this part', doAdd);
   for (const i of [nIn, wIn]) i.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopImmediatePropagation(); doAdd(); } }, { capture: true });
@@ -416,10 +417,10 @@ function quickAdd(plugin, list, c, comps) {
     const prev = plugin.records.tasks.filter((t) => first(t.fm.component) === g.path && Number(t.fm.total_score) > 0).sort((a, b) => String(b.fm.date || '').localeCompare(String(a.fm.date || '')))[0];
     const raw = numOrNull(r.value), total = numOrNull(tot.value) !== null ? numOrNull(tot.value) : raw !== null && prev ? Number(prev.fm.total_score) : null;
     if (raw !== null && !(total > 0)) { new Notice('Enter what the score is out of'); tot.focus(); return; }
-    const date = d.value || null;
+    const date = d.value || null, typed = [n, d, r, tot].map((i) => [i, i.value]);
     for (const i of [n, d, r, tot]) { i.value = ''; i.dataset.hqOrig = ''; i.dataset.hqDirty = ''; }
     n.focus();
-    const f = await plugin.createRecord(DB.tasks, `${date ? date + ' ' : ''}${title}`, [['title', title], ['date', date], ['course', lk(c.path, c.fm.course_code)], ['component', lk(g.path, g.fm.component)], ['submission', null], ['done', raw !== null], ['raw_score', raw], ['total_score', total], ['allDay', true]]);
+    let f; try { f = await plugin.createRecord(DB.tasks, `${date ? date + ' ' : ''}${title}`, [['title', title], ['date', date], ['course', lk(c.path, c.fm.course_code)], ['component', lk(g.path, g.fm.component)], ['submission', null], ['done', raw !== null], ['raw_score', raw], ['total_score', total], ['allDay', true]]); } catch (e) { console.error(e); new Notice('Could not save: ' + e.message); putBack(typed); return; }
     toast(`Added ${title} to ${compShort(g)}`, async () => { if (plugin.app.vault.getAbstractFileByPath(f.path) !== f) throw new Error('that note is no longer there'); await trash(plugin, [f.path]); });
   };
   for (const i of [n, d, r, tot]) i.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopImmediatePropagation(); go(); } }, { capture: true });

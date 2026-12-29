@@ -36,7 +36,7 @@ function degreeSection(plugin, res, el) {
   }
   if (D.honors.length) {
     const box = sec.createDiv({ cls: 'hq-deg-honors' });
-    const pct = isPctGrading() ? '%' : '', say = { met: () => 'Reached', missed: () => 'Not reached', out: () => 'Out of reach', safe: () => 'Yours, whatever comes', reach: (x) => `Average ${x.need.toFixed(2)}${pct} ${grading().higherIsBetter === false ? 'or lower' : 'or higher'} on the ${unitWord()}s left` };
+    const pct = isPctGrading() ? '%' : '', say = { met: () => 'Reached', missed: () => 'Not reached', out: () => 'Out of reach', safe: () => 'Yours, whatever comes', reach: (x) => `Average ${((grading().higherIsBetter === false ? Math.floor(x.need * 100 + 1e-6) : Math.ceil(x.need * 100 - 1e-6)) / 100).toFixed(2)}${pct} ${grading().higherIsBetter === false ? 'or lower' : 'or higher'} on the ${unitWord()}s left` };
     for (const x of D.honors) { const r = box.createDiv({ cls: 'hq-kv-row' + (x.state === 'out' || x.state === 'missed' ? ' is-out' : '') }); r.createSpan({ cls: 'hq-kv-k', text: x.name }); r.createSpan({ cls: 'hq-kv-m', text: `${x.threshold}${pct}` }); r.createSpan({ cls: 'hq-kv-v', text: say[x.state](x) }); }
     sec.createDiv({ cls: 'hq-cap', text: 'By average alone, if every unit left is graded. Your school may have other rules, such as residency or no failing grades.'.replace('unit', unitWord()) + (D.assumesRetake ? ' Assumes you retake what you did not pass.' : '') });
   }
@@ -99,6 +99,7 @@ class FinalGradesModal extends Modal {
   async _save() {
     const P = this.plugin, changed = this.rows.filter((r) => r.v !== r.was), odd = changed.find((r) => { if (!r.v) return false; const x = HQCore.gradeValue(r.v, grading()); return !x.counts && !x.dropped && !knownMark(r.v); });
     if (odd) { this.msg.setText(`"${odd.v}" is not a grade on your scale.`); return; }
+    const high = changed.find((r) => r.v && pctOdd(r.v)); if (high && this.sureOf !== high.v) { this.sureOf = high.v; this.msg.setText(`${high.v}% is outside 0 to 100. Fix it, or save again to keep it.`); return; }
     for (const r of changed) await setFm(P, r.c.path, { official_grade: r.v || null });
     const ended = this.finish && statusOf(P, this.term) === 'Active'; if (ended) await setFm(P, this.term.path, { status: 'Completed' });
     this.close(); toast(changed.length ? `Saved ${plural(changed.length, 'final grade')}` : 'Saved', changed.length ? async () => { for (const r of changed) await setFm(P, r.c.path, { official_grade: r.was || null }); if (ended) await setFm(P, this.term.path, { status: 'Active' }); } : null);

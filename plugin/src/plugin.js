@@ -31,7 +31,12 @@ function linkTarget(v) {
   return m ? m[1] : v.trim() || null;
 }
 const todayStr = () => HQCore.ymd(new Date());
-const fileSafe = (s) => s.replace(/[\\/]/g, '-').replace(/[:*?"<>|#^[\]]/g, '').replace(/\s+/g, ' ').trim() || 'Untitled';
+// File names stop at 255 bytes, so a very long title is cut in the name only; the note keeps all of it
+function fileSafe(s) {
+  let out = '', n = 0;
+  for (const ch of s.replace(/[\\/]/g, '-').replace(/[:*?"<>|#^[\]]/g, '').replace(/\s+/g, ' ').trim()) { const c = ch.codePointAt(0); n += c < 128 ? 1 : c < 2048 ? 2 : c < 65536 ? 3 : 4; if (n > 180) break; out += ch; }
+  return out.trim() || 'Untitled';
+}
 
 module.exports = class StudentTrackerPlugin extends Plugin {
   async onload() {
@@ -220,7 +225,9 @@ module.exports = class StudentTrackerPlugin extends Plugin {
     let folder = '';
     for (const part of dir.split('/')) { folder = folder ? `${folder}/${part}` : part; if (!this.app.vault.getAbstractFileByPath(folder)) await this.app.vault.createFolder(folder); }
     let p = normalizePath(`${dir}/${fileSafe(base)}.md`), i = 2;
-    while (this.app.vault.getAbstractFileByPath(p)) p = normalizePath(`${dir}/${fileSafe(base)} (${i++}).md`);
+    // Mac and Windows see "Coffee" and "coffee" as one file
+    const near = new Set(this.app.vault.getMarkdownFiles().filter((f) => f.path.startsWith(`${dir}/`)).map((f) => f.path.toLowerCase()));
+    while (this.app.vault.getAbstractFileByPath(p) || near.has(p.toLowerCase())) p = normalizePath(`${dir}/${fileSafe(base)} (${i++}).md`);
     const yaml = ['---', ...lines.map(([k, v]) => (v === null || v === undefined || v === '' ? `${k}:` : `${k}: ${yamlValue(v)}`)), '---', ''].join('\n');
     const f = await this.app.vault.create(p, yaml);
     if (this.madeNow) this.madeNow.push(p); // setup takes these back if it stops halfway
@@ -239,6 +246,7 @@ function yamlValue(v) {
 // =====================================================================
 // Dashboard blocks:  ```tracker\n<kind>\n```
 // =====================================================================
+const MONEY_KINDS = new Set(['wallet', 'finance-checks', 'finance-home', 'accounts', 'budget', 'report-summary', 'category-trend', 'cashflow', 'cashflow-chart', 'txn-history', 'bills', 'goals']);
 class HQBlock extends MarkdownRenderChild {
   constructor(el, plugin, kind, ctx, opts) { super(el); this.plugin = plugin; this.kind = kind; this.ctx = ctx; this.opts = opts || {}; }
   onload() {
@@ -267,7 +275,8 @@ class HQBlock extends MarkdownRenderChild {
     if (!res) { el.createDiv({ cls: 'hq-muted', text: 'Working out the figures…' }); return; }
     refreshTones(this.plugin);
     // No known grading scale: the header shows the banner, and the other sections show nothing rather than a guess
-    if (this.kind !== 'header' && shareBlind(this.plugin)) return;
+    // Money needs no grading scale, so it still shows when setup was put off
+    if (this.kind !== 'header' && shareBlind(this.plugin) && !(setupSkipped(this.plugin) && MONEY_KINDS.has(this.kind))) return;
     const fn = RENDER[this.kind];
     if (!fn) { el.createDiv({ cls: 'hq-failed', text: `There is no "${this.kind}" section. Check the name after tracker in this code block.` }); return; }
     try { fn(el, this.plugin, res, this.opts, this.ctx); } catch (e) {

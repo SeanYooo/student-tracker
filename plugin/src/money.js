@@ -11,7 +11,8 @@ function monthPicker(plugin, res, parent) {
   const pb = w.createEl('button', { cls: 'hq-icon-btn', attr: { 'aria-label': 'Previous month' } }); setIcon(pb, 'chevron-left'); pb.addEventListener('click', () => step(-1));
   const nb = w.createEl('button', { cls: 'hq-icon-btn', attr: { 'aria-label': 'Next month' } }); setIcon(nb, 'chevron-right'); nb.addEventListener('click', () => step(1));
   const i = w.createEl('input', { type: 'month', attr: { 'aria-label': 'Month shown' } }); i.value = d.month_key;
-  i.addEventListener('change', () => setReportMonth(plugin, i.value));
+  // A year still being typed reads as 0002 or 0202
+  i.addEventListener('change', () => { if (i.value && Number(i.value.split('-')[0]) < 1970) return; setReportMonth(plugin, i.value); });
   nb.disabled = d.month_key >= cur;
   if (!d.is_current_month) { const b = w.createEl('button', { cls: 'hq-link-btn', text: 'This month' }); b.addEventListener('click', () => setReportMonth(plugin, '')); }
   return w;
@@ -293,21 +294,26 @@ RENDER['finance-home'] = function (el, plugin, res, opts, ctx) {
 };
 // Is this link an account of kind Receivable (money owed to you)?
 function isOwed(plugin, link) { const p = first(link); return !!p && plugin.records.accounts.some((a) => a.path === p && a.fm.kind === 'Receivable'); }
+// What a linked account, category or goal is called now. The link keeps the name it had when it was written.
+const LINKED = { category: ['categories', 'category'], account: ['accounts', 'account'], to_account: ['accounts', 'account'], pay_from: ['accounts', 'account'], savings_goal: ['goals', 'goal'] };
+function linkedName(plugin, rec, key) {
+  const [list, name] = LINKED[key], p = first(rec.fm[key]), r = p && plugin.records[list].find((x) => x.path === p);
+  return (r && r.fm[name]) || linkLabel(((plugin.app.metadataCache.getFileCache(rec.file) || {}).frontmatter || {})[key]);
+}
 // One transaction, one line: [date] description · category/account · amount
 function ledgerRow(plugin, res, parent, t, today, opt = {}) {
-  const raw = (plugin.app.metadataCache.getFileCache(t.file) || {}).frontmatter || {};
   const ty = t.fm.type || '', amt = Number(t.fm.amount) || 0;
   const flow = ty === 'Income' || ty === 'Refund' ? 'in' : ty === 'Expense' ? 'out' : 'move';
   const fix = (res.fields.get(t.path) || {}).fix_needed;
   const row = parent.createDiv({ cls: 'hq-lr is-' + flow + (fix && fix !== 'OK' ? ' is-fix' : '') + (opt.date ? ' has-date' : ''), attr: { role: 'button', tabindex: '0' } });
   if (opt.date) row.createSpan({ cls: 'hq-lr-date', text: t.fm.date ? shortDate(HQCore.parseDate(t.fm.date), today, { plain: true }) : 'No date' });
   row.createSpan({ cls: 'hq-lr-desc', text: t.fm.description || ty || 'Untitled transaction' });
-  const cat = linkLabel(raw.category), a1 = linkLabel(raw.account), a2 = linkLabel(raw.to_account);
+  const cat = linkedName(plugin, t, 'category'), a1 = linkedName(plugin, t, 'account'), a2 = linkedName(plugin, t, 'to_account');
   // What it was, then where the money sat. Side by side on Transactions, one line elsewhere.
   const meta = row.createSpan({ cls: 'hq-lr-meta' + (fix && fix !== 'OK' ? ' hq-bad' : '') });
   if (fix && fix !== 'OK') meta.setText(txnProblem(t, fix));
   else {
-    const [what, where] = ty === 'Transfer' ? (isOwed(plugin, t.fm.to_account) ? ['Lent', `from ${a1}`] : isOwed(plugin, t.fm.account) ? ['Paid back', `to ${a2}`] : ['Transfer', `${a1} → ${a2}`]) : ty.startsWith('Savings') ? [`${ty === 'Savings Deposit' ? 'To' : 'From'} ${linkLabel(raw.savings_goal) || 'savings'}`, a1] : [ty === 'Refund' ? ['Refund', cat].filter(Boolean).join(', ') : cat, a1];
+    const [what, where] = ty === 'Transfer' ? (isOwed(plugin, t.fm.to_account) ? ['Lent', `from ${a1}`] : isOwed(plugin, t.fm.account) ? ['Paid back', `to ${a2}`] : ['Transfer', `${a1} → ${a2}`]) : ty.startsWith('Savings') ? [`${ty === 'Savings Deposit' ? 'To' : 'From'} ${linkedName(plugin, t, 'savings_goal') || 'savings'}`, a1] : [ty === 'Refund' ? ['Refund', cat].filter(Boolean).join(', ') : cat, a1];
     meta.createSpan({ cls: 'hq-lr-what', text: what || '' }); if (what && where) meta.createSpan({ cls: 'hq-lr-dot', text: ' · ' }); meta.createSpan({ cls: 'hq-lr-where', text: where || '' });
   }
   row.createSpan({ cls: 'hq-lr-amt hq-num', text: flow === 'in' ? money(amt, { signed: true }) : flow === 'out' ? MINUS + fmtMoney(amt) : fmtMoney(amt) });
@@ -636,7 +642,9 @@ class TransactionModal extends Modal {
     for (const [k, list] of [['account', R.accounts], ['to_account', R.accounts], ['category', R.categories], ['savings_goal', R.goals]]) if (v[k] && !list.some((r) => r.path === v[k])) v[k] = null;
     // A category that does not belong to this type would be saved without being seen, so it goes when the type changes
     const kind = v.type === 'Income' ? 'Income' : v.type === 'Expense' || v.type === 'Refund' ? 'Expense' : null;
-    const cats = kind ? R.categories.filter((k) => k.fm.kind === kind || k.fm.kind === 'Adjustment') : R.categories;
+    // A refund lowers spending, which a balance adjustment never does. One already saved that way keeps its category in view.
+    const own = this.rec && this.rec.fm.type === 'Refund' ? first(this.rec.fm.category) : null;
+    const cats = kind ? R.categories.filter((k) => k.fm.kind === kind || (k.fm.kind === 'Adjustment' && (v.type !== 'Refund' || k.path === own))) : R.categories;
     if (v.category && !cats.some((k) => k.path === v.category)) { v.category = null; this.guess.category = true; }
     this.at = {}; const drops = {};
     // The order you think of it in: how much, on what, from where. The date is today unless you say otherwise, so it comes last.
@@ -699,6 +707,7 @@ class TransactionModal extends Modal {
     if (!(Number(v.amount) > 0)) return ['amount', 'Enter an amount greater than zero.'];
     if (goal && !v.savings_goal) return ['savings_goal', 'Choose a savings goal.'];
     if (['Expense', 'Income', 'Refund'].includes(v.type) && !this.cat().length) return ['category', v.newCat !== undefined ? 'Name the new category.' : 'Choose a category.'];
+    if (v.type === 'Refund' && !v.category && R.categories.some((k) => k.fm.kind === 'Adjustment' && String(k.fm.category || '').toLowerCase() === v.newCat.trim().toLowerCase())) return ['category', 'That name is a balance adjustment. Choose a spending category.'];
     if (!v.account) return ['account', v.type === 'Transfer' ? 'Choose the account it leaves.' : 'Choose an account.'];
     if (v.type === 'Transfer' && !v.to_account) return ['to_account', 'Choose the account it goes to.'];
     if (v.type === 'Transfer' && v.to_account === v.account) return ['to_account', 'From and To are the same account.'];
@@ -708,6 +717,13 @@ class TransactionModal extends Modal {
     if (v.type === 'Savings Withdrawal' && !same) {
       const has = R.transactions.filter((t) => first(t.fm.savings_goal) === v.savings_goal && !(this.rec && t.path === this.rec.path)).map(HQCore.txnDerived).reduce((a, x) => a + x.savingsNet, 0);
       if (Number(v.amount) > has + 0.004) return ['amount', `Only ${money(Math.max(0, has))} is in this goal.`];
+    }
+    // Money already taken out of a goal needs the deposits it came from, so an edit cannot leave the goal below zero
+    const g = was && first(was.savings_goal);
+    if (g) {
+      const net = (l) => l.map(HQCore.txnDerived).reduce((a, x) => a + x.savingsNet, 0), all = R.transactions.filter((t) => first(t.fm.savings_goal) === g);
+      const rest = net(all.filter((t) => t.path !== this.rec.path)), stays = goal && v.savings_goal === g, left = rest + (stays ? (v.type === 'Savings Deposit' ? 1 : -1) * Number(v.amount) : 0);
+      if (left < -0.004 && left < net(all) - 0.004) return stays ? ['amount', `This goal has had ${money(-rest)} more taken out than its other deposits cover, so enter at least ${money(-rest)}.`] : [goal ? 'savings_goal' : 'amount', `This deposit has to stay in its goal: ${money(-rest)} of it was already taken out.`];
     }
     return null;
   }
@@ -821,7 +837,7 @@ RENDER['txn-history'] = function (el, plugin, res) {
   const flows = (rows) => { let inn = 0, out = 0; for (const x of rows.map(HQCore.txnDerived)) { inn += x.income; out += x.expense - x.refund; } return [Math.abs(inn) > 0.004 ? `${money(inn)} in` : null, out > 0.004 ? `${money(out)} out` : out < -0.004 ? `${money(-out)} refunded` : null]; };
   // What each row can be found by: every word on it, the amount with or without its commas, and the date as written
   const plain = (s) => String(s).toLowerCase().replace(/(\d),(?=\d{3})/g, '$1').replace(/[^\p{L}\p{N}./-]+/gu, ' ').trim();
-  const words = (t) => { const raw = (plugin.app.metadataCache.getFileCache(t.file) || {}).frontmatter || {}, d = t.fm.date && HQCore.parseDate(t.fm.date), a = Number(raw.amount) || 0; return plain([raw.description, raw.notes, raw.type, linkLabel(raw.category), linkLabel(raw.account), linkLabel(raw.to_account), linkLabel(raw.savings_goal), raw.amount, a.toFixed(2), t.fm.date, d ? fmtDate(d, { month: 'long', day: 'numeric', year: 'numeric', weekday: 'long' }) : ''].join(' ')); };
+  const words = (t) => { const raw = (plugin.app.metadataCache.getFileCache(t.file) || {}).frontmatter || {}, d = t.fm.date && HQCore.parseDate(t.fm.date), a = Number(raw.amount) || 0; return plain([raw.description, raw.notes, raw.type, ...['category', 'account', 'to_account', 'savings_goal'].map((k) => linkedName(plugin, t, k)), raw.amount, a.toFixed(2), t.fm.date, d ? fmtDate(d, { month: 'long', day: 'numeric', year: 'numeric', weekday: 'long' }) : ''].join(' ')); };
 
   const draw = () => {
     const types = (TXN_FILTERS.find((x) => x[0] === st.filter) || [])[1], needle = plain(st.q).split(' ').filter(Boolean);
@@ -915,8 +931,6 @@ function txnMenu(plugin, t, m) {
 
 // ---------- bills ----------
 const FREQS = ['Weekly', 'Every 2 weeks', 'Monthly', 'Every 3 months', 'Every 6 months', 'Yearly', 'One-time'];
-const freqDays = (f) => ({ Weekly: 7, 'Every 2 weeks': 14 }[f] || null);
-const freqMonths = (f) => ({ Monthly: 1, 'Every 3 months': 3, 'Every 6 months': 6, Yearly: 12 }[f] || null);
 const billName = (b) => b.fm.bill || b.fm.title || baseName(b.path);
 // "Phone" is paid by "Phone" and "Phone, December". "Phone case" is not a payment when it sits in another category,
 // and "Phonebook" never is.
@@ -929,20 +943,22 @@ function isPayment(t, b, name) {
 }
 // "Apple Music" pays the bill of that name, not the one called "Apple"
 const closer = (plugin, t, b, name) => plugin.records.bills.some((o) => { const n = billName(o).trim().toLowerCase(); return o.path !== b.path && n.length > name.length && n.startsWith(name) && isPayment(t, o, n); });
-// Paid this cycle = an Expense with the bill's name dated after the previous due date, up to the next one.
+// Paid this cycle = a complete Expense with the bill's name dated after the previous due date, up to the next one.
 // Read from transactions (the source of truth); nothing is stored on the bill.
-const billPays = (plugin, b) => { const name = billName(b).trim().toLowerCase(); return plugin.records.transactions.filter((t) => t.fm.type === 'Expense' && t.fm.date && isPayment(t, b, name) && !closer(plugin, t, b, name)); };
+const billPays = (plugin, b) => { const name = billName(b).trim().toLowerCase(); return plugin.records.transactions.filter((t) => t.fm.type === 'Expense' && t.fm.date && isPayment(t, b, name) && !closer(plugin, t, b, name) && HQCore.txnDerived(t).fix === 'OK'); };
+// Whether each payment covers the bill, give or take a small change in price
+const fullPays = (b, pays) => pays.map((t) => blank(b.fm.amount) || Number(t.fm.amount) >= Number(b.fm.amount) * 0.9);
 // The due date a repeating bill has just missed, or null
-const billMissed = (plugin, b) => (b.fm.active === true ? HQCore.missedDue(b.fm.first_due, b.fm.frequency, billPays(plugin, b).map((t) => t.fm.date), new Date()) : null);
+const billMissed = (plugin, b) => (b.fm.active === true ? HQCore.missedDue(b.fm.first_due, b.fm.frequency, billPays(plugin, b).map((t) => t.fm.date), new Date(), fullPays(b, billPays(plugin, b))) : null);
 function billPayment(plugin, res, b) {
   const nd = (res.fields.get(b.path) || {}).next_due; if (!nd) return null;
   const next = HQCore.parseDate(nd), f = b.fm.frequency;
-  const prev = freqDays(f) ? new Date(next.getFullYear(), next.getMonth(), next.getDate() - freqDays(f)) : freqMonths(f) ? HQCore.addMonths(next, -freqMonths(f)) : null;
-  // Counts for the coming due date only in the second half of the cycle; earlier is a late payment for the last one
-  const from = prev ? new Date(prev.getTime() + (next - prev) / 2) : null;
-  // A one-time bill has no next cycle, so paying it late still pays it
-  const hits = billPays(plugin, b)
-    .filter((t) => { const d = HQCore.parseDate(t.fm.date); return d && (d <= next || f === 'One-time') && (!from || d > from); })
+  const pays = billPays(plugin, b), repeats = FREQS.includes(f) && f !== 'One-time';
+  const dues = repeats ? HQCore.paymentDues(b.fm.first_due, f, pays.map((t) => t.fm.date), fullPays(b, pays)) : [];
+  // A one-time bill has no next cycle, so paying it late still pays it. Long before it was due, it was another bill of that name.
+  const from = new Date(next.getFullYear(), next.getMonth(), next.getDate() - 60);
+  const hits = pays
+    .filter((t, i) => { const d = HQCore.parseDate(t.fm.date); return d && (d <= next || f === 'One-time') && (repeats ? dues[i] === nd : d >= from); })
     .sort((a, c) => String(c.fm.date).localeCompare(String(a.fm.date)));
   return hits[0] || null;
 }
@@ -1027,7 +1043,7 @@ RENDER.bills = function (el, plugin, res) {
   const list = el.createDiv({ cls: 'hq-mlist is-bills' });
   for (const b of bills) {
     const st = state.get(b), name = billName(b), r = moneyRow(list, st.cls);
-    rowName(r.main, name, 'Edit bill', () => new BillModal(plugin, b).open(), [b.fm.frequency, linkLabel(((plugin.app.metadataCache.getFileCache(b.file) || {}).frontmatter || {}).pay_from)].filter(Boolean).join(', from '));
+    rowName(r.main, name, 'Edit bill', () => new BillModal(plugin, b).open(), [b.fm.frequency, linkedName(plugin, b, 'pay_from')].filter(Boolean).join(', from '));
     r.note.setText(st.text); r.amt.setText(money(Number(b.fm.amount) || 0));
     if (b.fm.active === true && !st.paid) payButton(plugin, r.acts, b);
     moreButton(r.acts, `More for ${name}`, (m) => billMenu(plugin, res, b, m));
@@ -1059,7 +1075,7 @@ class GoalModal extends Modal {
 }
 function deleteGoal(P, g) {
   const used = P.records.transactions.filter((t) => first(t.fm.savings_goal) === g.path);
-  if (used.length) { new ConfirmModal(P, { title: `${g.fm.goal || baseName(g.path)} has ${used.length} savings ${used.length === 1 ? 'transaction' : 'transactions'}`, body: ['Deleting it would leave those transactions pointing at nothing, and the money set aside would no longer add up. Withdraw the money to zero first, or keep the goal.'], confirm: 'OK', run: async () => {} }).open(); return; }
+  if (used.length) { new ConfirmModal(P, { title: `${g.fm.goal || baseName(g.path)} has ${used.length} savings ${used.length === 1 ? 'transaction' : 'transactions'}`, body: ['Deleting it would leave those transactions pointing at nothing, and the money set aside would no longer add up. To delete the goal, delete those transactions first. Otherwise keep it.'], confirm: 'OK', run: async () => {} }).open(); return; }
   new ConfirmModal(P, { title: `Delete ${g.fm.goal || baseName(g.path)}?`, danger: true, confirm: 'Delete goal', body: 'It has no transactions, so nothing else changes.', note: 'Recoverable from the trash', run: async () => { await trash(P, [g.path]); toast('Goal deleted'); } }).open();
 }
 const goalMove = (plugin, g, type) => new PrefilledTxnModal(plugin, { type, savings_goal: g.path, description: `${type === 'Savings Deposit' ? 'To' : 'From'} ${g.fm.goal || baseName(g.path)}` }, `${type === 'Savings Deposit' ? 'Add to' : 'Take from'} ${g.fm.goal || baseName(g.path)}`).open();

@@ -47,6 +47,7 @@ body.is-mobile .hq-ritem-links a { display: inline-flex; align-items: center; mi
 
 /* ---------- Academics: courses side by side ---------- */
 .hq-cmp-row { display: grid; grid-template-columns: 72px minmax(0, 1fr) minmax(0, 1.2fr); align-items: center; gap: 8px 24px; padding: 16px 0; border-top: 1px solid var(--hq-line); }
+.hq-cmp-row.is-pct { grid-template-columns: 96px minmax(0, 1fr) minmax(0, 1.2fr); }
 .hq-cmp-row.is-off .hq-cmp-grade { color: var(--hq-mute); }
 .hq-cmp-row.is-off .hq-cmp-bar { opacity: .6; }
 .hq-cmp-grade { color: var(--hq-course); font-size: var(--hq-fs-2xl); font-weight: 700; line-height: 1.1; letter-spacing: -.02em; }
@@ -116,7 +117,7 @@ body.is-mobile .hq-ritem-links a { display: inline-flex; align-items: center; mi
   .hq-say.hq-answer { padding: 16px; }
   .hq-block .hq-wr-when { min-width: 0; }
   .hq-ritem-acts { align-self: flex-start; }
-  .hq-cmp-row { grid-template-columns: minmax(56px, max-content) minmax(0, 1fr); gap: 8px 12px; }
+  .hq-cmp-row, .hq-cmp-row.is-pct { grid-template-columns: minmax(56px, max-content) minmax(0, 1fr); gap: 8px 12px; }
   .hq-cmp-stand { grid-column: 1 / -1; }
   .hq-cmp-row.is-off .hq-cmp-stand { display: none; }
 

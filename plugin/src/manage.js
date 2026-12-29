@@ -19,7 +19,7 @@ const numOrNull = (s) => { const t = String(s === null || s === undefined ? '' :
 const pctText = (w) => (blank(w) ? '' : String(Math.round(Number(w) * 100000) / 1000));
 function fileOf(plugin, path) { const f = plugin.app.vault.getAbstractFileByPath(path); return f instanceof TFile ? f : null; }
 async function setFm(plugin, path, patch) {
-  const f = fileOf(plugin, path); if (!f) return;
+  const f = fileOf(plugin, path); if (!f) throw new Error('that note is no longer there');
   await plugin.app.fileManager.processFrontMatter(f, (fm) => { for (const [k, v] of Object.entries(patch)) fm[k] = v === '' || v === undefined ? null : v; });
 }
 function rerender(plugin) { for (const v of plugin.views) v.render(); }
@@ -54,7 +54,10 @@ function sortedTerms(plugin) {
 function activeTermRec(plugin) {
   const ts = sortedTerms(plugin);
   const act = ts.filter((t) => t.status === 'Active');
-  return (act.length ? act[act.length - 1] : ts[ts.length - 1]) || null;
+  if (act.length) return act[act.length - 1];
+  // Between terms: the one planned next, not the last one of the year
+  const over = ts.reduce((n, t, i) => (['Completed', 'Archived'].includes(t.status) ? i : n), -1), next = over < 0 ? null : ts.slice(over + 1).find((t) => t.status === 'Planned');
+  return next || ts[ts.length - 1] || null;
 }
 function activeTerm(plugin, res) {
   const a = plugin.records && activeTermRec(plugin);
@@ -139,6 +142,7 @@ class TermModal extends Modal {
   save(again) { return guardedSave(this, again); }
   async _save() {
     const P = this.plugin, v = this.v;
+    if (v.start_date && v.end_date && v.end_date <= v.start_date) { refuse(this, 'Classes must end after they start.', 'Classes end'); return; }
     if (this.rec) {
       if (v.status === 'Active') await demoteActive(P, this.rec.path);
       await setFm(P, this.rec.path, { status: v.status, start: v.start_date || null, end: v.end_date || null });
@@ -187,11 +191,14 @@ class CourseModal extends Modal {
       const start = HQCore.clockText(m.start), end = HQCore.clockText(m.end), row = times.find((r) => r.start === start && r.end === end && r.room === m.room);
       if (row) row.days.push(m.day); else times.push({ days: [m.day], start, end, room: m.room });
     }
+    const cut = HQCore.parseCutoffs(f.cutoffs, grading()), fits = grading().scale.slice(0, -1).map((r) => r.label);
+    // Minimums left from another scale have no box here, so they would block every save
+    this.oddCuts = isPctGrading() ? [] : Object.keys(cut).filter((k) => !fits.includes(k)); for (const k of this.oddCuts) delete cut[k];
     this.v = {
       course_code: f.course_code || '', course_title: f.course_title || '', units: blank(f.units) ? '' : String(f.units),
       term: this.rec ? courseTerm(this.rec) : o.term || viewedTermPath(plugin), status: f.status || 'In progress', official_grade: blank(f.official_grade) ? '' : String(f.official_grade),
       section: f.section || '', room: f.room || '', schedule: f.schedule || '', instructor: f.instructor || '', contact: f.contact || '', consultation: f.consultation || '', meeting_space: f.meeting_space || '', syllabus: f.syllabus || '',
-      cut: HQCore.parseCutoffs(f.cutoffs, grading()), retake: f.retake === true,
+      cut, retake: f.retake === true,
       times, absence_limit: blank(f.absence_limit) ? '' : String(f.absence_limit),
       comps: [{ name: '', weight: '' }], copyFrom: '', line: '',
     };
@@ -221,6 +228,7 @@ class CourseModal extends Modal {
     if (!isPctGrading()) {
       const defs = HQCore.cutoffsFor({}, gs);
       g.createDiv({ cls: 'hq-form-hint', text: `The lowest percentage for each grade, from the syllabus. ${defs[0] === null ? 'Boxes you leave blank stay unknown, and no grade is shown where that matters.' : 'Blank boxes use your usual minimums where they fit.'}` });
+      if (this.oddCuts.length) g.createDiv({ cls: 'hq-form-hint', text: `Minimums for ${this.oddCuts.join(', ')} are not used on your scale. Saving removes them.` });
       const cut = g.createDiv({ cls: 'hq-cutoffs' });
       gs.scale.slice(0, -1).forEach((r, i) => {
         const w = cut.createEl('label', { cls: 'hq-cut' }); w.createSpan({ text: r.label });
@@ -314,9 +322,9 @@ class CourseModal extends Modal {
   async _save() {
     const P = this.plugin, v = this.v, R = P.records;
     const code = v.course_code.trim().replace(/\s+/g, ' ');
-    if (!code) { this.msg.setText('Enter the course code.'); return; }
+    if (!code) { refuse(this, 'Enter the course code.', 'Course code'); return; }
     if (v.units !== '' && !(Number(v.units) >= 0)) { this.msg.setText(`${unitWord() === 'unit' ? 'Units' : 'Credits'} must be a number.`); return; }
-    if (!v.term) { this.msg.setText('Pick a term. Create one first if the list is empty.'); return; }
+    if (!v.term) { refuse(this, 'Pick a term. Create one first if the list is empty.', 'Term'); return; }
     const termRec = R.terms.find((t) => t.path === v.term);
     const clash = R.courses.find((r) => r !== this.rec && courseTerm(r) === v.term && String(r.fm.course_code).toUpperCase() === code.toUpperCase());
     if (clash) { this.msg.setText(`${code} is already in ${termRec.fm.term}.`); return; }
@@ -331,6 +339,7 @@ class CourseModal extends Modal {
     // Minimums that contradict each other would give a wrong grade without a word, so they are not saved
     const cutBad = HQCore.cutoffProblems(cutText, grading()); if (cutBad.length) { this.msg.setText(cutBad[0]); return; }
     const og = v.official_grade, val = HQCore.gradeValue(og, grading());
+    if (og && pctOdd(og) && this.sureOf !== og) { this.sureOf = og; this.msg.setText(`${og}% is outside 0 to 100. Fix it, or save again to keep it.`); return; }
     if (og && !val.counts && !val.dropped && !knownMark(og) && this.sureOf !== og) { this.sureOf = og; this.msg.setText(`"${og}" is not on your grading scale, so it will not count in your ${avgName()}. Fix it, or save again to keep it.`); return; }
     const fields = [
       ['course_code', code], ['course_title', v.course_title.trim() || null], ['term', lk(termRec.path, termRec.fm.term)], ['units', numOrNull(v.units)], ['status', v.status], ['official_grade', v.official_grade || null], ['cutoffs', cutText || null],
@@ -358,6 +367,8 @@ class CourseModal extends Modal {
     new Notice(`Added ${code}${comps.length ? ` with ${plural(comps.length, 'part')}` : ''}`); this.close();
   }
 }
+// On a percentage scale, 915 is far more likely to be 91.5 than extra credit
+const pctOdd = (g) => isPctGrading() && isFinite(Number(g)) && (Number(g) < 0 || Number(g) > 100);
 const courseKey = (code) => String(code || '').toUpperCase().replace(/[\s-]+/g, '');
 // INC, P, W and the marks listed in Settings: not a number, but not a mistake
 const knownMark = (g) => !!(HQCore.markFor(g, grading()) || HQCore.COMMON_MARKS[String(g).trim().toUpperCase()]);
@@ -423,7 +434,9 @@ async function exportCSV(plugin, keys, opt = {}) {
     const rows = R[k].filter((r) => !opt.only || opt.only.has(r.path)).map((r) => ({ path: r.path, fm: (mc.getFileCache(r.file) || {}).frontmatter || {} }));
     const cols = ['file']; for (const r of rows) for (const c of Object.keys(r.fm)) if (!cols.includes(c) && c !== 'position') cols.push(c);
     const csv = [cols.join(','), ...rows.map((r) => cols.map((c) => esc(c === 'file' ? baseName(r.path) : r.fm[c])).join(','))].join('\n') + '\n';
-    const p = normalizePath(`${dir}/${CSV_NAMES[k]} ${todayStr()}${opt.suffix || ''}.csv`);
+    // Two filtered exports on one day are two different lists, so the second gets its own name
+    let p = normalizePath(`${dir}/${CSV_NAMES[k]} ${todayStr()}${opt.suffix || ''}.csv`), i = 2;
+    while (opt.only && plugin.app.vault.getAbstractFileByPath(p)) p = normalizePath(`${dir}/${CSV_NAMES[k]} ${todayStr()}${opt.suffix || ''} (${i++}).csv`);
     const ex = plugin.app.vault.getAbstractFileByPath(p);
     if (ex instanceof TFile) await plugin.app.vault.process(ex, () => csv); else await plugin.app.vault.create(p, csv);
     made.push(p);

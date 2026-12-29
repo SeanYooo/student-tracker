@@ -15,6 +15,13 @@ Launo has a new look. Everything is where it was, and your notes and settings do
 ### Fixed
 - On a phone, the course grade sits at the top of its panel, and the minimums on the grade bar no longer overlap.
 - Work waiting for a score lines up with the lists around it.
+- **Grades and terms:** a course with minimums from another grading scale can be saved again. Add task no longer accepts a score without "out of", which never counted. The average you still need is rounded up, so reaching it is always enough. When a term ends, the next planned term leads instead of the last one of the year. A term can't end before it starts, and an official grade over 100% is questioned first.
+- **Money:** paying a bill early counts right away, and an expense without an amount no longer marks a bill paid. Renamed accounts and categories show their new name everywhere, search included. Accounts without a kind are counted. A savings goal can't be edited below zero.
+- **Nothing typed is lost:** a click outside a form you've started no longer closes it, and if a save fails your text stays. Two notes whose names differ only in capitals no longer clash.
+- **Forms:** the cursor goes to the field that needs attention, the message clears when you change it, and screen readers hear each field's name.
+- Putting setup off and adding an account no longer leaves Money blank, or picks a grading system for you.
+- Replacing a grade scale you typed asks first. Two filtered CSV exports on one day are kept as two files.
+- Open course in a task's menu opens the right course from any term. Unscored work from earlier terms has its own list on Tasks.
 
 ## 0.4.0
 

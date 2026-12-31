@@ -19,13 +19,24 @@ const numOrNull = (s) => { const t = String(s === null || s === undefined ? '' :
 const pctText = (w) => (blank(w) ? '' : String(Math.round(Number(w) * 100000) / 1000));
 function fileOf(plugin, path) { const f = plugin.app.vault.getAbstractFileByPath(path); return f instanceof TFile ? f : null; }
 async function setFm(plugin, path, patch) {
-  const f = fileOf(plugin, path); if (!f) throw new Error('that note is no longer there');
+  const f = fileOf(plugin, path); if (!f) throw new Error('that note is no longer there'); if (!Object.keys(patch).length) return;
   await plugin.app.fileManager.processFrontMatter(f, (fm) => { for (const [k, v] of Object.entries(patch)) fm[k] = v === '' || v === undefined ? null : v; });
 }
+// What an edit form changed, against the note as it was when the form opened. The rest is not written, so a score or
+// grade that synced in meanwhile is not put back to what it was.
+// Values that only mean something together go together, or a new score could meet another device's total.
+const TOGETHER = [['raw_score', 'total_score'], ['course', 'component'], ['type', 'account', 'to_account', 'category', 'savings_goal'], ['frequency', 'first_due'], ['start', 'end']];
+async function saveForm(plugin, rec, patch) {
+  const was = rec.raw || {}, diff = new Set(Object.keys(patch).filter((k) => JSON.stringify(normal(was[k])) !== JSON.stringify(normal(patch[k]))));
+  for (const g of TOGETHER) if (g.some((k) => diff.has(k))) for (const k of g) if (k in patch) diff.add(k);
+  const out = Object.fromEntries([...diff].map((k) => [k, patch[k]])); await setFm(plugin, rec.path, out);
+  rec.raw = Object.assign({}, was, out); // the form may stay open if a later step fails, and be saved again
+}
 function rerender(plugin) { for (const v of plugin.views) v.render(); }
+// Obsidian 1.15.1 and later answers false when the system trash refuses a note; older versions answer nothing
 async function trash(plugin, paths) {
   let n = 0;
-  for (const p of paths) { const f = fileOf(plugin, p); if (f) { await plugin.app.fileManager.trashFile(f); n++; } }
+  for (const p of paths) { const f = fileOf(plugin, p); if (!f) continue; if ((await plugin.app.fileManager.trashFile(f)) === false) throw new Error(`“${baseName(p)}” could not be moved to the trash.${n ? ` ${plural(n, 'note')} already moved.` : ''}`); n++; }
   return n;
 }
 async function appendBody(plugin, file, body) { await plugin.app.vault.append(file, body); }
@@ -105,7 +116,7 @@ class TermModal extends Modal {
     if (rec) { const t = termInfo(plugin, rec); this.v = { status: statusOf(plugin, t), start_date: rec.fm.start || '', end_date: rec.fm.end || '', notes: rec.fm.notes || '' }; }
     else {
       // Suggest the period after the latest one on record
-      let start = new Date().getFullYear(), idx = 0;
+      const now = CFG.yearSpans ? schoolYearNow() : new Date().getFullYear(); let start = now, idx = 0;
       if (last && last.start) { start = last.start; idx = last.idx + 1; if (last.idx === 99 || idx >= CFG.termPeriods.length) { idx = 0; start = last.start + 1; } }
       this.v = { start, key: String(idx), active: termOver(plugin), start_date: '', end_date: '' };
     }
@@ -122,7 +133,7 @@ class TermModal extends Modal {
       new Setting(c).setName('Status').setDesc('Home and Courses follow the term marked Active. Archived terms keep every record and grade.').addDropdown((d) => { TERM_STATUS.forEach((s) => d.addOption(s, s)); d.setValue(v.status).onChange((s) => (v.status = s)); });
     } else {
       if (this.hint) c.createDiv({ cls: 'hq-form-hint', text: this.hint });
-      new Setting(c).setName('School year').setDesc(CFG.yearSpans ? `The year it starts, e.g. ${new Date().getFullYear()}` : 'The year').addText((x) => { x.inputEl.type = 'number'; x.setValue(String(v.start)).onChange((s) => { v.start = s; this.preview(); }); if (first) window.setTimeout(() => x.inputEl.focus(), 30); });
+      new Setting(c).setName('School year').setDesc(CFG.yearSpans ? `The year it starts, e.g. ${schoolYearNow()}` : 'The year').addText((x) => { x.inputEl.type = 'number'; x.setValue(String(v.start)).onChange((s) => { v.start = s; this.preview(); }); if (first) window.setTimeout(() => x.inputEl.focus(), 30); });
       new Setting(c).setName('Period').addDropdown((d) => { CFG.termPeriods.forEach((p, i) => d.addOption(String(i), p)); if (CFG.termPeriods.length > 1) d.addOption('year', 'Every period in that school year'); d.setValue(v.key).onChange((s) => { v.key = s; this.preview(); }); });
       new Setting(c).setName('Make this my current term').setDesc('Home and new tasks follow the current term. The one before it is marked completed.').addToggle((t) => t.setValue(v.active).onChange((b) => (v.active = b)));
       this.pv = c.createDiv({ cls: 'hq-form-hint hq-preview' }); this.preview();
@@ -169,7 +180,7 @@ class TermModal extends Modal {
     };
     if (this.rec) {
       if (v.status === 'Active') await demoteActive(P, this.rec.path);
-      await setFm(P, this.rec.path, { status: v.status, start: v.start_date || null, end: v.end_date || null }); await saveBreaks(this.rec.path);
+      await saveForm(P, this.rec, { status: v.status, start: v.start_date || null, end: v.end_date || null }); await saveBreaks(this.rec.path);
       new Notice(`Saved ${this.rec.fm.term}`); this.close(); return;
     }
     const cs = this.codes();
@@ -334,7 +345,7 @@ class CourseModal extends Modal {
     // The quickest way in: one line, as syllabi write it
     const paste = new Setting(sec).setName('Type or paste them').setDesc('For example: Quizzes 20, Midterm 30, Finals 50').addText((x) => { x.inputEl.addClass('hq-wide-in'); x.setValue(v.line).onChange((s) => (v.line = s));
       const fill = () => { const w = HQCore.parseWeights(v.line); if (!v.line.trim()) return; if (w.problems.length) { paste.setDesc(w.problems[0]); return; } v.comps = w.parts.map((p) => ({ name: p.name, weight: String(p.weight) })); v.line = ''; this.draw(); };
-      x.inputEl.addEventListener('change', fill); });
+      x.inputEl.addEventListener('change', fill); pasteLines(x.inputEl); });
     const box = sec.createDiv({ cls: 'hq-comp-rows' });
     const head = box.createDiv({ cls: 'hq-comp-row is-head' }); head.createSpan({ text: 'Part' }); head.createSpan({ text: 'Weight %' }); head.createSpan();
     const total = sec.createDiv({ cls: 'hq-form-hint' });
@@ -362,7 +373,9 @@ class CourseModal extends Modal {
     const termRec = R.terms.find((t) => t.path === v.term);
     const clash = R.courses.find((r) => !(this.rec && r.path === this.rec.path) && courseTerm(r) === v.term && String(r.fm.course_code).toUpperCase() === code.toUpperCase());
     if (clash) { this.msg.setText(`${code} is already in ${termRec.fm.term}.`); return; }
-    const comps = this.rec ? [] : v.comps.filter((x) => x.name.trim());
+    // A grading line still in its field counts too: it is read, or named as the thing to fix, never dropped
+    const line = this.rec ? null : HQCore.parseWeights(v.line); if (line && line.problems.length) { refuse(this, line.problems[0], 'Type or paste them'); return; }
+    const comps = this.rec ? [] : line.parts.length ? line.parts.map((p) => ({ name: p.name, weight: String(p.weight) })) : v.comps.filter((x) => x.name.trim()); // the same as leaving the field
     for (const x of comps) if (x.weight !== '' && !(Number(x.weight) >= 0)) { this.msg.setText(`Weight for ${x.name} must be a number.`); return; }
     const names = comps.map((x) => x.name.trim().toUpperCase());
     if (new Set(names).size !== names.length) { this.msg.setText('Two parts have the same name.'); return; }
@@ -395,7 +408,7 @@ class CourseModal extends Modal {
     if (this.rec) {
       const old = this.rec, oldCode = old.fm.course_code;
       (P.cutsEdited = P.cutsEdited || new Set()).add(old.path); // clearing cutoffs here may take the grade away on purpose
-      await setFm(P, old.path, Object.fromEntries(fields)); await saveDates();
+      await saveForm(P, old, Object.fromEntries(fields)); await saveDates();
       let path = old.path;
       if (code !== oldCode) path = await renameCourse(P, old, code);
       if (newTimes) sayScheduled(P, `Saved ${code}`, v.remind); else new Notice(`Saved ${code}`);

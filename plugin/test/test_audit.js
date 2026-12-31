@@ -8,7 +8,7 @@ global.window = { localStorage: stub.storage, setTimeout: (f) => { f(); return 0
 global.document = { activeElement: null, body: new stub.El('body'), querySelectorAll: () => [] };
 global.createDiv = (o) => new stub.El('div', o); global.createFragment = (fn) => { const f = new stub.El('fragment'); fn(f); return f; };
 const file = path.join(__dirname, '..', 'main.js');
-const src = fs.readFileSync(file, 'utf8') + '\n;module.exports.__t = { HQCore, goalShort, askDeleteTxn, RENDER, CourseModal, TaskModal, TermModal, FinalGradesModal, AccountModal, ConfirmModal, activeTermRec, weakFirst, needPct, fileSafe, exportCSV, loadSample, setFm, normalizeSettings, get CFG() { return CFG; }, setCFG: (c) => { CFG = c; }, getCFG: () => CFG };';
+const src = fs.readFileSync(file, 'utf8') + '\n;module.exports.__t = { HQCore, goalShort, askDeleteTxn, RENDER, CourseModal, TaskModal, TermModal, FinalGradesModal, AccountModal, ConfirmModal, activeTermRec, weakFirst, needPct, needScore, fileSafe, exportCSV, loadSample, setFm, normalizeSettings, get CFG() { return CFG; }, setCFG: (c) => { CFG = c; }, getCFG: () => CFG };';
 const m = new Module(file); m.filename = file; m.paths = Module._nodeModulePaths(path.dirname(file)); m._compile(src, file);
 const Plugin = m.exports, T = m.exports.__t, C = T.HQCore;
 let pass = 0, fail = 0;
@@ -39,6 +39,11 @@ const form = (x) => { x.msg = new stub.El('div'); return x; };
     if (x.rows.length) { x.rows[0].v = '915'; await x._save(); ok('915% is questioned', !fm(v, `${D}/Courses/A1.md`).official_grade && /outside/.test(x.msg.text())); await x._save(); ok('and kept the second time', fm(v, `${D}/Courses/A1.md`).official_grade === '915'); } else ok('final grades lists the course', false); }
   { const { v, P } = await setup('gpa4'), x = form(new T.TermModal(P, P.records.terms.find((t) => t.fm.term === 'T2'))); x.v.start_date = '2027-05-20'; x.v.end_date = '2026-12-01'; await x._save(); ok('a term cannot end before it starts', fm(v, `${D}/Terms/T2.md`).end === '2026-05-20' && /end after/.test(x.msg.text())); }
   ok('a needed average is rounded up', T.needPct(0.96428) === '96.5%' && T.needPct(0.9) === '90%' && T.needPct(0.964) === '96.4%', [T.needPct(0.96428), T.needPct(0.964)]);
+  { // a hair over 74.7 of 80 needs 74.8: 74.7 would come out just under 83
+    const quiz = (20 / 28 + 30 / 43 + 51 / 53 + 22 / 24 + 1) / 5, before = quiz * 0.2 + (30 / 47) * 0.3, r = (0.83 - before) / 0.5;
+    const pct = (score) => (before + (score / 80) * 0.5) * 100, need = T.needScore(r, 80);
+    ok('a needed score always earns the grade', need === 74.8 && pct(need) >= 83 && pct(74.7) < 83 - 1e-9, [need, r * 80, pct(74.7)]);
+    ok('a needed score that comes out exact is not raised', [[0.6, 100, 60], [(0.83 - 0.53) / 0.5, 100, 60], [0.07 * 3 / 0.3, 50, 35]].every(([x, tot, want]) => T.needScore(x, tot) === want)); }
   { await setup('gwa'); ok('weakest first: no grade goes last on both kinds of scale', JSON.stringify([null, 1, 3].sort(T.weakFirst)) === '[3,1,null]'); await setup('gpa4'); ok('and when higher is better', JSON.stringify([null, 4, 1].sort(T.weakFirst)) === '[1,4,null]'); }
   ok('a long name is cut to fit a file', Buffer.byteLength(T.fileSafe('ñ'.repeat(400))) <= 180 && T.fileSafe('Quiz 1: a/b') === 'Quiz 1 a-b' && T.fileSafe('?') === 'Untitled');
   { const { v, P } = await setup('gpa4'); await P.createRecord(`${D}/Tasks`, 'coffee', [['title', 'coffee']]); const f = await P.createRecord(`${D}/Tasks`, 'Coffee', [['title', 'Coffee']]); ok('names that differ only in capitals get their own file', f.path === `${D}/Tasks/Coffee (2).md`, f.path); }

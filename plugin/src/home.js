@@ -5,7 +5,7 @@
 // Everything dated in the next 7 days (and anything overdue), shared by the status heading and the list
 function homeWeek(plugin, res, today) {
   const R = plugin.records, F = res.fields;
-  const end = new Date(today.getTime() + 7 * DAY_MS);
+  const end = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 7); // calendar days: one of them may have 25 hours
   const items = [];
   for (const x of R.tasks) {
     if (x.fm.done || !x.fm.date || !taskInActiveTerm(plugin, x)) continue; const v = taskDate(x); if (!v || v > end) continue;
@@ -228,7 +228,7 @@ function dueRow(plugin, res, list, t, n) {
   const ck = mark.createEl('button', { cls: 'hq-check', attr: { role: 'checkbox', 'aria-checked': 'false', 'aria-label': `Mark done: ${name}` } });
   ck.addEventListener('click', async () => { if (row.hasClass('is-saving')) return; row.addClass('is-saving'); await toggleDone(plugin, t); });
   if (courseCode(t)) courseDot(main, courseCode(t), first(t.fm.course));
-  const a = main.createEl('a', { cls: 'hq-wr-title', text: titleOf(t), href: '#', attr: { title: 'Edit (⌘-click opens the note)' } });
+  const a = main.createEl('a', { cls: 'hq-wr-title', text: titleOf(t), href: '#', attr: { title: `Edit (${MOD}-click opens the note)` } });
   editLink(plugin, a, t.path, () => new AssessmentModal(plugin, { rec: t }).open());
   const w = gradeShare(res, t);
   if (isHigh(t)) right.createSpan({ cls: 'hq-wr-prio', text: 'High' });
@@ -240,7 +240,7 @@ function dueRow(plugin, res, list, t, n) {
 // `day` is the date the row stands under, when that is not the date the bill was missed on
 function billRow(plugin, res, list, b, today, day) {
   const { row, main, right } = dueLine(list, 'is-bill'), st = billState(plugin, res, b, today);
-  const a = main.createEl('a', { cls: 'hq-wr-title', text: billName(b), href: '#', attr: { title: 'Edit bill (⌘-click opens the note)' } }); editLink(plugin, a, b.path, () => new BillModal(plugin, b).open());
+  const a = main.createEl('a', { cls: 'hq-wr-title', text: billName(b), href: '#', attr: { title: `Edit bill (${MOD}-click opens the note)` } }); editLink(plugin, a, b.path, () => new BillModal(plugin, b).open());
   if (st.cls === 'is-late' && !(day && +day > +today)) { row.addClass('is-late'); main.createSpan({ cls: 'hq-due-late', text: st.text }); right.createSpan({ text: money(b.fm.amount) }); }
   else right.createSpan({ text: `${money(b.fm.amount)} ${st.paid ? 'bill, paid' : 'bill'}` });
   if (!st.paid) payButton(plugin, right, b);

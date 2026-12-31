@@ -210,10 +210,10 @@ class TrackerSettingTab extends PluginSettingTab {
       const body = tbl.createEl('tbody');
       g.scale.forEach((row, i) => {
         const tr = body.createEl('tr');
-        const inp = (val, type, on, ph) => { const x = tr.createEl('td').createEl('input', { type, attr: { placeholder: ph || '' } }); x.value = val === undefined || val === null ? '' : String(val); x.addEventListener('change', async () => { on(x.value); check(); CFG.gradingPreset = 'custom'; await this.save(); }); return x; };
-        inp(row.label, 'text', (v) => { row.label = v.trim(); });
-        inp(row.points, 'number', (v) => { row.points = Number(v) || 0; });
-        if (i < g.scale.length - 1) inp(row.min, 'number', (v) => { row.min = v.trim() === '' ? undefined : Number(v); }, 'blank');
+        const inp = (val, type, on, ph, name) => { const x = tr.createEl('td').createEl('input', { type, attr: { placeholder: ph || '', 'aria-label': `${name}, row ${i + 1}` } }); x.value = val === undefined || val === null ? '' : String(val); x.addEventListener('change', async () => { on(x.value); check(); CFG.gradingPreset = 'custom'; await this.save(); }); return x; };
+        inp(row.label, 'text', (v) => { row.label = v.trim(); }, '', 'Grade');
+        inp(row.points, 'number', (v) => { row.points = Number(v) || 0; }, '', 'Points');
+        if (i < g.scale.length - 1) inp(row.min, 'number', (v) => { row.min = v.trim() === '' ? undefined : Number(v); }, 'blank', 'Usual minimum percent');
         else tr.createEl('td', { cls: 'setting-item-description', text: 'below the rest' });
         const del = tr.createEl('td').createEl('button', { text: 'Remove', attr: { 'aria-label': `Remove ${row.label}` } });
         del.disabled = g.scale.length <= 2;
@@ -284,13 +284,15 @@ class TrackerSettingTab extends PluginSettingTab {
 const SYSTEMS = [['gpa4', 'GPA', 'A to F, where A is 4.0'], ['gwa', 'GWA', '1.00 to 5.00, where 1.00 is best'], ['qpi', 'QPI', 'A, B+, B, C+… where A is 4.0'], ['percentage', 'Percentage', '0 to 100']];
 // A usual pattern for letter grades, offered and never assumed
 const USUAL_MINIMUMS = { A: 93, 'A-': 90, 'B+': 87, B: 83, 'B-': 80, 'C+': 77, C: 73, 'C-': 70, 'D+': 67, D: 63, 'D-': 60 };
+// The year this school year began: from January to June, that was last year
+const schoolYearNow = (d = new Date()) => d.getFullYear() - (d.getMonth() < 6 ? 1 : 0);
 class SetupModal extends Modal {
   constructor(plugin) {
     super(plugin.app); this.plugin = plugin; this.step = 0;
-    const y = new Date().getFullYear(), m = new Date().getMonth(), t = ((activeTermRec(plugin) || {}).rec || { fm: {} }).fm;
+    const t = ((activeTermRec(plugin) || {}).rec || { fm: {} }).fm;
     this.v = {
       preset: CFG.onboarded || CFG.noteSeen ? CFG.gradingPreset : '', usual: false, profile: null, pasting: false,
-      termPreset: CFG.termPreset, periods: CFG.termPeriods.join(', '), year: String(m < 6 ? y - 1 : y), period: '', start: String(t.start || ''), end: String(t.end || ''), termOpen: false,
+      termPreset: CFG.termPreset, periods: CFG.termPeriods.join(', '), year: String(schoolYearNow()), period: '', start: String(t.start || ''), end: String(t.end || ''), termOpen: false,
       course: '', units: '', syllabus: '', part: '', raw: '', total: '',
     };
   }
@@ -336,7 +338,7 @@ class SetupModal extends Modal {
     alt.createEl('button', { cls: 'hq-link-btn', text: 'Look around with sample data' }).addEventListener('click', async () => { v.preset = v.preset || CFG.gradingPreset; if (!(await this.applyBasics())) return; CFG.onboarded = true; await P.saveSettings(); this.close(); await loadSample(P); offerPages(P, false, 'Home.md'); });
   }
   drawCourse(c) {
-    const v = this.v, P = this.plugin, periods = this.periods(), field = (name, key, o = {}) => new Setting(c).setName(name).setDesc(o.desc || '').addText((x) => { if (o.type) x.inputEl.type = o.type; x.setPlaceholder(o.ph || '').setValue(v[key]).onChange((s) => { v[key] = s; live(); }); if (o.wide) x.inputEl.addClass('hq-wide-in'); if (o.focus) window.setTimeout(() => x.inputEl.focus(), 30); });
+    const v = this.v, P = this.plugin, periods = this.periods(), field = (name, key, o = {}) => new Setting(c).setName(name).setDesc(o.desc || '').addText((x) => { if (o.type) x.inputEl.type = o.type; x.setPlaceholder(o.ph || '').setValue(v[key]).onChange((s) => { v[key] = s; live(); }); if (o.wide) { x.inputEl.addClass('hq-wide-in'); pasteLines(x.inputEl); } if (o.focus) window.setTimeout(() => x.inputEl.focus(), 30); });
     let live = () => {};
     field('Course', 'course', { ph: 'e.g. CS 101', focus: true });
     field(unitWord() === 'unit' ? 'Units' : 'Credits', 'units', { type: 'number', ph: 'e.g. 3', desc: `Needed for your ${avgName()}` });
@@ -437,7 +439,7 @@ class SetupModal extends Modal {
     }
     } catch (e) {
       // Stopped halfway: take back what this press made, so the next one starts clean with whatever was changed
-      await trash(P, P.madeNow).catch(() => {}); throw e;
+      for (const p of P.madeNow) await trash(P, [p]).catch(() => {}); throw e;
     } finally { P.madeNow = null; }
     this.close();
     offerPages(P, false, code ? 'Academics/Courses.md' : 'Home.md'); // opens the page at once when none are missing
@@ -464,7 +466,7 @@ class AccountModal extends Modal {
   constructor(plugin, rec) { super(plugin.app); this.plugin = plugin; this.rec = rec || null; const f = rec ? rec.fm : {}; this.v = { name: f.account || '', kind: f.kind || 'Liquid', start: blank(f.starting_balance) ? '' : String(f.starting_balance), currency: CFG.currency }; this.askCurrency = !rec && !CFG.currency && !plugin.records.accounts.length; }
   onOpen() { modalBase(this, this.rec ? 'Edit account' : 'Add account'); this.draw(); }
   draw() {
-    const c = this.contentEl, v = this.v; c.empty();
+    const c = this.contentEl, v = this.v; c.empty(); if (this.hint) c.createDiv({ cls: 'hq-form-hint', text: this.hint });
     new Setting(c).setName('Name').addText((x) => { x.setPlaceholder('e.g. Wallet, Bank, Card').setValue(v.name).onChange((s) => (v.name = s)); window.setTimeout(() => x.inputEl.focus(), 30); });
     new Setting(c).setName('Kind').setDesc('Money owed to you is kept apart from what you can spend.').addDropdown((d) => { d.addOption('Liquid', 'Money I have'); d.addOption('Receivable', 'Money owed to me'); d.setValue(v.kind).onChange((s) => (v.kind = s)); });
     new Setting(c).setName(amountLabel('Starting balance')).setDesc('The balance before the first transaction you record here.').addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = '0.01'; x.setValue(v.start).onChange((s) => (v.start = s)); });
@@ -477,13 +479,14 @@ class AccountModal extends Modal {
     const P = this.plugin, v = this.v, name = v.name.trim();
     if (!name) { refuse(this, 'Name the account.', 'Name'); return; }
     const start = v.start.trim() === '' ? 0 : numOrNull(v.start); if (start === null) { this.msg.setText('The starting balance must be a number.'); return; }
-    if (this.rec) { await setFm(P, this.rec.path, { account: name, kind: v.kind, starting_balance: start }); toast(`Saved ${name}`); this.close(); return; }
+    if (this.rec) { await saveForm(P, this.rec, { account: name, kind: v.kind, starting_balance: start }); toast(`Saved ${name}`); this.close(); return; }
     if (P.records.accounts.some((a) => String(a.fm.account || '').toLowerCase() === name.toLowerCase())) { this.msg.setText(`There is already an account called ${name}.`); return; }
     const cur = String(v.currency || '').trim().toUpperCase();
     if (this.askCurrency && !validCurrency(cur)) { this.msg.setText('Currency is a three-letter code such as PHP or USD. Leave it blank for plain numbers.'); return; }
     // Before setup, only this device keeps it: the shared settings are not written with a grading system nobody chose
     if (this.askCurrency && cur) { CFG.currency = cur; if (P.share.state === 'new' || setupSkipped(P)) { FMT_CACHE.clear(); await P.saveData(P.hqData); } else await P.saveSettings(); }
     await createAccount(P, { name, kind: v.kind, start }); toast(`Added ${name}`); this.close();
+    if (this.then) await this.then();
   }
 }
 class CategoryModal extends Modal {
@@ -502,7 +505,7 @@ class CategoryModal extends Modal {
     if (!name) { refuse(this, 'Name the category.', 'Name'); return; }
     const limit = v.kind === 'Expense' ? numOrNull(v.limit) : null;
     if (v.kind === 'Expense' && v.limit.trim() !== '' && !(limit >= 0)) { this.msg.setText('The limit must be an amount of zero or more.'); return; }
-    if (this.rec) { await setFm(P, this.rec.path, { category: name, kind: v.kind, monthly_limit: limit }); toast(`Saved ${name}`); this.close(); return; }
+    if (this.rec) { await saveForm(P, this.rec, { category: name, kind: v.kind, monthly_limit: limit }); toast(`Saved ${name}`); this.close(); return; }
     if (P.records.categories.some((k) => String(k.fm.category || '').toLowerCase() === name.toLowerCase())) { this.msg.setText(`There is already a category called ${name}.`); return; }
     await createCategory(P, { name, kind: v.kind, limit }); toast(`Added ${name}`); this.close();
   }

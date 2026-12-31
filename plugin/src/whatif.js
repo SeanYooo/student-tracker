@@ -61,6 +61,8 @@ const estText = (e) => `${Math.round(e.raw * 100) / 100}/${Math.round(e.total * 
 const fracPct = (x) => `${Math.round(x * 1000) / 10}%`;
 // An average still needed is rounded up: 96.43 shown as 96.4 would fall just short
 const needPct = (x) => `${Math.ceil(x * 1000 - 1e-6) / 10}%`;
+// The score that means on one item, never short of it: the sliver only undoes computer rounding, as in gradeFor
+const needScore = (r, tot) => Math.ceil(r * tot * 10 - 1e-9) / 10;
 
 // "18", "18/20" or "90%". Returns {raw,total}, null to remove, or throws with a message.
 function parseEstimate(s, t) {
@@ -236,7 +238,7 @@ function targetSection(ws, plugin, res, c, comps, T) {
       if (it.none) nm.setText(`${compShort(it.g)} (nothing added yet)`); else if (it.more) nm.setText(`${compShort(it.g)}, ${it.more} more to come`); else noteLink(plugin, nm, titleOf(it.t), it.t.path);
       r.createSpan({ cls: 'hq-target-w', text: `${it.none || it.more ? '' : compShort(it.g) + ', '}${fracPct(it.w)}` });
       const tot = it.t && Number(it.t.fm.total_score) > 0 ? Number(it.t.fm.total_score) : null;
-      r.createSpan({ cls: 'hq-target-need', text: tot ? `${Math.ceil(x.r * tot * 10) / 10} / ${tot}` : needPct(x.r) });
+      r.createSpan({ cls: 'hq-target-need', text: tot ? `${needScore(x.r, tot)} / ${tot}` : needPct(x.r) });
     }
   }
   // Try an average on the rest, without saving anything

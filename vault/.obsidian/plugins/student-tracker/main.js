@@ -980,14 +980,38 @@ function gradesLost(R, grading) {
 // =====================================================================
 // SYLLABUS LINE
 // =====================================================================
+// Several parts with only spaces between them: "Quizzes 20% Midterm 30%" or "20% Quizzes 30% Midterm". Percent signs show
+// where each ends. It is split only if every piece is then a name with one weight, so "Quiz (best 80%) 20%" stays whole.
+// "Top 10%" and "80% minimum" describe a part and are not its weight. They are hidden while the line is split.
+const HID = '\u0001', hidePct = (s) => s.replace(/\b((?:top|best|lowest|highest|bottom|least)\s+\d+(?:\.\d+)?\s*)%/gi, `$1${HID}`).replace(/([^\s\-–—*•]\s+\d+(?:\.\d+)?\s*)%(?=\s+(?:each|every|minimum|min|required|passing|or)\b)/gi, `$1${HID}`);
+function splitRun(line) {
+  const s = hidePct(line);
+  // Without percent signs, only numbers that add up to exactly 100 are surely weights: "Quizzes 20 Midterm 30 Finals 50"
+  const plain = line.includes('%') ? [] : s.match(/[^\d]+\s\d+(?:\.\d+)?(?=\s|$)/g) || [];
+  if (plain.length > 1 && plain.join('') === s.trimEnd() && plain.every((x) => /\p{L}/u.test(x)) && round6(sum(plain, (x) => Number(/[\d.]+$/.exec(x)[0]))) === 100) return plain;
+  const pcts = (x) => (x.match(/\d\s*%/g) || []).length, t = s.replace(/^[\s\-–—*•]+/, ''); if (pcts(t) < 2) return [line];
+  const out = (/^\d+(?:\.\d+)?\s*%/.test(t) ? t.replace(/[\s|/+&]+(?:and\s+)?(\d+(?:\.\d+)?\s*%)/gi, '\n$1') : t.replace(/(%\s*\)?)[\s|/+&]+(?:and\s+)?(?=[^\d\s(]|\d+[a-z])/gi, '$1\n')).split('\n');
+  return out.every((x) => pcts(x) === 1 && /\p{L}/u.test(x) && x.split('(').length === x.split(')').length) ? out.map((x) => x.split(HID).join('%')) : [line];
+}
+// Lines pasted into a one-line field, which would join them with spaces and lose where each part ends.
+// A weight alone on its line, as tables copy, goes with the name above it.
+function oneLine(text) {
+  const out = [];
+  for (const raw of String(text || '').split(/[\r\n]+/)) {
+    const l = raw.trim().replace(/[,;]+$/, ''); if (!l) continue;
+    if (out.length && /^\(?\d+(?:\.\d+)?\s*%?\)?$/.test(l) && (!/\d\s*%?\)?$/.test(out[out.length - 1]) || (l.includes('%') && !out[out.length - 1].includes('%')))) out[out.length - 1] += ' ' + l; else out.push(l);
+  }
+  return out.join(', ');
+}
 // "Quizzes 20, Midterm 30, Finals 50" or "20% Quizzes; 30% Midterm". The weight is the last number, so "Exam 1 20" is Exam 1.
 function parseWeights(text) {
   const parts = [], problems = [];
-  for (const raw of String(text || '').split(/[,;\n]/)) {
-    const part = raw.replace(/^[\s\-*•]+/, '').trim(); if (!part) continue;
-    const lead = /^(\d+(?:\.\d+)?)\s*%\s*(?:for\s+|of\s+)?(\D.*)$/i.exec(part), tail = /^(.*?[^\s:=(\-–])\s*(?:[:=(\-–]\s*|\s)(\d+(?:\.\d+)?)\s*%?\s*\)?$/.exec(part);
+  for (const raw of String(text || '').split(/[,;\n]/).flatMap(splitRun)) {
+    const part = raw.replace(/^[\s\-–—*•]+/, '').trim(); if (!part) continue;
+    const lead = /^(\d+(?:\.\d+)?)\s*%\s*(?:[-–—:]\s*)?(?:for\s+|of\s+)?(\D.*|\d+[a-z].*)$/i.exec(part), tail = /^(.*?[^\s:=(\-–—])\s*(?:[:=(\-–—]\s*|\s)(\d+(?:\.\d+)?)\s*%?\s*\)?$/.exec(part);
     const name = lead ? lead[2].trim() : tail ? tail[1].trim() : '', weight = Number(lead ? lead[1] : tail ? tail[2] : NaN);
     if (!name || !isFinite(weight)) { problems.push(`"${part}" needs a name and a number, such as "Quizzes 20".`); continue; }
+    if (/\d\s*%/.test(hidePct(name).replace(/\([^)]*\)/g, ''))) { problems.push(`"${part}" looks like more than one part. Put a comma between them.`); continue; }
     if (!(weight > 0)) { problems.push(`"${name}" needs a weight above zero.`); continue; }
     if (parts.some((p) => p.name.toLowerCase() === name.toLowerCase())) { problems.push(`"${name}" is listed twice.`); continue; }
     parts.push({ name, weight });
@@ -1080,7 +1104,7 @@ function degreeProgress(o) {
 
 const HQCore = {
   MARK_EFFECTS, COMMON_MARKS, RETAKES, sameMeasure, markFor, parseMarks, formatMark, cutoffProblems, scaleProblems, componentMath, cleanDegree,
-  PROFILE_FORMAT, profileFromSettings, settingsFromProfile, gradesLost, parseWeights, degreeProgress,
+  PROFILE_FORMAT, profileFromSettings, settingsFromProfile, gradesLost, parseWeights, oneLine, degreeProgress,
   DAY_NAMES, clockText, formatMeeting, parseMeetings, classesOn, dateList, breaksOf, breakOn, nextClass, absenceInfo, ALLOWANCE_EVERY, dailyMoney, missedDue, paymentDues, lastLogged, repeatExpenses,
   isScored, NOTE_VERSION, noteFromSettings, settingsFromNote, gradingKey, gradingCheck, gradesFit, handEdits, isConflictCopy,
   computeAll, defaultConfig, GRADING_PRESETS, parseCutoffs, formatCutoffs, cutoffsFor, gradeFor, gradeValue, hasCutoffs, isFailing, honorsFor,
@@ -1095,7 +1119,7 @@ return module.exports; })();
  * settings, formatting and first-run setup live in settings.js.
  */
 'use strict';
-const { Plugin, Modal, FuzzySuggestModal, Menu, Notice, Setting, MarkdownRenderChild, MarkdownView, TFile, normalizePath, debounce, setIcon, addIcon, parseYaml, requestUrl } = require('obsidian');
+const { Plugin, Modal, FuzzySuggestModal, Menu, Notice, Setting, MarkdownRenderChild, MarkdownView, TFile, normalizePath, debounce, setIcon, addIcon, parseYaml, requestUrl, Platform } = require('obsidian');
 
 const DB = {
   tasks: 'Academics/Data/Tasks', courses: 'Academics/Data/Courses', components: 'Academics/Data/Grade Components',
@@ -1114,6 +1138,7 @@ const RELATIONS = {
   tasks: ['course', 'component'], courses: ['term'], components: ['course'],
   transactions: ['category', 'account', 'to_account', 'savings_goal'], bills: ['pay_from', 'budget_category'],
 };
+const NAME_KEYS = ['title', 'course_code', 'course_title', 'component', 'term', 'description', 'account', 'category', 'goal', 'bill'];
 const TXN_TYPES = HQCore.TXN_TYPES;
 
 function linkTarget(v) {
@@ -1122,10 +1147,11 @@ function linkTarget(v) {
   return m ? m[1] : v.trim() || null;
 }
 const todayStr = () => HQCore.ymd(new Date());
-// File names stop at 255 bytes, so a very long title is cut in the name only; the note keeps all of it
+// File names stop at 255 bytes, so a very long title is cut in the name only; the note keeps all of it.
+// Obsidian never shows a file whose name starts with a dot, so ".NET basics" loses it, also in the name only.
 function fileSafe(s) {
   let out = '', n = 0;
-  for (const ch of s.replace(/[\\/]/g, '-').replace(/[:*?"<>|#^[\]]/g, '').replace(/\s+/g, ' ').trim()) { const c = ch.codePointAt(0); n += c < 128 ? 1 : c < 2048 ? 2 : c < 65536 ? 3 : 4; if (n > 180) break; out += ch; }
+  for (const ch of s.replace(/[\\/]/g, '-').replace(/[:*?"<>|#^[\]]/g, '').replace(/\s+/g, ' ').replace(/^[.\s]+/, '').trim()) { const c = ch.codePointAt(0); n += c < 128 ? 1 : c < 2048 ? 2 : c < 65536 ? 3 : 4; if (n > 180) break; out += ch; }
   return out.trim() || 'Untitled';
 }
 
@@ -1221,7 +1247,7 @@ module.exports = class StudentTrackerPlugin extends Plugin {
     try {
       const f = this.app.vault.getAbstractFileByPath(pagePath(this, 'Inbox.md')); if (!(f instanceof TFile)) return [];
       const out = [];
-      for (const line of (await this.app.vault.cachedRead(f)).split('\n')) {
+      for (const line of (await this.app.vault.cachedRead(f)).split(/\r?\n/)) {
         const m = /^\s*[-*] \[(.)\] (.*)$/.exec(line); if (!m) continue;
         // A due date as "due 2030-03-10", or the Tasks plugin's calendar-emoji format
         const d = /(?:📅\uFE0F?|\bdue:?)\s*(\d{4}-\d{2}-\d{2})/iu.exec(m[2]);
@@ -1249,14 +1275,16 @@ module.exports = class StudentTrackerPlugin extends Plugin {
       if (f.path === DASHBOARD) key = 'dashboard';
       if (!key) continue;
       if (HQCore.isConflictCopy(f.path)) { this.conflicts.push(f.path); continue; }
-      const fm = Object.assign({}, (mc.getFileCache(f) || {}).frontmatter || {});
+      const raw = Object.assign({}, (mc.getFileCache(f) || {}).frontmatter), fm = Object.assign({}, raw);
       // A note of the user's own that happens to sit in this folder is left alone
       if (key !== 'dashboard' && !RECORD_KEYS[key].some((k) => k in fm)) continue;
       for (const rel of RELATIONS[key] || []) {
         const vals = Array.isArray(fm[rel]) ? fm[rel] : fm[rel] ? [fm[rel]] : [];
         fm[rel] = vals.map((v) => { const t = linkTarget(v); const dest = t && mc.getFirstLinkpathDest(t, f.path); return dest ? dest.path : null; }).filter(Boolean);
       }
-      R[key].push({ path: f.path, fm, file: f });
+      // A name typed as a bare number, such as "bill: 365", is still a name
+      for (const k of NAME_KEYS) if (typeof fm[k] === 'number') fm[k] = String(fm[k]);
+      R[key].push({ path: f.path, fm, raw, file: f });
     }
     return R;
   }
@@ -2114,10 +2142,10 @@ class TrackerSettingTab extends PluginSettingTab {
       const body = tbl.createEl('tbody');
       g.scale.forEach((row, i) => {
         const tr = body.createEl('tr');
-        const inp = (val, type, on, ph) => { const x = tr.createEl('td').createEl('input', { type, attr: { placeholder: ph || '' } }); x.value = val === undefined || val === null ? '' : String(val); x.addEventListener('change', async () => { on(x.value); check(); CFG.gradingPreset = 'custom'; await this.save(); }); return x; };
-        inp(row.label, 'text', (v) => { row.label = v.trim(); });
-        inp(row.points, 'number', (v) => { row.points = Number(v) || 0; });
-        if (i < g.scale.length - 1) inp(row.min, 'number', (v) => { row.min = v.trim() === '' ? undefined : Number(v); }, 'blank');
+        const inp = (val, type, on, ph, name) => { const x = tr.createEl('td').createEl('input', { type, attr: { placeholder: ph || '', 'aria-label': `${name}, row ${i + 1}` } }); x.value = val === undefined || val === null ? '' : String(val); x.addEventListener('change', async () => { on(x.value); check(); CFG.gradingPreset = 'custom'; await this.save(); }); return x; };
+        inp(row.label, 'text', (v) => { row.label = v.trim(); }, '', 'Grade');
+        inp(row.points, 'number', (v) => { row.points = Number(v) || 0; }, '', 'Points');
+        if (i < g.scale.length - 1) inp(row.min, 'number', (v) => { row.min = v.trim() === '' ? undefined : Number(v); }, 'blank', 'Usual minimum percent');
         else tr.createEl('td', { cls: 'setting-item-description', text: 'below the rest' });
         const del = tr.createEl('td').createEl('button', { text: 'Remove', attr: { 'aria-label': `Remove ${row.label}` } });
         del.disabled = g.scale.length <= 2;
@@ -2188,13 +2216,15 @@ class TrackerSettingTab extends PluginSettingTab {
 const SYSTEMS = [['gpa4', 'GPA', 'A to F, where A is 4.0'], ['gwa', 'GWA', '1.00 to 5.00, where 1.00 is best'], ['qpi', 'QPI', 'A, B+, B, C+… where A is 4.0'], ['percentage', 'Percentage', '0 to 100']];
 // A usual pattern for letter grades, offered and never assumed
 const USUAL_MINIMUMS = { A: 93, 'A-': 90, 'B+': 87, B: 83, 'B-': 80, 'C+': 77, C: 73, 'C-': 70, 'D+': 67, D: 63, 'D-': 60 };
+// The year this school year began: from January to June, that was last year
+const schoolYearNow = (d = new Date()) => d.getFullYear() - (d.getMonth() < 6 ? 1 : 0);
 class SetupModal extends Modal {
   constructor(plugin) {
     super(plugin.app); this.plugin = plugin; this.step = 0;
-    const y = new Date().getFullYear(), m = new Date().getMonth(), t = ((activeTermRec(plugin) || {}).rec || { fm: {} }).fm;
+    const t = ((activeTermRec(plugin) || {}).rec || { fm: {} }).fm;
     this.v = {
       preset: CFG.onboarded || CFG.noteSeen ? CFG.gradingPreset : '', usual: false, profile: null, pasting: false,
-      termPreset: CFG.termPreset, periods: CFG.termPeriods.join(', '), year: String(m < 6 ? y - 1 : y), period: '', start: String(t.start || ''), end: String(t.end || ''), termOpen: false,
+      termPreset: CFG.termPreset, periods: CFG.termPeriods.join(', '), year: String(schoolYearNow()), period: '', start: String(t.start || ''), end: String(t.end || ''), termOpen: false,
       course: '', units: '', syllabus: '', part: '', raw: '', total: '',
     };
   }
@@ -2240,7 +2270,7 @@ class SetupModal extends Modal {
     alt.createEl('button', { cls: 'hq-link-btn', text: 'Look around with sample data' }).addEventListener('click', async () => { v.preset = v.preset || CFG.gradingPreset; if (!(await this.applyBasics())) return; CFG.onboarded = true; await P.saveSettings(); this.close(); await loadSample(P); offerPages(P, false, 'Home.md'); });
   }
   drawCourse(c) {
-    const v = this.v, P = this.plugin, periods = this.periods(), field = (name, key, o = {}) => new Setting(c).setName(name).setDesc(o.desc || '').addText((x) => { if (o.type) x.inputEl.type = o.type; x.setPlaceholder(o.ph || '').setValue(v[key]).onChange((s) => { v[key] = s; live(); }); if (o.wide) x.inputEl.addClass('hq-wide-in'); if (o.focus) window.setTimeout(() => x.inputEl.focus(), 30); });
+    const v = this.v, P = this.plugin, periods = this.periods(), field = (name, key, o = {}) => new Setting(c).setName(name).setDesc(o.desc || '').addText((x) => { if (o.type) x.inputEl.type = o.type; x.setPlaceholder(o.ph || '').setValue(v[key]).onChange((s) => { v[key] = s; live(); }); if (o.wide) { x.inputEl.addClass('hq-wide-in'); pasteLines(x.inputEl); } if (o.focus) window.setTimeout(() => x.inputEl.focus(), 30); });
     let live = () => {};
     field('Course', 'course', { ph: 'e.g. CS 101', focus: true });
     field(unitWord() === 'unit' ? 'Units' : 'Credits', 'units', { type: 'number', ph: 'e.g. 3', desc: `Needed for your ${avgName()}` });
@@ -2341,7 +2371,7 @@ class SetupModal extends Modal {
     }
     } catch (e) {
       // Stopped halfway: take back what this press made, so the next one starts clean with whatever was changed
-      await trash(P, P.madeNow).catch(() => {}); throw e;
+      for (const p of P.madeNow) await trash(P, [p]).catch(() => {}); throw e;
     } finally { P.madeNow = null; }
     this.close();
     offerPages(P, false, code ? 'Academics/Courses.md' : 'Home.md'); // opens the page at once when none are missing
@@ -2368,7 +2398,7 @@ class AccountModal extends Modal {
   constructor(plugin, rec) { super(plugin.app); this.plugin = plugin; this.rec = rec || null; const f = rec ? rec.fm : {}; this.v = { name: f.account || '', kind: f.kind || 'Liquid', start: blank(f.starting_balance) ? '' : String(f.starting_balance), currency: CFG.currency }; this.askCurrency = !rec && !CFG.currency && !plugin.records.accounts.length; }
   onOpen() { modalBase(this, this.rec ? 'Edit account' : 'Add account'); this.draw(); }
   draw() {
-    const c = this.contentEl, v = this.v; c.empty();
+    const c = this.contentEl, v = this.v; c.empty(); if (this.hint) c.createDiv({ cls: 'hq-form-hint', text: this.hint });
     new Setting(c).setName('Name').addText((x) => { x.setPlaceholder('e.g. Wallet, Bank, Card').setValue(v.name).onChange((s) => (v.name = s)); window.setTimeout(() => x.inputEl.focus(), 30); });
     new Setting(c).setName('Kind').setDesc('Money owed to you is kept apart from what you can spend.').addDropdown((d) => { d.addOption('Liquid', 'Money I have'); d.addOption('Receivable', 'Money owed to me'); d.setValue(v.kind).onChange((s) => (v.kind = s)); });
     new Setting(c).setName(amountLabel('Starting balance')).setDesc('The balance before the first transaction you record here.').addText((x) => { x.inputEl.type = 'number'; x.inputEl.step = '0.01'; x.setValue(v.start).onChange((s) => (v.start = s)); });
@@ -2381,13 +2411,14 @@ class AccountModal extends Modal {
     const P = this.plugin, v = this.v, name = v.name.trim();
     if (!name) { refuse(this, 'Name the account.', 'Name'); return; }
     const start = v.start.trim() === '' ? 0 : numOrNull(v.start); if (start === null) { this.msg.setText('The starting balance must be a number.'); return; }
-    if (this.rec) { await setFm(P, this.rec.path, { account: name, kind: v.kind, starting_balance: start }); toast(`Saved ${name}`); this.close(); return; }
+    if (this.rec) { await saveForm(P, this.rec, { account: name, kind: v.kind, starting_balance: start }); toast(`Saved ${name}`); this.close(); return; }
     if (P.records.accounts.some((a) => String(a.fm.account || '').toLowerCase() === name.toLowerCase())) { this.msg.setText(`There is already an account called ${name}.`); return; }
     const cur = String(v.currency || '').trim().toUpperCase();
     if (this.askCurrency && !validCurrency(cur)) { this.msg.setText('Currency is a three-letter code such as PHP or USD. Leave it blank for plain numbers.'); return; }
     // Before setup, only this device keeps it: the shared settings are not written with a grading system nobody chose
     if (this.askCurrency && cur) { CFG.currency = cur; if (P.share.state === 'new' || setupSkipped(P)) { FMT_CACHE.clear(); await P.saveData(P.hqData); } else await P.saveSettings(); }
     await createAccount(P, { name, kind: v.kind, start }); toast(`Added ${name}`); this.close();
+    if (this.then) await this.then();
   }
 }
 class CategoryModal extends Modal {
@@ -2406,7 +2437,7 @@ class CategoryModal extends Modal {
     if (!name) { refuse(this, 'Name the category.', 'Name'); return; }
     const limit = v.kind === 'Expense' ? numOrNull(v.limit) : null;
     if (v.kind === 'Expense' && v.limit.trim() !== '' && !(limit >= 0)) { this.msg.setText('The limit must be an amount of zero or more.'); return; }
-    if (this.rec) { await setFm(P, this.rec.path, { category: name, kind: v.kind, monthly_limit: limit }); toast(`Saved ${name}`); this.close(); return; }
+    if (this.rec) { await saveForm(P, this.rec, { category: name, kind: v.kind, monthly_limit: limit }); toast(`Saved ${name}`); this.close(); return; }
     if (P.records.categories.some((k) => String(k.fm.category || '').toLowerCase() === name.toLowerCase())) { this.msg.setText(`There is already a category called ${name}.`); return; }
     await createCategory(P, { name, kind: v.kind, limit }); toast(`Added ${name}`); this.close();
   }
@@ -2775,7 +2806,8 @@ const roomText = (r) => (!r ? '' : /^[a-z]*\d+[a-z]?$/i.test(r) ? `Room ${r}` : 
 const hasScore = (t) => HQCore.isScored({ raw_score: t.fm.raw_score, total_score: 1 });
 const isGradedWork = (t) => !!(t.fm.component && t.fm.component.length);
 // Finished, counts toward a grade, but no score recorded yet: not complete, not overdue either
-const awaitingScore = (t) => !!t.fm.done && isGradedWork(t) && !hasScore(t);
+// A score without "out of" does not count yet, so it still waits
+const awaitingScore = (t) => !!t.fm.done && isGradedWork(t) && !HQCore.isScored(t.fm);
 // Once the school has recorded the official grade, a missing score changes nothing: optional, not a demand
 function hasOfficialGrade(plugin, t) { const cp = Array.isArray(t.fm.course) ? t.fm.course[0] : t.fm.course; const c = cp && plugin.records.courses.find((x) => x.path === cp); return !!(c && !blank(c.fm.official_grade)); }
 const needsScore = (plugin, t) => awaitingScore(t) && !hasOfficialGrade(plugin, t);
@@ -2837,11 +2869,11 @@ function workRow(plugin, parent, t, today, opt = {}) {
     const box = row.createEl('button', { cls: 'hq-check', attr: { role: 'checkbox', 'aria-checked': String(done), 'aria-label': (done ? 'Mark not done: ' : 'Mark done: ') + (t.fm.title || '') } });
     box.addEventListener('click', async (e) => { e.stopPropagation(); if (row.hasClass('is-saving')) return; row.addClass('is-saving'); await toggleDone(plugin, t); });
   }
-  const late = !done && d && d < today, soon = !done && d && !late && d - today <= DAY_MS;
+  const late = !done && d && d < today, soon = !done && d && !late && daysTo(d, today) <= 1;
   row.createSpan({ cls: 'hq-wr-when' + (late ? ' is-late' : soon ? ' is-soon' : ''), text: late ? (Math.round((today - d) / DAY_MS) === 1 ? 'Yesterday' : `${Math.round((today - d) / DAY_MS)}d late`) : opt.weekday && d ? weekdayDate(d, today) : shortDate(d, today, { plain: wait }) });
   const main = row.createDiv({ cls: 'hq-wr-main' });
   if (courseCode(t) && !opt.hideCourse) courseDot(main, courseCode(t));
-  const a = main.createEl('a', { cls: 'hq-wr-title hq-title-text', text: titleOf(t), href: '#', attr: { title: 'Edit (⌘-click opens the note)' } }); editLink(plugin, a, t.path, () => new AssessmentModal(plugin, { rec: t }).open());
+  const a = main.createEl('a', { cls: 'hq-wr-title hq-title-text', text: titleOf(t), href: '#', attr: { title: `Edit (${MOD}-click opens the note)` } }); editLink(plugin, a, t.path, () => new AssessmentModal(plugin, { rec: t }).open());
   if (taskKind(plugin, t) === 'exam') main.createSpan({ cls: 'hq-wr-kind', text: 'Exam' });
   if (isHigh(t) && !done) { row.addClass('is-high'); main.createSpan({ cls: 'hq-wr-prio', text: 'High', attr: { title: 'High priority' } }); }
   const trail = row.createDiv({ cls: 'hq-wr-trail' });
@@ -2903,6 +2935,14 @@ function cell(parent, o) {
   });
   return i;
 }
+// Several lines pasted into a one-line field become "a, b, c" instead of running together
+function pasteLines(input) {
+  input.addEventListener('paste', (e) => {
+    const t = (e.clipboardData && e.clipboardData.getData('text/plain') || '').trim(); if (!/[\r\n]/.test(t)) return;
+    e.preventDefault(); input.setRangeText(HQCore.oneLine(t), input.selectionStart, input.selectionEnd, 'end');
+    const Ev = input.ownerDocument.defaultView.Event; for (const k of ['input', 'change']) input.dispatchEvent(new Ev(k, { bubbles: true }));
+  });
+}
 // A save that failed gives back what was typed, still marked as unsaved
 function putBack(fields) { for (const [i, v] of fields) if (v) { i.value = v; i.dataset.hqDirty = '1'; } }
 function chip(parent, text, tone) { return parent.createSpan({ cls: 'hq-chip ' + (tone || ''), text }); }
@@ -2944,10 +2984,11 @@ function careful(modal) {
   for (const ev of ['input', 'change']) modal.contentEl.addEventListener(ev, (e) => { modal.dirty = true; if (modal.msg) modal.msg.setText(''); if (e.target && e.target.removeAttribute) e.target.removeAttribute('aria-invalid'); });
   modal.containerEl.addEventListener('click', (e) => { if (!modal.dirty || !e.target.classList || !e.target.classList.contains('modal-bg')) return; e.preventDefault(); e.stopPropagation(); if (modal.msg) modal.msg.setText('Not saved yet. Save it, or press Escape to leave without saving.'); }, { capture: true });
 }
+const MOD = Platform.isMacOS ? '⌘' : 'Ctrl', SAVE_KEYS = `${MOD === 'Ctrl' ? 'Ctrl+Enter' : '⌘↵'} to save`;
 function formFoot(modal, c, saveLabel, opt = {}) {
   const foot = c.createDiv({ cls: 'hq-form-foot' }); formMsg(modal, foot);
   if (opt.del) { const d = foot.createEl('button', { text: opt.delLabel || 'Delete', cls: 'hq-danger-link' }); d.addEventListener('click', opt.del); }
-  foot.createSpan({ cls: 'hq-faint hq-kbd', text: '⌘↵ to save' });
+  foot.createSpan({ cls: 'hq-faint hq-kbd', text: SAVE_KEYS });
   if (opt.again) foot.createEl('button', { text: 'Save and add another' }).addEventListener('click', () => modal.save(true));
   foot.createEl('button', { text: saveLabel, cls: 'mod-cta' }).addEventListener('click', () => modal.save(false));
 }
@@ -3012,13 +3053,24 @@ const numOrNull = (s) => { const t = String(s === null || s === undefined ? '' :
 const pctText = (w) => (blank(w) ? '' : String(Math.round(Number(w) * 100000) / 1000));
 function fileOf(plugin, path) { const f = plugin.app.vault.getAbstractFileByPath(path); return f instanceof TFile ? f : null; }
 async function setFm(plugin, path, patch) {
-  const f = fileOf(plugin, path); if (!f) throw new Error('that note is no longer there');
+  const f = fileOf(plugin, path); if (!f) throw new Error('that note is no longer there'); if (!Object.keys(patch).length) return;
   await plugin.app.fileManager.processFrontMatter(f, (fm) => { for (const [k, v] of Object.entries(patch)) fm[k] = v === '' || v === undefined ? null : v; });
 }
+// What an edit form changed, against the note as it was when the form opened. The rest is not written, so a score or
+// grade that synced in meanwhile is not put back to what it was.
+// Values that only mean something together go together, or a new score could meet another device's total.
+const TOGETHER = [['raw_score', 'total_score'], ['course', 'component'], ['type', 'account', 'to_account', 'category', 'savings_goal'], ['frequency', 'first_due'], ['start', 'end']];
+async function saveForm(plugin, rec, patch) {
+  const was = rec.raw || {}, diff = new Set(Object.keys(patch).filter((k) => JSON.stringify(normal(was[k])) !== JSON.stringify(normal(patch[k]))));
+  for (const g of TOGETHER) if (g.some((k) => diff.has(k))) for (const k of g) if (k in patch) diff.add(k);
+  const out = Object.fromEntries([...diff].map((k) => [k, patch[k]])); await setFm(plugin, rec.path, out);
+  rec.raw = Object.assign({}, was, out); // the form may stay open if a later step fails, and be saved again
+}
 function rerender(plugin) { for (const v of plugin.views) v.render(); }
+// Obsidian 1.15.1 and later answers false when the system trash refuses a note; older versions answer nothing
 async function trash(plugin, paths) {
   let n = 0;
-  for (const p of paths) { const f = fileOf(plugin, p); if (f) { await plugin.app.fileManager.trashFile(f); n++; } }
+  for (const p of paths) { const f = fileOf(plugin, p); if (!f) continue; if ((await plugin.app.fileManager.trashFile(f)) === false) throw new Error(`“${baseName(p)}” could not be moved to the trash.${n ? ` ${plural(n, 'note')} already moved.` : ''}`); n++; }
   return n;
 }
 async function appendBody(plugin, file, body) { await plugin.app.vault.append(file, body); }
@@ -3098,7 +3150,7 @@ class TermModal extends Modal {
     if (rec) { const t = termInfo(plugin, rec); this.v = { status: statusOf(plugin, t), start_date: rec.fm.start || '', end_date: rec.fm.end || '', notes: rec.fm.notes || '' }; }
     else {
       // Suggest the period after the latest one on record
-      let start = new Date().getFullYear(), idx = 0;
+      const now = CFG.yearSpans ? schoolYearNow() : new Date().getFullYear(); let start = now, idx = 0;
       if (last && last.start) { start = last.start; idx = last.idx + 1; if (last.idx === 99 || idx >= CFG.termPeriods.length) { idx = 0; start = last.start + 1; } }
       this.v = { start, key: String(idx), active: termOver(plugin), start_date: '', end_date: '' };
     }
@@ -3115,7 +3167,7 @@ class TermModal extends Modal {
       new Setting(c).setName('Status').setDesc('Home and Courses follow the term marked Active. Archived terms keep every record and grade.').addDropdown((d) => { TERM_STATUS.forEach((s) => d.addOption(s, s)); d.setValue(v.status).onChange((s) => (v.status = s)); });
     } else {
       if (this.hint) c.createDiv({ cls: 'hq-form-hint', text: this.hint });
-      new Setting(c).setName('School year').setDesc(CFG.yearSpans ? `The year it starts, e.g. ${new Date().getFullYear()}` : 'The year').addText((x) => { x.inputEl.type = 'number'; x.setValue(String(v.start)).onChange((s) => { v.start = s; this.preview(); }); if (first) window.setTimeout(() => x.inputEl.focus(), 30); });
+      new Setting(c).setName('School year').setDesc(CFG.yearSpans ? `The year it starts, e.g. ${schoolYearNow()}` : 'The year').addText((x) => { x.inputEl.type = 'number'; x.setValue(String(v.start)).onChange((s) => { v.start = s; this.preview(); }); if (first) window.setTimeout(() => x.inputEl.focus(), 30); });
       new Setting(c).setName('Period').addDropdown((d) => { CFG.termPeriods.forEach((p, i) => d.addOption(String(i), p)); if (CFG.termPeriods.length > 1) d.addOption('year', 'Every period in that school year'); d.setValue(v.key).onChange((s) => { v.key = s; this.preview(); }); });
       new Setting(c).setName('Make this my current term').setDesc('Home and new tasks follow the current term. The one before it is marked completed.').addToggle((t) => t.setValue(v.active).onChange((b) => (v.active = b)));
       this.pv = c.createDiv({ cls: 'hq-form-hint hq-preview' }); this.preview();
@@ -3162,7 +3214,7 @@ class TermModal extends Modal {
     };
     if (this.rec) {
       if (v.status === 'Active') await demoteActive(P, this.rec.path);
-      await setFm(P, this.rec.path, { status: v.status, start: v.start_date || null, end: v.end_date || null }); await saveBreaks(this.rec.path);
+      await saveForm(P, this.rec, { status: v.status, start: v.start_date || null, end: v.end_date || null }); await saveBreaks(this.rec.path);
       new Notice(`Saved ${this.rec.fm.term}`); this.close(); return;
     }
     const cs = this.codes();
@@ -3327,7 +3379,7 @@ class CourseModal extends Modal {
     // The quickest way in: one line, as syllabi write it
     const paste = new Setting(sec).setName('Type or paste them').setDesc('For example: Quizzes 20, Midterm 30, Finals 50').addText((x) => { x.inputEl.addClass('hq-wide-in'); x.setValue(v.line).onChange((s) => (v.line = s));
       const fill = () => { const w = HQCore.parseWeights(v.line); if (!v.line.trim()) return; if (w.problems.length) { paste.setDesc(w.problems[0]); return; } v.comps = w.parts.map((p) => ({ name: p.name, weight: String(p.weight) })); v.line = ''; this.draw(); };
-      x.inputEl.addEventListener('change', fill); });
+      x.inputEl.addEventListener('change', fill); pasteLines(x.inputEl); });
     const box = sec.createDiv({ cls: 'hq-comp-rows' });
     const head = box.createDiv({ cls: 'hq-comp-row is-head' }); head.createSpan({ text: 'Part' }); head.createSpan({ text: 'Weight %' }); head.createSpan();
     const total = sec.createDiv({ cls: 'hq-form-hint' });
@@ -3355,7 +3407,9 @@ class CourseModal extends Modal {
     const termRec = R.terms.find((t) => t.path === v.term);
     const clash = R.courses.find((r) => !(this.rec && r.path === this.rec.path) && courseTerm(r) === v.term && String(r.fm.course_code).toUpperCase() === code.toUpperCase());
     if (clash) { this.msg.setText(`${code} is already in ${termRec.fm.term}.`); return; }
-    const comps = this.rec ? [] : v.comps.filter((x) => x.name.trim());
+    // A grading line still in its field counts too: it is read, or named as the thing to fix, never dropped
+    const line = this.rec ? null : HQCore.parseWeights(v.line); if (line && line.problems.length) { refuse(this, line.problems[0], 'Type or paste them'); return; }
+    const comps = this.rec ? [] : line.parts.length ? line.parts.map((p) => ({ name: p.name, weight: String(p.weight) })) : v.comps.filter((x) => x.name.trim()); // the same as leaving the field
     for (const x of comps) if (x.weight !== '' && !(Number(x.weight) >= 0)) { this.msg.setText(`Weight for ${x.name} must be a number.`); return; }
     const names = comps.map((x) => x.name.trim().toUpperCase());
     if (new Set(names).size !== names.length) { this.msg.setText('Two parts have the same name.'); return; }
@@ -3388,7 +3442,7 @@ class CourseModal extends Modal {
     if (this.rec) {
       const old = this.rec, oldCode = old.fm.course_code;
       (P.cutsEdited = P.cutsEdited || new Set()).add(old.path); // clearing cutoffs here may take the grade away on purpose
-      await setFm(P, old.path, Object.fromEntries(fields)); await saveDates();
+      await saveForm(P, old, Object.fromEntries(fields)); await saveDates();
       let path = old.path;
       if (code !== oldCode) path = await renameCourse(P, old, code);
       if (newTimes) sayScheduled(P, `Saved ${code}`, v.remind); else new Notice(`Saved ${code}`);
@@ -3514,7 +3568,7 @@ function registerManage(plugin) {
 // Everything dated in the next 7 days (and anything overdue), shared by the status heading and the list
 function homeWeek(plugin, res, today) {
   const R = plugin.records, F = res.fields;
-  const end = new Date(today.getTime() + 7 * DAY_MS);
+  const end = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 7); // calendar days: one of them may have 25 hours
   const items = [];
   for (const x of R.tasks) {
     if (x.fm.done || !x.fm.date || !taskInActiveTerm(plugin, x)) continue; const v = taskDate(x); if (!v || v > end) continue;
@@ -3737,7 +3791,7 @@ function dueRow(plugin, res, list, t, n) {
   const ck = mark.createEl('button', { cls: 'hq-check', attr: { role: 'checkbox', 'aria-checked': 'false', 'aria-label': `Mark done: ${name}` } });
   ck.addEventListener('click', async () => { if (row.hasClass('is-saving')) return; row.addClass('is-saving'); await toggleDone(plugin, t); });
   if (courseCode(t)) courseDot(main, courseCode(t), first(t.fm.course));
-  const a = main.createEl('a', { cls: 'hq-wr-title', text: titleOf(t), href: '#', attr: { title: 'Edit (⌘-click opens the note)' } });
+  const a = main.createEl('a', { cls: 'hq-wr-title', text: titleOf(t), href: '#', attr: { title: `Edit (${MOD}-click opens the note)` } });
   editLink(plugin, a, t.path, () => new AssessmentModal(plugin, { rec: t }).open());
   const w = gradeShare(res, t);
   if (isHigh(t)) right.createSpan({ cls: 'hq-wr-prio', text: 'High' });
@@ -3749,7 +3803,7 @@ function dueRow(plugin, res, list, t, n) {
 // `day` is the date the row stands under, when that is not the date the bill was missed on
 function billRow(plugin, res, list, b, today, day) {
   const { row, main, right } = dueLine(list, 'is-bill'), st = billState(plugin, res, b, today);
-  const a = main.createEl('a', { cls: 'hq-wr-title', text: billName(b), href: '#', attr: { title: 'Edit bill (⌘-click opens the note)' } }); editLink(plugin, a, b.path, () => new BillModal(plugin, b).open());
+  const a = main.createEl('a', { cls: 'hq-wr-title', text: billName(b), href: '#', attr: { title: `Edit bill (${MOD}-click opens the note)` } }); editLink(plugin, a, b.path, () => new BillModal(plugin, b).open());
   if (st.cls === 'is-late' && !(day && +day > +today)) { row.addClass('is-late'); main.createSpan({ cls: 'hq-due-late', text: st.text }); right.createSpan({ text: money(b.fm.amount) }); }
   else right.createSpan({ text: `${money(b.fm.amount)} ${st.paid ? 'bill, paid' : 'bill'}` });
   if (!st.paid) payButton(plugin, right, b);
@@ -3881,7 +3935,7 @@ function tickBox(row, mark, done, name, run) {
 }
 
 // ---------- to-dos: lines in the Inbox note ----------
-const TODO_LINE = /^\s*[-*] \[(.)\] (.*)$/, TODO_DUE = /(📅\uFE0F?|\bdue:?)\s*\d{4}-\d{2}-\d{2}/iu;
+const TODO_LINE = /^\s*[-*] \[(.)\] (.*?)\r?$/, TODO_DUE = /(📅\uFE0F?|\bdue:?)\s*\d{4}-\d{2}-\d{2}/iu;
 const inboxFile = (plugin) => { const f = plugin.app.vault.getAbstractFileByPath(pagePath(plugin, 'Inbox.md')); return f instanceof TFile ? f : null; };
 async function inboxChanged(plugin) { plugin.personal = await plugin.readInbox(); rerender(plugin); }
 // Change one line of the Inbox, only if it is still the line that was shown. Returns an undo, or null.
@@ -3891,7 +3945,7 @@ async function editTodo(plugin, p, change) {
   if (f && nth >= 0) await plugin.app.vault.process(f, (text) => {
     const lines = text.split('\n'), at = lines.map((l, i) => (TODO_LINE.test(l) ? i : -1)).filter((i) => i >= 0)[nth], m = at === undefined ? null : TODO_LINE.exec(lines[at]);
     if (!m || (m[1] !== ' ') !== p.done || (p.date && !m[2].includes(p.date)) || !p.text.split(/\s+/).every((w) => m[2].includes(w))) return text;
-    was = lines[at]; now = change(was); lines[at] = now; return lines.join('\n');
+    was = lines[at]; const cr = was.endsWith('\r') ? '\r' : ''; now = change(cr ? was.slice(0, -1) : was) + cr; lines[at] = now; return lines.join('\n');
   });
   await inboxChanged(plugin);
   if (was === null) { new Notice('The Inbox note changed in the meantime. Try again.'); return null; }
@@ -4053,7 +4107,7 @@ class AssessmentModal extends Modal {
     if (raw !== null && !v.setDone && !(this.rec && hasScore(this.rec))) v.done = true;
     const course = R.courses.find((r) => r.path === v.course), comp = R.components.find((r) => r.path === v.component);
     const patch = { title: v.title.trim(), date: v.date || null, course: lk(course.path, course.fm.course_code), component: comp ? lk(comp.path, comp.fm.component) : null, submission: v.submission || null, done: v.done, raw_score: raw, total_score: tot, remarks: v.remarks.trim() || null };
-    if (this.rec) { await setFm(P, this.rec.path, patch); new Notice('Saved'); this.close(); return; }
+    if (this.rec) { await saveForm(P, this.rec, patch); new Notice('Saved'); this.close(); return; }
     await P.createRecord(DB.tasks, `${v.date ? v.date + ' ' : ''}${patch.title}`, [['title', patch.title], ['date', patch.date], ['course', patch.course], ['component', patch.component], ['submission', patch.submission], ['done', patch.done], ['raw_score', raw], ['total_score', tot], ['allDay', true], ['remarks', patch.remarks]]);
     new Notice(`Added ${patch.title}`);
     if (again) { Object.assign(v, { title: '', date: '', raw: '', done: false, setDone: false, remarks: '' }); this.refocus = true; this.draw(); } else this.close();
@@ -4287,13 +4341,6 @@ class AllowanceModal extends Modal {
     await this.run(v.date, v.every);
   }
 }
-// Give each field in a form its visible name, so a screen reader says it too
-function labelFields(c) {
-  for (const it of c.querySelectorAll('.setting-item')) {
-    const n = it.querySelector('.setting-item-name'), x = it.querySelector('input:not([type=checkbox]), select, textarea');
-    if (n && x && !x.getAttribute('aria-label')) x.setAttribute('aria-label', n.textContent);
-  }
-}
 
 // ---------- the Money overview ----------
 RENDER.wallet = function (el, plugin, res) {
@@ -4312,14 +4359,14 @@ RENDER.wallet = function (el, plugin, res) {
 // Bills overdue or due in the next 14 days, the late ones first, with a way to settle what is due now
 function billsSoon(plugin, res, parent) {
   const today = HQCore.parseDate(todayStr()), sec = parent.createEl('section', { cls: 'hq-group' });
-  const list = plugin.records.bills.map((b) => ({ b, st: billState(plugin, res, b, today) })).filter((x) => x.st.due && x.st.due - today <= 14 * DAY_MS).sort((x, y) => x.st.due - y.st.due);
+  const list = plugin.records.bills.map((b) => ({ b, st: billState(plugin, res, b, today) })).filter((x) => x.st.due && daysTo(x.st.due, today) <= 14).sort((x, y) => x.st.due - y.st.due);
   head(sec, 'Bills', { note: 'next 14 days', link: ['All bills', 'Finance/Bills & Recurring.md'], plugin });
   if (!list.length) { sec.createDiv({ cls: 'hq-quiet', text: 'Nothing due in the next 14 days.' }); return; }
   for (const { b, st } of list) {
     const r = sec.createDiv({ cls: 'hq-soon' + (st.cls ? ' ' + st.cls : '') }), name = billName(b), t = r.createDiv({ cls: 'hq-soon-main' });
-    editLink(plugin, t.createEl('a', { cls: 'hq-soon-name', text: name, href: '#', attr: { title: 'Edit bill (⌘-click opens the note)' } }), b.path, () => new BillModal(plugin, b).open());
+    editLink(plugin, t.createEl('a', { cls: 'hq-soon-name', text: name, href: '#', attr: { title: `Edit bill (${MOD}-click opens the note)` } }), b.path, () => new BillModal(plugin, b).open());
     t.createDiv({ cls: 'hq-soon-when', text: st.text });
-    if (st.due - today <= 3 * DAY_MS) payButton(plugin, r, b);
+    if (daysTo(st.due, today) <= 3) payButton(plugin, r, b);
     r.createSpan({ cls: 'hq-soon-amt hq-num', text: money(b.fm.amount) });
     rowMenu(r, (m) => billMenu(plugin, res, b, m));
   }
@@ -4735,6 +4782,16 @@ RENDER['cashflow-chart'] = function (el, plugin, res) {
 
 class TransactionModal extends Modal {
   constructor(plugin) { super(plugin.app); this.plugin = plugin; this.guess = {}; this.usual = store.get('last-account') || null; this.v = { type: 'Expense', date: todayStr(), amount: '', description: '', account: store.get('last-account') || null, to_account: null, category: null, savings_goal: null, notes: '' }; }
+  // Money needs an account to come from. Without one, that form opens first and this one follows.
+  open() {
+    const P = this.plugin, R = P.records; if (this.rec || !R || R.accounts.length) { super.open(); return; }
+    const m = new AccountModal(P); m.hint = 'Money comes from an account, so add one first, such as your wallet.';
+    m.then = async () => {
+      let a = []; for (let i = 0; i < 30 && !(a = P.collect().accounts).length; i++) await new Promise((r) => window.setTimeout(r, 100));
+      if (a.length) this.v.account = this.usual = a[0].path; super.open();
+    };
+    m.open();
+  }
   onOpen() { this.guess = { category: !this.v.category, account: !this.given }; this.titleEl.setText('Add transaction'); this.kinds = !['Expense', 'Income'].includes(this.v.type); this.modalEl.addClass('hq-modal'); this.modalEl.addClass('hq-modal-txn'); this.scope.register(['Mod'], 'Enter', (e) => { e.preventDefault(); if (!this.saving) this.save(false); return false; }); this.draw(); }
   draw() {
     const { contentEl: c } = this; c.empty();
@@ -4774,7 +4831,7 @@ class TransactionModal extends Modal {
     new Setting(more).setName('Notes').addText((x) => x.setValue(v.notes).onChange((s) => (v.notes = s)));
     labelFields(c);
     const foot = c.createDiv({ cls: 'hq-form-foot' }); formMsg(this, foot);
-    foot.createSpan({ cls: 'hq-faint hq-kbd', text: '⌘↵ to save' });
+    foot.createSpan({ cls: 'hq-faint hq-kbd', text: SAVE_KEYS });
     const save = foot.createEl('button', { text: 'Save transaction', cls: 'mod-cta' }); save.addEventListener('click', () => this.save(false));
     const again = foot.createEl('button', { text: 'Save and add another' }); again.addEventListener('click', () => this.save(true));
     this.enterMoves(c);
@@ -4894,7 +4951,7 @@ class TxnEditModal extends TransactionModal {
     foot.empty(); formMsg(this, foot);
     const del = foot.createEl('button', { text: 'Delete', cls: 'hq-danger-link' });
     del.addEventListener('click', () => { if (askDeleteTxn(this.plugin, this.rec)) this.close(); });
-    foot.createSpan({ cls: 'hq-faint hq-kbd', text: '⌘↵ to save' });
+    foot.createSpan({ cls: 'hq-faint hq-kbd', text: SAVE_KEYS });
     foot.createEl('button', { text: 'Log again' , attr: { title: 'The same transaction, dated today' } }).addEventListener('click', () => { this.close(); copyTxn(this.plugin, this.rec); });
     foot.createEl('button', { text: 'Save changes', cls: 'mod-cta' }).addEventListener('click', () => this.save(false));
   }
@@ -4905,7 +4962,7 @@ class TxnEditModal extends TransactionModal {
     const chk = HQCore.txnDerived({ fm }).fix; if (chk !== 'OK') { this.msg.setText(chk); return; }
     await this.makeCat(R);
     const L = (list, p, key) => { const r = p && list.find((x) => x.path === p); return r ? lk(r.path, r.fm[key] || baseName(r.path)) : null; };
-    await setFm(this.plugin, this.rec.path, {
+    await saveForm(this.plugin, this.rec, {
       description: v.description.trim() || v.type, date: v.date, type: v.type, amount: fm.amount,
       category: L(R.categories, v.category, 'category'), account: L(R.accounts, v.account, 'account'),
       to_account: v.type === 'Transfer' ? L(R.accounts, v.to_account, 'account') : null, savings_goal: v.type.startsWith('Savings') ? L(R.goals, v.savings_goal, 'goal') : null, notes: v.notes.trim() || null,
@@ -5111,7 +5168,7 @@ class BillModal extends Modal {
     const acct = R.accounts.find((a) => a.path === v.pay_from), cat = R.categories.find((k) => k.path === v.budget_category);
     const patch = { title: name, bill: name, amount: amt, frequency: v.frequency, first_due: v.first_due, active: v.active, pay_from: acct ? lk(acct.path, acct.fm.account || baseName(acct.path)) : null, budget_category: cat ? lk(cat.path, cat.fm.category || baseName(cat.path)) : null, notes: v.notes.trim() || null };
     if (this.rec) {
-      await setFm(P, this.rec.path, patch);
+      await saveForm(P, this.rec, patch);
       const want = normalizePath(`${DB.bills}/${fileSafe(name)}.md`), f = fileOf(P, this.rec.path);
       if (f && want !== f.path && !P.app.vault.getAbstractFileByPath(want)) await P.app.fileManager.renameFile(f, want);
       toast(`Saved ${name}`); this.close(); return;
@@ -5155,7 +5212,7 @@ RENDER.bills = function (el, plugin, res) {
   const state = new Map(R.bills.map((b) => [b, billState(plugin, res, b, today)])), due = (b) => { const s = state.get(b); return s.due ? HQCore.ymd(s.due) : String((F.get(b.path) || {}).next_due || '9999'); };
   const bills = R.bills.slice().sort((a, b) => (a.fm.active !== true) - (b.fm.active !== true) || due(a).localeCompare(due(b)));
   const monthly = R.bills.reduce((s, b) => s + (Number((F.get(b.path) || {}).monthly_equivalent) || 0), 0);
-  const total = (l) => money(l.reduce((s, b) => s + (Number(b.fm.amount) || 0), 0)), open = bills.filter((b) => state.get(b).due), late = open.filter((b) => state.get(b).due < today), soon = open.filter((b) => state.get(b).due >= today && state.get(b).due - today <= 7 * DAY_MS);
+  const total = (l) => money(l.reduce((s, b) => s + (Number(b.fm.amount) || 0), 0)), open = bills.filter((b) => state.get(b).due), late = open.filter((b) => state.get(b).due < today), soon = open.filter((b) => state.get(b).due >= today && daysTo(state.get(b).due, today) <= 7);
   const ans = answerBox(el); bigFigure(ans, money(monthly), 'a month', `${plural(bills.filter((b) => b.fm.active === true).length, 'active bill')}. ${soon.length ? `${total(soon)} due in the next 7 days.` : `Nothing ${late.length ? 'else ' : ''}due in the next 7 days.`}`);
   if (late.length) ans.createDiv({ cls: 'hq-cap hq-bad', text: `${total(late)} overdue.` });
   const list = el.createDiv({ cls: 'hq-mlist is-bills' });
@@ -5186,7 +5243,7 @@ class GoalModal extends Modal {
     if (!name) { this.msg.setText('Name the goal.'); return; }
     const tgt = numOrNull(v.target); if (v.target !== '' && !(tgt > 0)) { this.msg.setText('The target must be an amount greater than zero.'); return; }
     const patch = { goal: name, target: tgt, deadline: v.deadline || null };
-    if (this.rec) { await setFm(P, this.rec.path, patch); toast(`Saved ${name}`); this.close(); return; }
+    if (this.rec) { await saveForm(P, this.rec, patch); toast(`Saved ${name}`); this.close(); return; }
     if (P.records.goals.some((g) => String(g.fm.goal || '').toLowerCase() === name.toLowerCase())) { this.msg.setText(`There is already a goal called ${name}.`); return; }
     await P.createRecord(DB.goals, name, Object.entries(patch)); toast(`Added ${name}`); this.close();
   }
@@ -5531,10 +5588,22 @@ function weekTable(plugin, parent, courses, view, active) {
 }
 
 // ---------- absences: dates on the course, against the limit you typed ----------
-async function setAbsences(plugin, c, dates, msg) {
-  const before = HQCore.absenceInfo(c.fm).dates;
-  try { await setFm(plugin, c.path, { absences: dates.length ? [...new Set(dates)].sort() : null }); } catch (e) { new Notice('Could not save: ' + e.message); return; }
-  toast(msg, () => setFm(plugin, c.path, { absences: before.length ? before : null }));
+// Read from the note itself and only this date changed, so two quick ones never undo each other and other words in the list stay
+async function setAbsence(plugin, c, day, on, msg) {
+  let taken = [day]; // what the note said, so Undo gives back "2026-09-01 (flu)" and not only the date
+  const put = async (add) => {
+    const f = fileOf(plugin, c.path); if (!f) throw new Error('that note is no longer there');
+    await plugin.app.fileManager.processFrontMatter(f, (fm) => {
+      const list = [].concat(blank(fm.absences) ? [] : fm.absences), is = (x) => String(x).trim().slice(0, 10) === day, hit = list.filter(is); let now = list;
+      if (add) { if (!hit.length) now = [...list, ...taken].sort(); else if (on) taken = null; } // already there, perhaps from another device: Undo leaves it
+      else if (!taken) return;
+      // "2026-09-08, 2026-09-15" on one line: only the first date goes
+      else { const more = (x) => /^[,;]\s*(\d{4}-\d{2}-\d{2}.*)$/.exec(String(x).trim().slice(10)); if (hit.length) taken = hit.map((x) => (more(x) ? day : x)); now = list.flatMap((x) => (!is(x) ? [x] : more(x) ? [more(x)[1]] : [])); }
+      fm.absences = now.length ? now : null;
+    });
+  };
+  try { await put(on); } catch (e) { new Notice('Could not save: ' + e.message); return; }
+  toast(msg, () => put(!on));
 }
 function absenceSection(plugin, ws, c) {
   const a = HQCore.absenceInfo(c.fm), name = c.fm.course_code || baseName(c.path);
@@ -5548,7 +5617,7 @@ function absenceSection(plugin, ws, c) {
   if (a.limit === null) t.setText(a.used ? plural(a.used, 'absence') : 'None so far');
   else { t.createEl('b', { text: `${a.used} of ${a.limit}` }); t.appendText(` used${a.state === 'over' ? `, ${a.used - a.limit} over the limit` : a.state === 'near' ? (a.left ? `, ${a.left} left` : ', none left') : ''}`); }
   const acts = row.createDiv({ cls: 'hq-abs-acts' }), today = todayStr();
-  const add = (d) => setAbsences(plugin, c, [...a.dates, d], `Absent from ${name} on ${fmtDate(HQCore.parseDate(d), { month: 'short', day: 'numeric' })}`);
+  const add = (d) => setAbsence(plugin, c, d, true, `Absent from ${name} on ${fmtDate(HQCore.parseDate(d), { month: 'short', day: 'numeric' })}`);
   acts.createEl('button', { cls: 'hq-link-btn', text: 'Another date' }).addEventListener('click', () => new DateModal(plugin, { title: `Absent from ${name}`, value: '', allowClear: false, past: true, onPick: (d) => { if (!d) return; if (a.dates.includes(d)) new Notice('That date is already marked'); else add(d); } }).open());
   const b = acts.createEl('button', { cls: 'hq-action', text: a.dates.includes(today) ? 'Absent today' : 'Mark absent', attr: { title: 'Adds today', 'data-hq-key': 'absent' } });
   let sent = a.dates.includes(today); if (sent) b.setAttr('aria-disabled', 'true'); // stays focusable, so the keyboard keeps its place
@@ -5557,7 +5626,7 @@ function absenceSection(plugin, ws, c) {
     const d = sec.createEl('details', { cls: 'hq-abs-dates' }); d.createEl('summary', { text: 'Dates' });
     for (const x of a.dates) {
       const r = d.createDiv({ cls: 'hq-kv-row' }), nice = fmtDate(HQCore.parseDate(x), { weekday: 'long', month: 'long', day: 'numeric' }); r.createSpan({ text: nice });
-      r.createEl('button', { cls: 'hq-link-btn hq-h-link', text: 'Remove', attr: { 'aria-label': `Remove ${nice}` } }).addEventListener('click', () => setAbsences(plugin, c, a.dates.filter((y) => y !== x), `Removed ${fmtDate(HQCore.parseDate(x), { month: 'short', day: 'numeric' })}`));
+      r.createEl('button', { cls: 'hq-link-btn hq-h-link', text: 'Remove', attr: { 'aria-label': `Remove ${nice}` } }).addEventListener('click', () => setAbsence(plugin, c, x, false, `Removed ${fmtDate(HQCore.parseDate(x), { month: 'short', day: 'numeric' })}`));
     }
   }
 }
@@ -5641,7 +5710,7 @@ function courseWorkspace(el, plugin, res, c) {
   else if (Math.abs(wsum - 1) > 1e-6) asec.createDiv({ cls: 'hq-form-hint hq-warn-text', text: `Weights add up to ${Math.round(wsum * 100000) / 1000}%, not 100%.` });
   const groups = comps.map((g) => ({ g, items: tasks.filter((t) => first(t.fm.component) === g.path) }));
   // "Quizzes" with every score in reads as finished, until someone says how many there will be
-  const open = !official && !over && !showW ? groups.filter(({ g, items }) => /s$/i.test(compShort(g)) && Number(g.fm.weight) > 0 && !(Number(g.fm.expected_items) > 0) && items.length && items.every((t) => !blank(t.fm.raw_score))).map(({ g }) => compShort(g)) : [];
+  const open = !official && !over && !showW ? groups.filter(({ g, items }) => /s$/i.test(compShort(g)) && Number(g.fm.weight) > 0 && !(Number(g.fm.expected_items) > 0) && items.length && items.every((t) => HQCore.isScored(t.fm))).map(({ g }) => compShort(g)) : [];
   if (open.length) { const d = asec.createDiv({ cls: 'hq-form-hint' }); d.appendText(`The grade counts ${joinAnd(open)} as finished. More to come? `); d.createEl('button', { cls: 'hq-link-btn', text: 'Say how many' }).addEventListener('click', () => { openRows.add(wkey); rerender(plugin); }); }
   const loose = tasks.filter((t) => !first(t.fm.component) || !comps.some((g) => g.path === first(t.fm.component)));
   if (loose.length) groups.push({ g: null, items: loose });
@@ -5680,7 +5749,7 @@ function weightsTable(plugin, res, parent, c, comps, wsum) {
   // A new course: one line from the syllabus is quicker than one row at a time
   if (!comps.length) {
     const box = gsec.createDiv({ cls: 'hq-syl' }), why = gsec.createDiv({ cls: 'hq-form-hint', text: 'From your syllabus, on one line. You can change it later.', attr: { role: 'status' } });
-    const x = cell(box, { key: 'syl:' + c.path, value: '', label: 'What makes up the grade', placeholder: 'Quizzes 20, Midterm 30, Finals 50', cls: 'hq-syl-in', commit: null });
+    const x = cell(box, { key: 'syl:' + c.path, value: '', label: 'What makes up the grade', placeholder: 'Quizzes 20, Midterm 30, Finals 50', cls: 'hq-syl-in', commit: null }); pasteLines(x);
     const go = async () => {
       const w = HQCore.parseWeights(x.value); if (!x.value.trim()) { x.focus(); return; }
       if (w.problems.length) { why.setText(w.problems[0]); why.addClass('hq-warn-text'); x.focus(); return; }
@@ -5748,7 +5817,7 @@ function asmtRow(plugin, list, t, tf, today, opt = {}) {
   const name = row.createEl('button', { cls: 'hq-arow-name', attr: { title: 'Show details' } });
   chevron(name); name.createSpan({ cls: 'hq-title-text', text: t.fm.title || baseName(t.path) }); if (opt.comp) name.createSpan({ cls: 'hq-arow-comp', text: compShort(opt.comp) });
   const d = t.fm.date ? HQCore.parseDate(t.fm.date) : null;
-  const late = !t.fm.done && !graded && d && d < today, soon = !t.fm.done && !graded && d && !late && d - today <= 2 * DAY_MS;
+  const late = !t.fm.done && !graded && d && d < today, soon = !t.fm.done && !graded && d && !late && daysTo(d, today) <= 2;
   const whenB = row.createEl('button', { cls: 'hq-arow-when' + (late ? ' is-late' : soon ? ' is-soon' : '') + (d ? '' : ' is-none'), text: !d ? 'No date' : late ? `${Math.round((today - d) / DAY_MS)}d late` : soon ? shortDate(d, today) : fmtDate(d, { month: 'short', day: 'numeric' }), attr: { title: d ? 'Change date' : 'Add a date', 'aria-label': `${d ? 'Change' : 'Add'} date for ${t.fm.title || ''}` } });
   whenB.addEventListener('click', (e) => { e.stopPropagation(); changeTaskDate(plugin, t); });
   if (isHigh(t)) row.addClass('is-high');
@@ -5828,7 +5897,7 @@ function deleteComponent(P, g) {
     title: `Delete ${compShort(g)}?`, danger: true, confirm: 'Delete this part',
     body: tasks.length ? [`Its ${plural(tasks.length, 'item is', 'items are')} kept under "Not part of the grade", and ${tasks.length === 1 ? 'stops' : 'stop'} counting until you choose another part.`] : ['Its note moves to the trash.'],
     note: 'Recoverable from the trash',
-    run: async () => { for (const t of tasks) await setFm(P, t.path, { component: null }); await trash(P, [g.path]); new Notice(`Deleted ${compShort(g)}`); },
+    run: async () => { await trash(P, [g.path]); for (const t of tasks) await setFm(P, t.path, { component: null }); new Notice(`Deleted ${compShort(g)}`); },
   }).open();
 }
 
@@ -6206,7 +6275,10 @@ function remind(plugin, c, now) {
     const el = f.createEl('b', { text: remindTitle(c.code, c.wait) }); plugin.reminding.push({ el, at, code: c.code }); f.createDiv({ text: where });
     const row = f.createDiv({ cls: 'hq-remind-acts' }), act = (text, run) => row.createEl('button', { cls: 'hq-toast-undo', text }).addEventListener('click', (e) => { e.stopPropagation(); n.hide(); run(); });
     act('Open course', () => openCourse(plugin, c.path)); act('Reminder settings', () => new ScheduleModal(plugin).open());
-  }), Math.max(1, c.wait) * 60000);
+  }), 0);
+  // Obsidian 1.16 shows one notice at a time on phones, and one with a time limit holds back all after it, such as an Undo.
+  // One without a limit lets them pass, so this one is taken away here instead.
+  window.setTimeout(() => n.hide(), Math.max(1, c.wait) * 60000);
   if (n.noticeEl) { n.noticeEl.setAttr('role', 'alert'); n.noticeEl.addClass('hq-toast'); n.noticeEl.addClass('hq-remind'); }
   // Behind other windows, the computer's own notification is the one that gets seen
   try {
@@ -6564,6 +6636,8 @@ const estText = (e) => `${Math.round(e.raw * 100) / 100}/${Math.round(e.total * 
 const fracPct = (x) => `${Math.round(x * 1000) / 10}%`;
 // An average still needed is rounded up: 96.43 shown as 96.4 would fall just short
 const needPct = (x) => `${Math.ceil(x * 1000 - 1e-6) / 10}%`;
+// The score that means on one item, never short of it: the sliver only undoes computer rounding, as in gradeFor
+const needScore = (r, tot) => Math.ceil(r * tot * 10 - 1e-9) / 10;
 
 // "18", "18/20" or "90%". Returns {raw,total}, null to remove, or throws with a message.
 function parseEstimate(s, t) {
@@ -6739,7 +6813,7 @@ function targetSection(ws, plugin, res, c, comps, T) {
       if (it.none) nm.setText(`${compShort(it.g)} (nothing added yet)`); else if (it.more) nm.setText(`${compShort(it.g)}, ${it.more} more to come`); else noteLink(plugin, nm, titleOf(it.t), it.t.path);
       r.createSpan({ cls: 'hq-target-w', text: `${it.none || it.more ? '' : compShort(it.g) + ', '}${fracPct(it.w)}` });
       const tot = it.t && Number(it.t.fm.total_score) > 0 ? Number(it.t.fm.total_score) : null;
-      r.createSpan({ cls: 'hq-target-need', text: tot ? `${Math.ceil(x.r * tot * 10) / 10} / ${tot}` : needPct(x.r) });
+      r.createSpan({ cls: 'hq-target-need', text: tot ? `${needScore(x.r, tot)} / ${tot}` : needPct(x.r) });
     }
   }
   // Try an average on the rest, without saving anything
@@ -6855,6 +6929,9 @@ function decisions(plugin, res, scope) {
   }
   if (!scope && (plugin.conflicts || []).length) out.push({ sev: 'warning', scope: 'all', title: `${plugin.conflicts.length} synced ${plugin.conflicts.length === 1 ? 'copy is' : 'copies are'} not counted`, note: 'Your sync tool saved two versions of a note. Keep the right one and delete the other.', links: plugin.conflicts.map((p) => [p.split('/').pop().replace(/\.md$/, ''), p]) });
   if (scope !== 'acad') {
+    const odd = [[R.accounts, 'account', 'starting_balance', 'starting balance'], [R.accounts, 'account', 'actual_balance', 'balance in the app'], [R.categories, 'category', 'monthly_limit', 'monthly limit'], [R.bills, 'bill', 'amount', 'amount'], [R.goals, 'goal', 'target', 'target']]
+      .flatMap(([list, name, k, what]) => list.filter((r) => !blank(r.fm[k]) && !isFinite(Number(r.fm[k]))).map((r) => [`${r.fm[name] || baseName(r.path)}: ${what} “${r.fm[k]}”`, r.path]));
+    if (odd.length) out.push({ sev: 'warning', affects: 'free', short: `${plural(odd.length, 'amount')} not counted`, scope: 'fin', title: `${plural(odd.length, 'amount')} can’t be read`, note: 'Use a plain number, such as 1000 instead of 1,000. Until then it counts as zero.', links: odd });
     for (const a of R.accounts) {
       const f = F.get(a.path) || {};
       const name = a.fm.account || a.file.basename;
@@ -7043,7 +7120,7 @@ async function setFmUndoable(plugin, path, patch, msg) {
 function saveScore(plugin, t, patch) {
   const raw = patch.raw_score, total = patch.total_score === undefined ? t.fm.total_score : patch.total_score, name = titleOf(t) || 'task';
   if (raw !== null && !hasScore(t) && !t.fm.done) patch = Object.assign({ done: true }, patch);
-  return setFmUndoable(plugin, t.path, patch, raw === null ? `Score removed: ${name}` : `Scored ${name}: ${raw}${Number(total) > 0 ? `/${total}${raw > Number(total) ? '. That is more than the total' : ''}` : ''}`);
+  return setFmUndoable(plugin, t.path, patch, raw === null ? `Score removed: ${name}` : `Scored ${name}: ${raw}${Number(total) > 0 ? `/${total}${raw > Number(total) ? '. That is more than the total' : ''}` : '. Add what it is out of, so it counts'}`);
 }
 function menuItem(m, title, icon, fn, o = {}) {
   m.addItem((i) => { i.setTitle(title).setIcon(icon).onClick(fn); if (o.checked !== undefined && i.setChecked) i.setChecked(o.checked); if (o.warning && i.setWarning) i.setWarning(true); if (o.disabled && i.setDisabled) i.setDisabled(true); });
@@ -7057,7 +7134,7 @@ function editLink(plugin, el, path, edit) {
 // The same for a whole row, which also has to work from the keyboard
 function rowLink(plugin, el, path, run, title) {
   editLink(plugin, el, path, run);
-  for (const [k, v] of [['role', 'button'], ['tabindex', '0'], ['title', `${title} (⌘-click opens the note)`]]) el.setAttr(k, v);
+  for (const [k, v] of [['role', 'button'], ['tabindex', '0'], ['title', `${title} (${MOD}-click opens the note)`]]) el.setAttr(k, v);
   el.addEventListener('keydown', (e) => { if (e.target !== el || (e.key !== 'Enter' && e.key !== ' ')) return; e.preventDefault(); if (e.metaKey || e.ctrlKey) openPath(plugin, path, true); else run(); });
 }
 // A "⋯" button that opens a menu; the row also opens it on right-click

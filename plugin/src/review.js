@@ -86,6 +86,9 @@ function decisions(plugin, res, scope) {
   }
   if (!scope && (plugin.conflicts || []).length) out.push({ sev: 'warning', scope: 'all', title: `${plugin.conflicts.length} synced ${plugin.conflicts.length === 1 ? 'copy is' : 'copies are'} not counted`, note: 'Your sync tool saved two versions of a note. Keep the right one and delete the other.', links: plugin.conflicts.map((p) => [p.split('/').pop().replace(/\.md$/, ''), p]) });
   if (scope !== 'acad') {
+    const odd = [[R.accounts, 'account', 'starting_balance', 'starting balance'], [R.accounts, 'account', 'actual_balance', 'balance in the app'], [R.categories, 'category', 'monthly_limit', 'monthly limit'], [R.bills, 'bill', 'amount', 'amount'], [R.goals, 'goal', 'target', 'target']]
+      .flatMap(([list, name, k, what]) => list.filter((r) => !blank(r.fm[k]) && !isFinite(Number(r.fm[k]))).map((r) => [`${r.fm[name] || baseName(r.path)}: ${what} “${r.fm[k]}”`, r.path]));
+    if (odd.length) out.push({ sev: 'warning', affects: 'free', short: `${plural(odd.length, 'amount')} not counted`, scope: 'fin', title: `${plural(odd.length, 'amount')} can’t be read`, note: 'Use a plain number, such as 1000 instead of 1,000. Until then it counts as zero.', links: odd });
     for (const a of R.accounts) {
       const f = F.get(a.path) || {};
       const name = a.fm.account || a.file.basename;

@@ -4,7 +4,7 @@
  * settings, formatting and first-run setup live in settings.js.
  */
 'use strict';
-const { Plugin, Modal, FuzzySuggestModal, Menu, Notice, Setting, MarkdownRenderChild, MarkdownView, TFile, normalizePath, debounce, setIcon, addIcon, parseYaml, requestUrl } = require('obsidian');
+const { Plugin, Modal, FuzzySuggestModal, Menu, Notice, Setting, MarkdownRenderChild, MarkdownView, TFile, normalizePath, debounce, setIcon, addIcon, parseYaml, requestUrl, Platform } = require('obsidian');
 
 const DB = {
   tasks: 'Academics/Data/Tasks', courses: 'Academics/Data/Courses', components: 'Academics/Data/Grade Components',
@@ -23,6 +23,7 @@ const RELATIONS = {
   tasks: ['course', 'component'], courses: ['term'], components: ['course'],
   transactions: ['category', 'account', 'to_account', 'savings_goal'], bills: ['pay_from', 'budget_category'],
 };
+const NAME_KEYS = ['title', 'course_code', 'course_title', 'component', 'term', 'description', 'account', 'category', 'goal', 'bill'];
 const TXN_TYPES = HQCore.TXN_TYPES;
 
 function linkTarget(v) {
@@ -31,10 +32,11 @@ function linkTarget(v) {
   return m ? m[1] : v.trim() || null;
 }
 const todayStr = () => HQCore.ymd(new Date());
-// File names stop at 255 bytes, so a very long title is cut in the name only; the note keeps all of it
+// File names stop at 255 bytes, so a very long title is cut in the name only; the note keeps all of it.
+// Obsidian never shows a file whose name starts with a dot, so ".NET basics" loses it, also in the name only.
 function fileSafe(s) {
   let out = '', n = 0;
-  for (const ch of s.replace(/[\\/]/g, '-').replace(/[:*?"<>|#^[\]]/g, '').replace(/\s+/g, ' ').trim()) { const c = ch.codePointAt(0); n += c < 128 ? 1 : c < 2048 ? 2 : c < 65536 ? 3 : 4; if (n > 180) break; out += ch; }
+  for (const ch of s.replace(/[\\/]/g, '-').replace(/[:*?"<>|#^[\]]/g, '').replace(/\s+/g, ' ').replace(/^[.\s]+/, '').trim()) { const c = ch.codePointAt(0); n += c < 128 ? 1 : c < 2048 ? 2 : c < 65536 ? 3 : 4; if (n > 180) break; out += ch; }
   return out.trim() || 'Untitled';
 }
 
@@ -130,7 +132,7 @@ module.exports = class StudentTrackerPlugin extends Plugin {
     try {
       const f = this.app.vault.getAbstractFileByPath(pagePath(this, 'Inbox.md')); if (!(f instanceof TFile)) return [];
       const out = [];
-      for (const line of (await this.app.vault.cachedRead(f)).split('\n')) {
+      for (const line of (await this.app.vault.cachedRead(f)).split(/\r?\n/)) {
         const m = /^\s*[-*] \[(.)\] (.*)$/.exec(line); if (!m) continue;
         // A due date as "due 2030-03-10", or the Tasks plugin's calendar-emoji format
         const d = /(?:📅\uFE0F?|\bdue:?)\s*(\d{4}-\d{2}-\d{2})/iu.exec(m[2]);
@@ -158,14 +160,16 @@ module.exports = class StudentTrackerPlugin extends Plugin {
       if (f.path === DASHBOARD) key = 'dashboard';
       if (!key) continue;
       if (HQCore.isConflictCopy(f.path)) { this.conflicts.push(f.path); continue; }
-      const fm = Object.assign({}, (mc.getFileCache(f) || {}).frontmatter || {});
+      const raw = Object.assign({}, (mc.getFileCache(f) || {}).frontmatter), fm = Object.assign({}, raw);
       // A note of the user's own that happens to sit in this folder is left alone
       if (key !== 'dashboard' && !RECORD_KEYS[key].some((k) => k in fm)) continue;
       for (const rel of RELATIONS[key] || []) {
         const vals = Array.isArray(fm[rel]) ? fm[rel] : fm[rel] ? [fm[rel]] : [];
         fm[rel] = vals.map((v) => { const t = linkTarget(v); const dest = t && mc.getFirstLinkpathDest(t, f.path); return dest ? dest.path : null; }).filter(Boolean);
       }
-      R[key].push({ path: f.path, fm, file: f });
+      // A name typed as a bare number, such as "bill: 365", is still a name
+      for (const k of NAME_KEYS) if (typeof fm[k] === 'number') fm[k] = String(fm[k]);
+      R[key].push({ path: f.path, fm, raw, file: f });
     }
     return R;
   }

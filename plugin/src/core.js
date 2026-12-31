@@ -978,14 +978,38 @@ function gradesLost(R, grading) {
 // =====================================================================
 // SYLLABUS LINE
 // =====================================================================
+// Several parts with only spaces between them: "Quizzes 20% Midterm 30%" or "20% Quizzes 30% Midterm". Percent signs show
+// where each ends. It is split only if every piece is then a name with one weight, so "Quiz (best 80%) 20%" stays whole.
+// "Top 10%" and "80% minimum" describe a part and are not its weight. They are hidden while the line is split.
+const HID = '\u0001', hidePct = (s) => s.replace(/\b((?:top|best|lowest|highest|bottom|least)\s+\d+(?:\.\d+)?\s*)%/gi, `$1${HID}`).replace(/([^\s\-–—*•]\s+\d+(?:\.\d+)?\s*)%(?=\s+(?:each|every|minimum|min|required|passing|or)\b)/gi, `$1${HID}`);
+function splitRun(line) {
+  const s = hidePct(line);
+  // Without percent signs, only numbers that add up to exactly 100 are surely weights: "Quizzes 20 Midterm 30 Finals 50"
+  const plain = line.includes('%') ? [] : s.match(/[^\d]+\s\d+(?:\.\d+)?(?=\s|$)/g) || [];
+  if (plain.length > 1 && plain.join('') === s.trimEnd() && plain.every((x) => /\p{L}/u.test(x)) && round6(sum(plain, (x) => Number(/[\d.]+$/.exec(x)[0]))) === 100) return plain;
+  const pcts = (x) => (x.match(/\d\s*%/g) || []).length, t = s.replace(/^[\s\-–—*•]+/, ''); if (pcts(t) < 2) return [line];
+  const out = (/^\d+(?:\.\d+)?\s*%/.test(t) ? t.replace(/[\s|/+&]+(?:and\s+)?(\d+(?:\.\d+)?\s*%)/gi, '\n$1') : t.replace(/(%\s*\)?)[\s|/+&]+(?:and\s+)?(?=[^\d\s(]|\d+[a-z])/gi, '$1\n')).split('\n');
+  return out.every((x) => pcts(x) === 1 && /\p{L}/u.test(x) && x.split('(').length === x.split(')').length) ? out.map((x) => x.split(HID).join('%')) : [line];
+}
+// Lines pasted into a one-line field, which would join them with spaces and lose where each part ends.
+// A weight alone on its line, as tables copy, goes with the name above it.
+function oneLine(text) {
+  const out = [];
+  for (const raw of String(text || '').split(/[\r\n]+/)) {
+    const l = raw.trim().replace(/[,;]+$/, ''); if (!l) continue;
+    if (out.length && /^\(?\d+(?:\.\d+)?\s*%?\)?$/.test(l) && (!/\d\s*%?\)?$/.test(out[out.length - 1]) || (l.includes('%') && !out[out.length - 1].includes('%')))) out[out.length - 1] += ' ' + l; else out.push(l);
+  }
+  return out.join(', ');
+}
 // "Quizzes 20, Midterm 30, Finals 50" or "20% Quizzes; 30% Midterm". The weight is the last number, so "Exam 1 20" is Exam 1.
 function parseWeights(text) {
   const parts = [], problems = [];
-  for (const raw of String(text || '').split(/[,;\n]/)) {
-    const part = raw.replace(/^[\s\-*•]+/, '').trim(); if (!part) continue;
-    const lead = /^(\d+(?:\.\d+)?)\s*%\s*(?:for\s+|of\s+)?(\D.*)$/i.exec(part), tail = /^(.*?[^\s:=(\-–])\s*(?:[:=(\-–]\s*|\s)(\d+(?:\.\d+)?)\s*%?\s*\)?$/.exec(part);
+  for (const raw of String(text || '').split(/[,;\n]/).flatMap(splitRun)) {
+    const part = raw.replace(/^[\s\-–—*•]+/, '').trim(); if (!part) continue;
+    const lead = /^(\d+(?:\.\d+)?)\s*%\s*(?:[-–—:]\s*)?(?:for\s+|of\s+)?(\D.*|\d+[a-z].*)$/i.exec(part), tail = /^(.*?[^\s:=(\-–—])\s*(?:[:=(\-–—]\s*|\s)(\d+(?:\.\d+)?)\s*%?\s*\)?$/.exec(part);
     const name = lead ? lead[2].trim() : tail ? tail[1].trim() : '', weight = Number(lead ? lead[1] : tail ? tail[2] : NaN);
     if (!name || !isFinite(weight)) { problems.push(`"${part}" needs a name and a number, such as "Quizzes 20".`); continue; }
+    if (/\d\s*%/.test(hidePct(name).replace(/\([^)]*\)/g, ''))) { problems.push(`"${part}" looks like more than one part. Put a comma between them.`); continue; }
     if (!(weight > 0)) { problems.push(`"${name}" needs a weight above zero.`); continue; }
     if (parts.some((p) => p.name.toLowerCase() === name.toLowerCase())) { problems.push(`"${name}" is listed twice.`); continue; }
     parts.push({ name, weight });
@@ -1078,7 +1102,7 @@ function degreeProgress(o) {
 
 const HQCore = {
   MARK_EFFECTS, COMMON_MARKS, RETAKES, sameMeasure, markFor, parseMarks, formatMark, cutoffProblems, scaleProblems, componentMath, cleanDegree,
-  PROFILE_FORMAT, profileFromSettings, settingsFromProfile, gradesLost, parseWeights, degreeProgress,
+  PROFILE_FORMAT, profileFromSettings, settingsFromProfile, gradesLost, parseWeights, oneLine, degreeProgress,
   DAY_NAMES, clockText, formatMeeting, parseMeetings, classesOn, dateList, breaksOf, breakOn, nextClass, absenceInfo, ALLOWANCE_EVERY, dailyMoney, missedDue, paymentDues, lastLogged, repeatExpenses,
   isScored, NOTE_VERSION, noteFromSettings, settingsFromNote, gradingKey, gradingCheck, gradesFit, handEdits, isConflictCopy,
   computeAll, defaultConfig, GRADING_PRESETS, parseCutoffs, formatCutoffs, cutoffsFor, gradeFor, gradeValue, hasCutoffs, isFailing, honorsFor,

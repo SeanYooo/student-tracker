@@ -181,13 +181,6 @@ class AllowanceModal extends Modal {
     await this.run(v.date, v.every);
   }
 }
-// Give each field in a form its visible name, so a screen reader says it too
-function labelFields(c) {
-  for (const it of c.querySelectorAll('.setting-item')) {
-    const n = it.querySelector('.setting-item-name'), x = it.querySelector('input:not([type=checkbox]), select, textarea');
-    if (n && x && !x.getAttribute('aria-label')) x.setAttribute('aria-label', n.textContent);
-  }
-}
 
 // ---------- the Money overview ----------
 RENDER.wallet = function (el, plugin, res) {
@@ -206,14 +199,14 @@ RENDER.wallet = function (el, plugin, res) {
 // Bills overdue or due in the next 14 days, the late ones first, with a way to settle what is due now
 function billsSoon(plugin, res, parent) {
   const today = HQCore.parseDate(todayStr()), sec = parent.createEl('section', { cls: 'hq-group' });
-  const list = plugin.records.bills.map((b) => ({ b, st: billState(plugin, res, b, today) })).filter((x) => x.st.due && x.st.due - today <= 14 * DAY_MS).sort((x, y) => x.st.due - y.st.due);
+  const list = plugin.records.bills.map((b) => ({ b, st: billState(plugin, res, b, today) })).filter((x) => x.st.due && daysTo(x.st.due, today) <= 14).sort((x, y) => x.st.due - y.st.due);
   head(sec, 'Bills', { note: 'next 14 days', link: ['All bills', 'Finance/Bills & Recurring.md'], plugin });
   if (!list.length) { sec.createDiv({ cls: 'hq-quiet', text: 'Nothing due in the next 14 days.' }); return; }
   for (const { b, st } of list) {
     const r = sec.createDiv({ cls: 'hq-soon' + (st.cls ? ' ' + st.cls : '') }), name = billName(b), t = r.createDiv({ cls: 'hq-soon-main' });
-    editLink(plugin, t.createEl('a', { cls: 'hq-soon-name', text: name, href: '#', attr: { title: 'Edit bill (⌘-click opens the note)' } }), b.path, () => new BillModal(plugin, b).open());
+    editLink(plugin, t.createEl('a', { cls: 'hq-soon-name', text: name, href: '#', attr: { title: `Edit bill (${MOD}-click opens the note)` } }), b.path, () => new BillModal(plugin, b).open());
     t.createDiv({ cls: 'hq-soon-when', text: st.text });
-    if (st.due - today <= 3 * DAY_MS) payButton(plugin, r, b);
+    if (daysTo(st.due, today) <= 3) payButton(plugin, r, b);
     r.createSpan({ cls: 'hq-soon-amt hq-num', text: money(b.fm.amount) });
     rowMenu(r, (m) => billMenu(plugin, res, b, m));
   }
@@ -629,6 +622,16 @@ RENDER['cashflow-chart'] = function (el, plugin, res) {
 
 class TransactionModal extends Modal {
   constructor(plugin) { super(plugin.app); this.plugin = plugin; this.guess = {}; this.usual = store.get('last-account') || null; this.v = { type: 'Expense', date: todayStr(), amount: '', description: '', account: store.get('last-account') || null, to_account: null, category: null, savings_goal: null, notes: '' }; }
+  // Money needs an account to come from. Without one, that form opens first and this one follows.
+  open() {
+    const P = this.plugin, R = P.records; if (this.rec || !R || R.accounts.length) { super.open(); return; }
+    const m = new AccountModal(P); m.hint = 'Money comes from an account, so add one first, such as your wallet.';
+    m.then = async () => {
+      let a = []; for (let i = 0; i < 30 && !(a = P.collect().accounts).length; i++) await new Promise((r) => window.setTimeout(r, 100));
+      if (a.length) this.v.account = this.usual = a[0].path; super.open();
+    };
+    m.open();
+  }
   onOpen() { this.guess = { category: !this.v.category, account: !this.given }; this.titleEl.setText('Add transaction'); this.kinds = !['Expense', 'Income'].includes(this.v.type); this.modalEl.addClass('hq-modal'); this.modalEl.addClass('hq-modal-txn'); this.scope.register(['Mod'], 'Enter', (e) => { e.preventDefault(); if (!this.saving) this.save(false); return false; }); this.draw(); }
   draw() {
     const { contentEl: c } = this; c.empty();
@@ -668,7 +671,7 @@ class TransactionModal extends Modal {
     new Setting(more).setName('Notes').addText((x) => x.setValue(v.notes).onChange((s) => (v.notes = s)));
     labelFields(c);
     const foot = c.createDiv({ cls: 'hq-form-foot' }); formMsg(this, foot);
-    foot.createSpan({ cls: 'hq-faint hq-kbd', text: '⌘↵ to save' });
+    foot.createSpan({ cls: 'hq-faint hq-kbd', text: SAVE_KEYS });
     const save = foot.createEl('button', { text: 'Save transaction', cls: 'mod-cta' }); save.addEventListener('click', () => this.save(false));
     const again = foot.createEl('button', { text: 'Save and add another' }); again.addEventListener('click', () => this.save(true));
     this.enterMoves(c);
@@ -788,7 +791,7 @@ class TxnEditModal extends TransactionModal {
     foot.empty(); formMsg(this, foot);
     const del = foot.createEl('button', { text: 'Delete', cls: 'hq-danger-link' });
     del.addEventListener('click', () => { if (askDeleteTxn(this.plugin, this.rec)) this.close(); });
-    foot.createSpan({ cls: 'hq-faint hq-kbd', text: '⌘↵ to save' });
+    foot.createSpan({ cls: 'hq-faint hq-kbd', text: SAVE_KEYS });
     foot.createEl('button', { text: 'Log again' , attr: { title: 'The same transaction, dated today' } }).addEventListener('click', () => { this.close(); copyTxn(this.plugin, this.rec); });
     foot.createEl('button', { text: 'Save changes', cls: 'mod-cta' }).addEventListener('click', () => this.save(false));
   }
@@ -799,7 +802,7 @@ class TxnEditModal extends TransactionModal {
     const chk = HQCore.txnDerived({ fm }).fix; if (chk !== 'OK') { this.msg.setText(chk); return; }
     await this.makeCat(R);
     const L = (list, p, key) => { const r = p && list.find((x) => x.path === p); return r ? lk(r.path, r.fm[key] || baseName(r.path)) : null; };
-    await setFm(this.plugin, this.rec.path, {
+    await saveForm(this.plugin, this.rec, {
       description: v.description.trim() || v.type, date: v.date, type: v.type, amount: fm.amount,
       category: L(R.categories, v.category, 'category'), account: L(R.accounts, v.account, 'account'),
       to_account: v.type === 'Transfer' ? L(R.accounts, v.to_account, 'account') : null, savings_goal: v.type.startsWith('Savings') ? L(R.goals, v.savings_goal, 'goal') : null, notes: v.notes.trim() || null,
@@ -1005,7 +1008,7 @@ class BillModal extends Modal {
     const acct = R.accounts.find((a) => a.path === v.pay_from), cat = R.categories.find((k) => k.path === v.budget_category);
     const patch = { title: name, bill: name, amount: amt, frequency: v.frequency, first_due: v.first_due, active: v.active, pay_from: acct ? lk(acct.path, acct.fm.account || baseName(acct.path)) : null, budget_category: cat ? lk(cat.path, cat.fm.category || baseName(cat.path)) : null, notes: v.notes.trim() || null };
     if (this.rec) {
-      await setFm(P, this.rec.path, patch);
+      await saveForm(P, this.rec, patch);
       const want = normalizePath(`${DB.bills}/${fileSafe(name)}.md`), f = fileOf(P, this.rec.path);
       if (f && want !== f.path && !P.app.vault.getAbstractFileByPath(want)) await P.app.fileManager.renameFile(f, want);
       toast(`Saved ${name}`); this.close(); return;
@@ -1049,7 +1052,7 @@ RENDER.bills = function (el, plugin, res) {
   const state = new Map(R.bills.map((b) => [b, billState(plugin, res, b, today)])), due = (b) => { const s = state.get(b); return s.due ? HQCore.ymd(s.due) : String((F.get(b.path) || {}).next_due || '9999'); };
   const bills = R.bills.slice().sort((a, b) => (a.fm.active !== true) - (b.fm.active !== true) || due(a).localeCompare(due(b)));
   const monthly = R.bills.reduce((s, b) => s + (Number((F.get(b.path) || {}).monthly_equivalent) || 0), 0);
-  const total = (l) => money(l.reduce((s, b) => s + (Number(b.fm.amount) || 0), 0)), open = bills.filter((b) => state.get(b).due), late = open.filter((b) => state.get(b).due < today), soon = open.filter((b) => state.get(b).due >= today && state.get(b).due - today <= 7 * DAY_MS);
+  const total = (l) => money(l.reduce((s, b) => s + (Number(b.fm.amount) || 0), 0)), open = bills.filter((b) => state.get(b).due), late = open.filter((b) => state.get(b).due < today), soon = open.filter((b) => state.get(b).due >= today && daysTo(state.get(b).due, today) <= 7);
   const ans = answerBox(el); bigFigure(ans, money(monthly), 'a month', `${plural(bills.filter((b) => b.fm.active === true).length, 'active bill')}. ${soon.length ? `${total(soon)} due in the next 7 days.` : `Nothing ${late.length ? 'else ' : ''}due in the next 7 days.`}`);
   if (late.length) ans.createDiv({ cls: 'hq-cap hq-bad', text: `${total(late)} overdue.` });
   const list = el.createDiv({ cls: 'hq-mlist is-bills' });
@@ -1080,7 +1083,7 @@ class GoalModal extends Modal {
     if (!name) { this.msg.setText('Name the goal.'); return; }
     const tgt = numOrNull(v.target); if (v.target !== '' && !(tgt > 0)) { this.msg.setText('The target must be an amount greater than zero.'); return; }
     const patch = { goal: name, target: tgt, deadline: v.deadline || null };
-    if (this.rec) { await setFm(P, this.rec.path, patch); toast(`Saved ${name}`); this.close(); return; }
+    if (this.rec) { await saveForm(P, this.rec, patch); toast(`Saved ${name}`); this.close(); return; }
     if (P.records.goals.some((g) => String(g.fm.goal || '').toLowerCase() === name.toLowerCase())) { this.msg.setText(`There is already a goal called ${name}.`); return; }
     await P.createRecord(DB.goals, name, Object.entries(patch)); toast(`Added ${name}`); this.close();
   }

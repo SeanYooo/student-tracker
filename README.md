@@ -52,7 +52,7 @@ See your overall average, the units you've finished, and the average you still n
 
 ### "Kasya pa ba ang allowance ko?"
 
-Set your next allowance date and Money shows what you can spend per day until then, with unpaid bills and savings already taken out. Tap once to log the jeepney fare or lunch you paid for before. Budgets, accounts and savings goals are there too.
+Set your next allowance date and Money shows what you can spend per day until then, with unpaid bills and savings already taken out. Once you've logged a jeepney fare or lunch twice, one tap logs it again. Budgets, accounts and savings goals are there too.
 
 ![Money: what is left per day, budgets, bills, accounts and a savings goal](docs/screenshots/finance.png)
 
@@ -134,7 +134,7 @@ Back up your vault, then update every device before you use the tracker again. [
 
 ## Privacy
 
-- **No network use.** The plugin never connects to the internet. There is no account, payment, ads or tracking.
+- **No network use.** The plugin never connects to the internet. There is no account, payment, ads or tracking. Obsidian's plugin page may list `calendar.google.com` and network calls: the first is a link that opens in your browser only when you press it, and the second is an unfinished Google Calendar sync that is switched off and can't run.
 - **Class reminders are made on your device.** A calendar file for Apple Calendar, Google or Outlook is saved in `System/Exports` only when you ask for it.
 - **It works inside your vault only.** It adds its pages, such as `Home` and `Guide`, once you agree. Records are notes in `Academics` and `Finance`, score estimates are in `Academics/Grade estimates.json`, shared settings are in `Student Tracker settings.md`, and exports and saved school setups go in `System/Exports`. It reads the properties and links of your other notes to list the ones that belong to a course.
 - **This device also remembers** the last working settings, in the plugin's own data file, and small choices such as the course you last viewed.

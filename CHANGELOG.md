@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.5.1
+
+Fixes only. Your notes and settings work as they did in 0.5.0, and no grade or average is calculated or rounded differently.
+
+### Fixed
+- **Syllabus lines with nothing between the parts.** Pasting several lines, or "Quizzes 20% Midterm 30% Finals 50%", made one wrong part. Each is now its own part. Without percent signs, put a comma or a new line between them unless they add up to 100.
+- **Add course keeps the grading line you typed.** Saving before leaving the field, or with a line it couldn't read, used to drop it without a word.
+- **Changes from another device are kept.** Saving a form you had open could put back an old score, grade or amount. Only what you changed is saved now.
+- **Absences:** removing two dates quickly removes both, and your own words in the list stay.
+- **A score without "out of" keeps waiting** in its course until you add it, and no longer makes that part look finished.
+- The score you still need on one item no longer shows 0.1 too much when it comes out exact, such as 60.1 for 60.
+- **Add expense before you have an account** opens Add account first, then carries on.
+- **New term suggests the right school year** from January to June.
+- **On phones with Obsidian 1.16,** a class reminder no longer holds back the messages after it, such as Undo.
+- **If the system trash refuses a note,** Launo says so instead of calling it deleted, and scores stay in their part.
+- A task, bill or course whose name starts with a dot, such as ".NET", no longer disappears.
+- Amounts typed into a note as "1,000" counted as zero without a word. They now show under Needs a look.
+- Names that are only a number, such as a bill called 365, no longer break a page when typed into a note by hand.
+- To-dos show when the Inbox note has Windows line endings.
+- In the week the clocks go back, things due in exactly 7 days are listed.
+- Screen readers say the name of every switch in a form and every field in the grade scale. On Windows, shortcuts say Ctrl.
+
 ## 0.5.0
 
 Launo has a new look, and your classes now have a calendar and reminders. Your existing notes and settings don't change.

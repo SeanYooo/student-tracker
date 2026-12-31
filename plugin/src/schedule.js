@@ -133,7 +133,10 @@ function remind(plugin, c, now) {
     const el = f.createEl('b', { text: remindTitle(c.code, c.wait) }); plugin.reminding.push({ el, at, code: c.code }); f.createDiv({ text: where });
     const row = f.createDiv({ cls: 'hq-remind-acts' }), act = (text, run) => row.createEl('button', { cls: 'hq-toast-undo', text }).addEventListener('click', (e) => { e.stopPropagation(); n.hide(); run(); });
     act('Open course', () => openCourse(plugin, c.path)); act('Reminder settings', () => new ScheduleModal(plugin).open());
-  }), Math.max(1, c.wait) * 60000);
+  }), 0);
+  // Obsidian 1.16 shows one notice at a time on phones, and one with a time limit holds back all after it, such as an Undo.
+  // One without a limit lets them pass, so this one is taken away here instead.
+  window.setTimeout(() => n.hide(), Math.max(1, c.wait) * 60000);
   if (n.noticeEl) { n.noticeEl.setAttr('role', 'alert'); n.noticeEl.addClass('hq-toast'); n.noticeEl.addClass('hq-remind'); }
   // Behind other windows, the computer's own notification is the one that gets seen
   try {

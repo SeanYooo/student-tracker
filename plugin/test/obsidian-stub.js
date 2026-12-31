@@ -137,12 +137,13 @@ class Setting {
   addText(cb) { cb(new Component()); return this; } addTextArea(cb) { cb(new Component()); return this; } addDropdown(cb) { cb(new Component()); return this; }
   addToggle(cb) { cb(new Component()); return this; } addButton(cb) { cb(new Component()); return this; } addExtraButton(cb) { cb(new Component()); return this; }
 }
-class Notice { constructor(m) { this.message = m; this.noticeEl = new El('div'); } hide() {} }
+class Notice { constructor(m, ms) { if (Notice.onMake) Notice.onMake(this, ms); this.message = m; this.noticeEl = new El('div'); } hide() {} }
 class Menu { addItem(cb) { const it = { setTitle: () => it, setIcon: () => it, onClick: () => it, setChecked: () => it, setWarning: () => it, setDisabled: () => it }; cb(it); return this; } addSeparator() {} showAtPosition() {} showAtMouseEvent() {} }
 class MarkdownRenderChild { constructor(el) { this.containerEl = el; } }
 class PluginSettingTab { constructor(app, plugin) { this.app = app; this.plugin = plugin; this.containerEl = new El('div'); } }
 
 module.exports = {
+  Platform: { isMacOS: true },
   El, Vault, TFile, attach, storage, get lastConfirm() { return lastConfirm; },
   Plugin, Modal, FuzzySuggestModal, Menu, Notice, Setting, MarkdownRenderChild, MarkdownView: class {}, PluginSettingTab,
   normalizePath: (p) => p.replace(/\/+/g, '/'), debounce: (f) => f, setIcon() {}, addIcon() {}, parseYaml: parseYamlBlock, requestUrl: (o) => module.exports.net(o), net: async () => { throw new Error('no network'); },

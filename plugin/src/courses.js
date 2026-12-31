@@ -140,10 +140,22 @@ function weekTable(plugin, parent, courses, view, active) {
 }
 
 // ---------- absences: dates on the course, against the limit you typed ----------
-async function setAbsences(plugin, c, dates, msg) {
-  const before = HQCore.absenceInfo(c.fm).dates;
-  try { await setFm(plugin, c.path, { absences: dates.length ? [...new Set(dates)].sort() : null }); } catch (e) { new Notice('Could not save: ' + e.message); return; }
-  toast(msg, () => setFm(plugin, c.path, { absences: before.length ? before : null }));
+// Read from the note itself and only this date changed, so two quick ones never undo each other and other words in the list stay
+async function setAbsence(plugin, c, day, on, msg) {
+  let taken = [day]; // what the note said, so Undo gives back "2026-09-01 (flu)" and not only the date
+  const put = async (add) => {
+    const f = fileOf(plugin, c.path); if (!f) throw new Error('that note is no longer there');
+    await plugin.app.fileManager.processFrontMatter(f, (fm) => {
+      const list = [].concat(blank(fm.absences) ? [] : fm.absences), is = (x) => String(x).trim().slice(0, 10) === day, hit = list.filter(is); let now = list;
+      if (add) { if (!hit.length) now = [...list, ...taken].sort(); else if (on) taken = null; } // already there, perhaps from another device: Undo leaves it
+      else if (!taken) return;
+      // "2026-09-08, 2026-09-15" on one line: only the first date goes
+      else { const more = (x) => /^[,;]\s*(\d{4}-\d{2}-\d{2}.*)$/.exec(String(x).trim().slice(10)); if (hit.length) taken = hit.map((x) => (more(x) ? day : x)); now = list.flatMap((x) => (!is(x) ? [x] : more(x) ? [more(x)[1]] : [])); }
+      fm.absences = now.length ? now : null;
+    });
+  };
+  try { await put(on); } catch (e) { new Notice('Could not save: ' + e.message); return; }
+  toast(msg, () => put(!on));
 }
 function absenceSection(plugin, ws, c) {
   const a = HQCore.absenceInfo(c.fm), name = c.fm.course_code || baseName(c.path);
@@ -157,7 +169,7 @@ function absenceSection(plugin, ws, c) {
   if (a.limit === null) t.setText(a.used ? plural(a.used, 'absence') : 'None so far');
   else { t.createEl('b', { text: `${a.used} of ${a.limit}` }); t.appendText(` used${a.state === 'over' ? `, ${a.used - a.limit} over the limit` : a.state === 'near' ? (a.left ? `, ${a.left} left` : ', none left') : ''}`); }
   const acts = row.createDiv({ cls: 'hq-abs-acts' }), today = todayStr();
-  const add = (d) => setAbsences(plugin, c, [...a.dates, d], `Absent from ${name} on ${fmtDate(HQCore.parseDate(d), { month: 'short', day: 'numeric' })}`);
+  const add = (d) => setAbsence(plugin, c, d, true, `Absent from ${name} on ${fmtDate(HQCore.parseDate(d), { month: 'short', day: 'numeric' })}`);
   acts.createEl('button', { cls: 'hq-link-btn', text: 'Another date' }).addEventListener('click', () => new DateModal(plugin, { title: `Absent from ${name}`, value: '', allowClear: false, past: true, onPick: (d) => { if (!d) return; if (a.dates.includes(d)) new Notice('That date is already marked'); else add(d); } }).open());
   const b = acts.createEl('button', { cls: 'hq-action', text: a.dates.includes(today) ? 'Absent today' : 'Mark absent', attr: { title: 'Adds today', 'data-hq-key': 'absent' } });
   let sent = a.dates.includes(today); if (sent) b.setAttr('aria-disabled', 'true'); // stays focusable, so the keyboard keeps its place
@@ -166,7 +178,7 @@ function absenceSection(plugin, ws, c) {
     const d = sec.createEl('details', { cls: 'hq-abs-dates' }); d.createEl('summary', { text: 'Dates' });
     for (const x of a.dates) {
       const r = d.createDiv({ cls: 'hq-kv-row' }), nice = fmtDate(HQCore.parseDate(x), { weekday: 'long', month: 'long', day: 'numeric' }); r.createSpan({ text: nice });
-      r.createEl('button', { cls: 'hq-link-btn hq-h-link', text: 'Remove', attr: { 'aria-label': `Remove ${nice}` } }).addEventListener('click', () => setAbsences(plugin, c, a.dates.filter((y) => y !== x), `Removed ${fmtDate(HQCore.parseDate(x), { month: 'short', day: 'numeric' })}`));
+      r.createEl('button', { cls: 'hq-link-btn hq-h-link', text: 'Remove', attr: { 'aria-label': `Remove ${nice}` } }).addEventListener('click', () => setAbsence(plugin, c, x, false, `Removed ${fmtDate(HQCore.parseDate(x), { month: 'short', day: 'numeric' })}`));
     }
   }
 }
@@ -250,7 +262,7 @@ function courseWorkspace(el, plugin, res, c) {
   else if (Math.abs(wsum - 1) > 1e-6) asec.createDiv({ cls: 'hq-form-hint hq-warn-text', text: `Weights add up to ${Math.round(wsum * 100000) / 1000}%, not 100%.` });
   const groups = comps.map((g) => ({ g, items: tasks.filter((t) => first(t.fm.component) === g.path) }));
   // "Quizzes" with every score in reads as finished, until someone says how many there will be
-  const open = !official && !over && !showW ? groups.filter(({ g, items }) => /s$/i.test(compShort(g)) && Number(g.fm.weight) > 0 && !(Number(g.fm.expected_items) > 0) && items.length && items.every((t) => !blank(t.fm.raw_score))).map(({ g }) => compShort(g)) : [];
+  const open = !official && !over && !showW ? groups.filter(({ g, items }) => /s$/i.test(compShort(g)) && Number(g.fm.weight) > 0 && !(Number(g.fm.expected_items) > 0) && items.length && items.every((t) => HQCore.isScored(t.fm))).map(({ g }) => compShort(g)) : [];
   if (open.length) { const d = asec.createDiv({ cls: 'hq-form-hint' }); d.appendText(`The grade counts ${joinAnd(open)} as finished. More to come? `); d.createEl('button', { cls: 'hq-link-btn', text: 'Say how many' }).addEventListener('click', () => { openRows.add(wkey); rerender(plugin); }); }
   const loose = tasks.filter((t) => !first(t.fm.component) || !comps.some((g) => g.path === first(t.fm.component)));
   if (loose.length) groups.push({ g: null, items: loose });
@@ -289,7 +301,7 @@ function weightsTable(plugin, res, parent, c, comps, wsum) {
   // A new course: one line from the syllabus is quicker than one row at a time
   if (!comps.length) {
     const box = gsec.createDiv({ cls: 'hq-syl' }), why = gsec.createDiv({ cls: 'hq-form-hint', text: 'From your syllabus, on one line. You can change it later.', attr: { role: 'status' } });
-    const x = cell(box, { key: 'syl:' + c.path, value: '', label: 'What makes up the grade', placeholder: 'Quizzes 20, Midterm 30, Finals 50', cls: 'hq-syl-in', commit: null });
+    const x = cell(box, { key: 'syl:' + c.path, value: '', label: 'What makes up the grade', placeholder: 'Quizzes 20, Midterm 30, Finals 50', cls: 'hq-syl-in', commit: null }); pasteLines(x);
     const go = async () => {
       const w = HQCore.parseWeights(x.value); if (!x.value.trim()) { x.focus(); return; }
       if (w.problems.length) { why.setText(w.problems[0]); why.addClass('hq-warn-text'); x.focus(); return; }
@@ -357,7 +369,7 @@ function asmtRow(plugin, list, t, tf, today, opt = {}) {
   const name = row.createEl('button', { cls: 'hq-arow-name', attr: { title: 'Show details' } });
   chevron(name); name.createSpan({ cls: 'hq-title-text', text: t.fm.title || baseName(t.path) }); if (opt.comp) name.createSpan({ cls: 'hq-arow-comp', text: compShort(opt.comp) });
   const d = t.fm.date ? HQCore.parseDate(t.fm.date) : null;
-  const late = !t.fm.done && !graded && d && d < today, soon = !t.fm.done && !graded && d && !late && d - today <= 2 * DAY_MS;
+  const late = !t.fm.done && !graded && d && d < today, soon = !t.fm.done && !graded && d && !late && daysTo(d, today) <= 2;
   const whenB = row.createEl('button', { cls: 'hq-arow-when' + (late ? ' is-late' : soon ? ' is-soon' : '') + (d ? '' : ' is-none'), text: !d ? 'No date' : late ? `${Math.round((today - d) / DAY_MS)}d late` : soon ? shortDate(d, today) : fmtDate(d, { month: 'short', day: 'numeric' }), attr: { title: d ? 'Change date' : 'Add a date', 'aria-label': `${d ? 'Change' : 'Add'} date for ${t.fm.title || ''}` } });
   whenB.addEventListener('click', (e) => { e.stopPropagation(); changeTaskDate(plugin, t); });
   if (isHigh(t)) row.addClass('is-high');
@@ -437,7 +449,7 @@ function deleteComponent(P, g) {
     title: `Delete ${compShort(g)}?`, danger: true, confirm: 'Delete this part',
     body: tasks.length ? [`Its ${plural(tasks.length, 'item is', 'items are')} kept under "Not part of the grade", and ${tasks.length === 1 ? 'stops' : 'stop'} counting until you choose another part.`] : ['Its note moves to the trash.'],
     note: 'Recoverable from the trash',
-    run: async () => { for (const t of tasks) await setFm(P, t.path, { component: null }); await trash(P, [g.path]); new Notice(`Deleted ${compShort(g)}`); },
+    run: async () => { await trash(P, [g.path]); for (const t of tasks) await setFm(P, t.path, { component: null }); new Notice(`Deleted ${compShort(g)}`); },
   }).open();
 }
 

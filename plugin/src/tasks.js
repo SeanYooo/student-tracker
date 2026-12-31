@@ -124,7 +124,7 @@ function tickBox(row, mark, done, name, run) {
 }
 
 // ---------- to-dos: lines in the Inbox note ----------
-const TODO_LINE = /^\s*[-*] \[(.)\] (.*)$/, TODO_DUE = /(📅\uFE0F?|\bdue:?)\s*\d{4}-\d{2}-\d{2}/iu;
+const TODO_LINE = /^\s*[-*] \[(.)\] (.*?)\r?$/, TODO_DUE = /(📅\uFE0F?|\bdue:?)\s*\d{4}-\d{2}-\d{2}/iu;
 const inboxFile = (plugin) => { const f = plugin.app.vault.getAbstractFileByPath(pagePath(plugin, 'Inbox.md')); return f instanceof TFile ? f : null; };
 async function inboxChanged(plugin) { plugin.personal = await plugin.readInbox(); rerender(plugin); }
 // Change one line of the Inbox, only if it is still the line that was shown. Returns an undo, or null.
@@ -134,7 +134,7 @@ async function editTodo(plugin, p, change) {
   if (f && nth >= 0) await plugin.app.vault.process(f, (text) => {
     const lines = text.split('\n'), at = lines.map((l, i) => (TODO_LINE.test(l) ? i : -1)).filter((i) => i >= 0)[nth], m = at === undefined ? null : TODO_LINE.exec(lines[at]);
     if (!m || (m[1] !== ' ') !== p.done || (p.date && !m[2].includes(p.date)) || !p.text.split(/\s+/).every((w) => m[2].includes(w))) return text;
-    was = lines[at]; now = change(was); lines[at] = now; return lines.join('\n');
+    was = lines[at]; const cr = was.endsWith('\r') ? '\r' : ''; now = change(cr ? was.slice(0, -1) : was) + cr; lines[at] = now; return lines.join('\n');
   });
   await inboxChanged(plugin);
   if (was === null) { new Notice('The Inbox note changed in the meantime. Try again.'); return null; }
@@ -296,7 +296,7 @@ class AssessmentModal extends Modal {
     if (raw !== null && !v.setDone && !(this.rec && hasScore(this.rec))) v.done = true;
     const course = R.courses.find((r) => r.path === v.course), comp = R.components.find((r) => r.path === v.component);
     const patch = { title: v.title.trim(), date: v.date || null, course: lk(course.path, course.fm.course_code), component: comp ? lk(comp.path, comp.fm.component) : null, submission: v.submission || null, done: v.done, raw_score: raw, total_score: tot, remarks: v.remarks.trim() || null };
-    if (this.rec) { await setFm(P, this.rec.path, patch); new Notice('Saved'); this.close(); return; }
+    if (this.rec) { await saveForm(P, this.rec, patch); new Notice('Saved'); this.close(); return; }
     await P.createRecord(DB.tasks, `${v.date ? v.date + ' ' : ''}${patch.title}`, [['title', patch.title], ['date', patch.date], ['course', patch.course], ['component', patch.component], ['submission', patch.submission], ['done', patch.done], ['raw_score', raw], ['total_score', tot], ['allDay', true], ['remarks', patch.remarks]]);
     new Notice(`Added ${patch.title}`);
     if (again) { Object.assign(v, { title: '', date: '', raw: '', done: false, setDone: false, remarks: '' }); this.refocus = true; this.draw(); } else this.close();

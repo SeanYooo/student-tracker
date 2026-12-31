@@ -153,7 +153,8 @@ const roomText = (r) => (!r ? '' : /^[a-z]*\d+[a-z]?$/i.test(r) ? `Room ${r}` : 
 const hasScore = (t) => HQCore.isScored({ raw_score: t.fm.raw_score, total_score: 1 });
 const isGradedWork = (t) => !!(t.fm.component && t.fm.component.length);
 // Finished, counts toward a grade, but no score recorded yet: not complete, not overdue either
-const awaitingScore = (t) => !!t.fm.done && isGradedWork(t) && !hasScore(t);
+// A score without "out of" does not count yet, so it still waits
+const awaitingScore = (t) => !!t.fm.done && isGradedWork(t) && !HQCore.isScored(t.fm);
 // Once the school has recorded the official grade, a missing score changes nothing: optional, not a demand
 function hasOfficialGrade(plugin, t) { const cp = Array.isArray(t.fm.course) ? t.fm.course[0] : t.fm.course; const c = cp && plugin.records.courses.find((x) => x.path === cp); return !!(c && !blank(c.fm.official_grade)); }
 const needsScore = (plugin, t) => awaitingScore(t) && !hasOfficialGrade(plugin, t);
@@ -215,11 +216,11 @@ function workRow(plugin, parent, t, today, opt = {}) {
     const box = row.createEl('button', { cls: 'hq-check', attr: { role: 'checkbox', 'aria-checked': String(done), 'aria-label': (done ? 'Mark not done: ' : 'Mark done: ') + (t.fm.title || '') } });
     box.addEventListener('click', async (e) => { e.stopPropagation(); if (row.hasClass('is-saving')) return; row.addClass('is-saving'); await toggleDone(plugin, t); });
   }
-  const late = !done && d && d < today, soon = !done && d && !late && d - today <= DAY_MS;
+  const late = !done && d && d < today, soon = !done && d && !late && daysTo(d, today) <= 1;
   row.createSpan({ cls: 'hq-wr-when' + (late ? ' is-late' : soon ? ' is-soon' : ''), text: late ? (Math.round((today - d) / DAY_MS) === 1 ? 'Yesterday' : `${Math.round((today - d) / DAY_MS)}d late`) : opt.weekday && d ? weekdayDate(d, today) : shortDate(d, today, { plain: wait }) });
   const main = row.createDiv({ cls: 'hq-wr-main' });
   if (courseCode(t) && !opt.hideCourse) courseDot(main, courseCode(t));
-  const a = main.createEl('a', { cls: 'hq-wr-title hq-title-text', text: titleOf(t), href: '#', attr: { title: 'Edit (⌘-click opens the note)' } }); editLink(plugin, a, t.path, () => new AssessmentModal(plugin, { rec: t }).open());
+  const a = main.createEl('a', { cls: 'hq-wr-title hq-title-text', text: titleOf(t), href: '#', attr: { title: `Edit (${MOD}-click opens the note)` } }); editLink(plugin, a, t.path, () => new AssessmentModal(plugin, { rec: t }).open());
   if (taskKind(plugin, t) === 'exam') main.createSpan({ cls: 'hq-wr-kind', text: 'Exam' });
   if (isHigh(t) && !done) { row.addClass('is-high'); main.createSpan({ cls: 'hq-wr-prio', text: 'High', attr: { title: 'High priority' } }); }
   const trail = row.createDiv({ cls: 'hq-wr-trail' });
@@ -281,6 +282,14 @@ function cell(parent, o) {
   });
   return i;
 }
+// Several lines pasted into a one-line field become "a, b, c" instead of running together
+function pasteLines(input) {
+  input.addEventListener('paste', (e) => {
+    const t = (e.clipboardData && e.clipboardData.getData('text/plain') || '').trim(); if (!/[\r\n]/.test(t)) return;
+    e.preventDefault(); input.setRangeText(HQCore.oneLine(t), input.selectionStart, input.selectionEnd, 'end');
+    const Ev = input.ownerDocument.defaultView.Event; for (const k of ['input', 'change']) input.dispatchEvent(new Ev(k, { bubbles: true }));
+  });
+}
 // A save that failed gives back what was typed, still marked as unsaved
 function putBack(fields) { for (const [i, v] of fields) if (v) { i.value = v; i.dataset.hqDirty = '1'; } }
 function chip(parent, text, tone) { return parent.createSpan({ cls: 'hq-chip ' + (tone || ''), text }); }
@@ -322,10 +331,11 @@ function careful(modal) {
   for (const ev of ['input', 'change']) modal.contentEl.addEventListener(ev, (e) => { modal.dirty = true; if (modal.msg) modal.msg.setText(''); if (e.target && e.target.removeAttribute) e.target.removeAttribute('aria-invalid'); });
   modal.containerEl.addEventListener('click', (e) => { if (!modal.dirty || !e.target.classList || !e.target.classList.contains('modal-bg')) return; e.preventDefault(); e.stopPropagation(); if (modal.msg) modal.msg.setText('Not saved yet. Save it, or press Escape to leave without saving.'); }, { capture: true });
 }
+const MOD = Platform.isMacOS ? '⌘' : 'Ctrl', SAVE_KEYS = `${MOD === 'Ctrl' ? 'Ctrl+Enter' : '⌘↵'} to save`;
 function formFoot(modal, c, saveLabel, opt = {}) {
   const foot = c.createDiv({ cls: 'hq-form-foot' }); formMsg(modal, foot);
   if (opt.del) { const d = foot.createEl('button', { text: opt.delLabel || 'Delete', cls: 'hq-danger-link' }); d.addEventListener('click', opt.del); }
-  foot.createSpan({ cls: 'hq-faint hq-kbd', text: '⌘↵ to save' });
+  foot.createSpan({ cls: 'hq-faint hq-kbd', text: SAVE_KEYS });
   if (opt.again) foot.createEl('button', { text: 'Save and add another' }).addEventListener('click', () => modal.save(true));
   foot.createEl('button', { text: saveLabel, cls: 'mod-cta' }).addEventListener('click', () => modal.save(false));
 }

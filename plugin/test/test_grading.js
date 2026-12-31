@@ -108,6 +108,17 @@ eq('a day that does not exist is no date', [C.parseDate('2026-02-31'), C.parseDa
   eq('weight first', w('20% Quizzes; 30% for Midterm'), ['Quizzes=20|Midterm=30', 50, 0]);
   eq('numbers in names', w('Exam 1 20, Exam 2 30'), ['Exam 1=20|Exam 2=30', 50, 0]);
   eq('decimals', w('Labs 12.5'), ['Labs=12.5', 12.5, 0]);
+  const three = ['Quizzes=20|Midterm=30|Finals=50', 100, 0];
+  for (const x of ['Quizzes 20% Midterm 30% Finals 50%', 'Quizzes (20%) Midterm (30%) Finals (50%)', 'Quizzes 20% | Midterm 30% | Finals 50%', 'Quizzes 20% + Midterm 30% and Finals 50%', '20% Quizzes 30% Midterm 50% Finals', 'Quizzes\t20%\tMidterm\t30%\tFinals\t50%']) eq('run together: ' + x, w(x), three);
+  eq('dashes are not part of a name', [w('20% - Quizzes'), w('Midterm — 30%'), w('– Labs – 10%')].map((x) => x[0]), ['Quizzes=20', 'Midterm=30', 'Labs=10']);
+  eq('a percentage inside a name stays', [w('Quiz (best 80%) 20%'), w('20% Quiz (best 80%)')], [['Quiz (best 80%)=20', 20, 0], ['Quiz (best 80%)=20', 20, 0]]);
+  eq('two parts it cannot tell apart are named, not merged', [w('Quizzes 20% (10 items) Midterm 30%')].map((x) => [x[0], x[2]]), [['', 1]]);
+  eq('no percent signs: split only when it adds up to 100', ['Quizzes 20 Midterm 30 Finals 50', 'Quizzes 20\tMidterm 30.5\tFinals 49.5', 'Module 10 Quiz 20', 'Exam 1 20'].map((x) => w(x)[0]), ['Quizzes=20|Midterm=30|Finals=50', 'Quizzes=20|Midterm=30.5|Finals=49.5', 'Module 10 Quiz=20', 'Exam 1=20']);
+  eq('ordinals', [w('Exam 20% 2nd Exam 30%'), w('20% for Finals and 5% for 2nd Exam'), w('A 5% | 2nd Exam 6%')].map((x) => x[0]), ['Exam=20|2nd Exam=30', 'Finals=20|2nd Exam=5', 'A=5|2nd Exam=6']);
+  eq('a percentage that describes a part is not a weight', ['Attendance 80% minimum 10%', 'Top 10% quiz 20%', 'Quizzes 10% each 30%', 'Top 10% quiz 30', 'Attendance 80 % minimum 20', 'Top 10 % quiz 90'].map((x) => { const r = w(x); return [r[0], r[2]]; }), [['Attendance 80% minimum=10', 0], ['Top 10% quiz=20', 0], ['Quizzes 10% each=30', 0], ['Top 10% quiz=30', 0], ['Attendance 80 % minimum=20', 0], ['Top 10 % quiz=90', 0]]);
+  eq('pasted names that end in a number', w(C.oneLine('Exam 1\n20%\nExam 2\n30%')), ['Exam 1=20|Exam 2=30', 50, 0]);
+  eq('pasted lines', ['Quizzes 20\nMidterm 30\r\nFinals 50\n', '- Quizzes 20%,\n\n- Midterm 30%\n- Finals 50%', 'Quizzes\n20%\nMidterm\n30%\nFinals\n(50%)', 'Quizzes\t20\nMidterm\t30\nFinals\t50'].map((x) => w(C.oneLine(x))), [three, three, three, three]);
+  eq('one pasted line is unchanged', C.oneLine('Quizzes 20, Midterm 30'), 'Quizzes 20, Midterm 30');
   eq('over 100', w('A 60, B 50')[2], 1); eq('twice', w('Quiz 10, quiz 20')[2], 1); eq('no number', w('Attendance')[2], 1); eq('only a number', w('20')[2], 1); eq('zero', w('Bonus 0')[2], 1); eq('empty', w('  '), ['', 0, 0]);
 }
 // ---------------------------------------------------------------- school profiles

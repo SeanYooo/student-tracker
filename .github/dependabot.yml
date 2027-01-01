@@ -1,0 +1,16 @@
+# Keeps the action versions in .github/workflows current.
+# One grouped pull request a month, so this stays quiet.
+#
+# release.yml pins its actions to full commit SHAs. Dependabot updates those
+# in place: it rewrites the SHA and the "# v1.2.3" comment together, and never
+# swaps a pin for a floating tag. So the pins keep working and stay readable.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns:
+          - "*"
